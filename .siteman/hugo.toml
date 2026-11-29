@@ -1,0 +1,104 @@
+baseURL = "https://example.com/"
+locale = "en-us"
+title = "Scippy"
+contentDir = "content"
+assetDir = "assets"
+staticDir = ["static"]
+layoutDir = "layouts"
+archetypeDir = "archetypes"
+themesDir = "themes"
+resourceDir = "resources"
+publishDir = "public"
+theme = ["siteman-default"]
+
+[params]
+  description = "Scippy builds SCIP indexes for source code and linked project notes."
+
+[markup.highlight]
+  noClasses = false
+
+[markup.tableOfContents]
+  startLevel = 2
+  endLevel = 3
+
+[params.siteman]
+  layout = "docs"
+  sidebar_home = "Overview"
+  root_title = "Scippy"
+  docs_label = "Documentation"
+
+[params.siteman.hero]
+  eyebrow = "Code and notes indexer"
+  lede = "Build SCIP indexes from Python projects, experimental TypeScript packs, and Loci note vaults."
+
+[[params.siteman.hero.actions]]
+  text = "Quickstart"
+  href = "getting-started/quickstart/"
+  style = "primary"
+
+[[params.siteman.hero.actions]]
+  text = "CLI reference"
+  href = "reference/cli/"
+  style = "secondary"
+
+[params.siteman.colors.light]
+  bg = "#fbf9fc"
+  fg = "#241b29"
+  muted = "#655d69"
+  accent = "#54216f"
+  border = "#ddd4e2"
+  code_bg = "#f1ebf4"
+  tag_bg = "#eee5f2"
+  accent_contrast = "#ffffff"
+  surface = "#ffffff"
+  code_comment = "#645a6b"
+  code_keyword = "#7b2469"
+  code_string = "#315f43"
+  code_function = "#54216f"
+  code_number = "#9c4a18"
+
+[params.siteman.colors.dark]
+  bg = "#15121a"
+  fg = "#eee8f1"
+  muted = "#b7aebc"
+  accent = "#d5a9e5"
+  border = "#403747"
+  code_bg = "#211b27"
+  tag_bg = "#30243a"
+  accent_contrast = "#21152a"
+  surface = "#1c1721"
+  code_comment = "#b7aebc"
+  code_keyword = "#e6a8d6"
+  code_string = "#a8d3b2"
+  code_function = "#d5a9e5"
+  code_number = "#f0b58b"
+
+[[menus.main]]
+  name = "Quickstart"
+  pageRef = "/getting-started/quickstart"
+  weight = 10
+
+[[menus.main]]
+  name = "Index a project"
+  pageRef = "/guides/index-project"
+  weight = 20
+
+[[menus.main]]
+  name = "Metalayer"
+  pageRef = "/guides/metalayer"
+  weight = 30
+
+[[menus.main]]
+  name = "CLI"
+  pageRef = "/reference/cli"
+  weight = 40
+
+[[menus.main]]
+  name = "Configuration"
+  pageRef = "/reference/configuration"
+  weight = 50
+
+[[menus.main]]
+  name = "Development"
+  pageRef = "/development"
+  weight = 60
