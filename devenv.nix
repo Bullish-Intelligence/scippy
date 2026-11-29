@@ -91,6 +91,9 @@ in
         ".tmuxp.yaml"
         ".copyroom.json"
         "scripts/**"
+        "flake.nix"
+        "flake.lock"
+        "nix/**"
       ];
       # Keep the Cargo target dir under `.devenv/`. The slot clean keeps that path.
       cargoEnv = ''
@@ -183,6 +186,27 @@ in
         '';
         input.testee.ignores = unread;
         input.testee.timeout_s = timeoutSlow;
+      };
+
+      # Optional: build the Nix package and run its smoke commands. It is not a required gate.
+      # Run it when a Nix file, `Cargo.toml`, or `Cargo.lock` changes.
+      # A cold build takes about 3 minutes at normal load (measured 2026-11-29).
+      # The limit is a hang guard that also covers the fetch of the fork and the crates.
+      "opt:nix-build" = {
+        exec = ''
+          set -e
+          nix build .#default --no-link --print-build-logs
+        '';
+        input.testee.reads = [
+          "flake.nix"
+          "flake.lock"
+          "nix/**"
+          "Cargo.toml"
+          "Cargo.lock"
+          "crates/**"
+          "languages/**"
+        ];
+        input.testee.timeout_s = 1200;
       };
 
       # Opt-in benchmark. It is not a check or a test. Run it with `testee verify bench:identity`.

@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-29
+
+### Added
+
+- Add a Nix flake that builds the `scippy` binary. Build it with `nix build .#default`. The flake exposes `packages.<system>.default` and `packages.<system>.scippy`. The Nix build does not run the tests. The Testee task `opt:nix-build` builds the package on request.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

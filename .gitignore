@@ -1,5 +1,6 @@
 # Rust build output
 /target/
+/result
 
 # devenv local state
 # devenv.lock stays tracked. Testee needs it.
