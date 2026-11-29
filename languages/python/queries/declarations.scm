@@ -12,6 +12,14 @@
 (class_definition
   name: (identifier) @name) @definition.class
 
+; The decorated definition: it starts at the first decorator. A summary of a function or a class
+; covers the decorators. The extent of the declaration does not, and the resolver reads that.
+(decorated_definition
+  definition: [
+    (function_definition)
+    (class_definition)
+  ] @decorated.definition) @decorated
+
 ; Names that code binds with an assignment, a loop, a `with`, an `except`, or a walrus.
 (pattern/identifier) @name @definition.variable
 

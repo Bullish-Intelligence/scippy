@@ -38,6 +38,35 @@ pub struct AnalysisDocument {
     pub stale: bool,
     pub occurrences: Vec<AnalysisOccurrence>,
     pub symbols: Vec<AnalysisSymbol>,
+    /// The definition sites of the global symbols of the document, sorted by extent start, then
+    /// by extent end, longest first. A stub document has none.
+    #[serde(default)]
+    pub sites: Vec<AnalysisSite>,
+}
+
+/// One definition site of a global symbol: a place where a declaration binds the symbol. A symbol
+/// has one site for each declaration of it. A method that a property also binds has two sites.
+///
+/// A local symbol and a node without a name, such as an arrow function, have no site.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisSite {
+    /// The SCIP symbol that the site binds.
+    pub symbol: String,
+    /// The kind of the declaration at the site, in lower snake case. See `DeclKind::code`.
+    /// It describes the syntax of the site: an assignment site of a method symbol is a
+    /// `variable` or a `field`.
+    pub kind: String,
+    /// The display name of the symbol.
+    pub name: String,
+    /// The span of the declared identifier. The module has an empty span at its start.
+    pub anchor: (u32, u32),
+    /// The span that a summary covers, in bytes. See `DeclarationFact::summary`.
+    pub extent: (u32, u32),
+    /// The span of the body, when the site has one.
+    pub body: Option<(u32, u32)>,
+    /// The index, in the sites of the document, of the innermost site whose extent holds this
+    /// extent. It is `None` for the module.
+    pub container: Option<u32>,
 }
 
 /// An indexed occurrence. Positions are byte offsets in the document source.
@@ -421,6 +450,7 @@ impl AnalysisSnapshot {
                         })
                         .collect(),
                     symbols: d.symbols.iter().map(symbol_info).collect(),
+                    sites: d.sites.clone(),
                 }
             })
             .collect();

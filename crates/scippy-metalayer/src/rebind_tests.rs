@@ -200,6 +200,7 @@ impl World {
                         }
                     })
                     .collect(),
+                sites: Vec::new(),
             })
             .collect();
         AnalysisSnapshot {

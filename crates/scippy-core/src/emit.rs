@@ -89,6 +89,8 @@ pub(crate) struct Document {
     pub source: std::sync::Arc<str>,
     pub occurrences: Vec<Occurrence>,
     pub symbols: Vec<SymbolInfo>,
+    /// The definition sites of the global symbols. The SCIP output ignores them.
+    pub sites: Vec<crate::snapshot::AnalysisSite>,
 }
 
 /// Everything the emitter writes.
@@ -460,6 +462,7 @@ mod tests {
             source: source.into(),
             occurrences,
             symbols,
+            sites: Vec::new(),
         }
     }
 

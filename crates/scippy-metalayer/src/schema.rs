@@ -9,7 +9,7 @@ use scippy_core::ScippyError;
 /// Marks a database file as a Scippy read model. The bytes spell "SCPY".
 pub(crate) const APPLICATION_ID: i32 = 0x5343_5059;
 /// The storage format version that this code reads and writes.
-pub const SCHEMA_VERSION: i32 = 10;
+pub const SCHEMA_VERSION: i32 = 11;
 /// The SHA-256 of `DDL` for each version that shipped, oldest first. The last entry is the
 /// current version. A change of `DDL` needs a new entry with a higher `SCHEMA_VERSION`: the
 /// test `the_ddl_hash_follows_the_version` fails otherwise. Never edit an old entry.
@@ -30,6 +30,10 @@ pub(crate) const DDL_HISTORY: &[(i32, &str)] = &[
     (
         10,
         "bca1e138e06926cd1f83f0359033a03616975662ec71d81baeae7e7b61d0f4fe",
+    ),
+    (
+        11,
+        "45e312c2ee6660562865f8e5c22971cb091bf263805190293e40b043cb6cb5b3",
     ),
 ];
 
@@ -97,6 +101,24 @@ CREATE TABLE occurrence (
   PRIMARY KEY (file_id, start, end, symbol_id, role)
 ) WITHOUT ROWID;
 CREATE INDEX occurrence_symbol ON occurrence(symbol_id, file_id);
+
+-- A definition site of a global symbol. A symbol has one site for each declaration of it.
+-- `kind` is the kind of the declaration at the site. `start`/`end` is the extent that a summary
+-- covers. `anchor_*` is the declared identifier. `container_id` is the innermost site that holds
+-- the extent. It is NULL for a module.
+CREATE TABLE site (
+  id INTEGER PRIMARY KEY,
+  file_id INTEGER NOT NULL REFERENCES file(id),
+  symbol_id INTEGER NOT NULL REFERENCES symbol(id),
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  anchor_start INTEGER NOT NULL, anchor_end INTEGER NOT NULL,
+  start INTEGER NOT NULL, end INTEGER NOT NULL,
+  body_start INTEGER, body_end INTEGER,
+  container_id INTEGER REFERENCES site(id),
+  CHECK ((body_start IS NULL) = (body_end IS NULL))
+);
+CREATE INDEX site_file ON site(file_id, start);
 
 CREATE TABLE reference (
   id INTEGER PRIMARY KEY,

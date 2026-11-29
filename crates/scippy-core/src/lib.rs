@@ -33,8 +33,8 @@ mod source;
 
 pub use snapshot::{
     AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisOccurrence, AnalysisReference, AnalysisSnapshot, AnalysisSymbol, DeclRecord,
-    INCOMPLETE_CODES, OutlineKind, OutlineRecord, ReferenceOutcome, file_status,
+    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSnapshot, AnalysisSymbol,
+    DeclRecord, INCOMPLETE_CODES, OutlineKind, OutlineRecord, ReferenceOutcome, file_status,
 };
 
 pub use bindings::{Bound, ResolveLimits, prebuild_assets};

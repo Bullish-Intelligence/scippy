@@ -443,6 +443,7 @@ fn build_output(
         };
         let mut declarations = Vec::new();
         let records = ident::anchor_records(note, texts.get(path.as_str()).copied().unwrap_or(""));
+        let sections = ident::section_ranges(note);
         let mut headings = HashMap::new();
         let mut blocks = HashMap::new();
         let mut aliases = HashMap::new();
@@ -475,6 +476,14 @@ fn build_output(
                 kind,
                 of_module: false,
                 outline: records.get(&anchor.span).cloned(),
+                extent: sections
+                    .get(&anchor.span)
+                    .filter(|_| kind == DeclKind::Section)
+                    .map(|r| span(r.extent)),
+                body: sections
+                    .get(&anchor.span)
+                    .filter(|_| kind == DeclKind::Section)
+                    .map(|r| span(r.body)),
             });
         }
         for (alias, start, end) in &note.aliases {
@@ -487,6 +496,8 @@ fn build_output(
                 kind: DeclKind::Alias,
                 of_module: true,
                 outline: None,
+                extent: None,
+                body: None,
             });
         }
         let mut references = Vec::new();

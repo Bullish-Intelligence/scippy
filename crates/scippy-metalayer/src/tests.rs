@@ -42,6 +42,7 @@ fn document(path: &str, source: &str) -> AnalysisDocument {
         stale: false,
         occurrences: Vec::new(),
         symbols: Vec::new(),
+        sites: Vec::new(),
     }
 }
 

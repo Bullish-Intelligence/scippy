@@ -141,6 +141,7 @@ fn document(n: &Note) -> AnalysisDocument {
         stale: false,
         occurrences: Vec::new(),
         symbols,
+        sites: Vec::new(),
     }
 }
 

@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scippy.invalid/schema/metalayer-v1/export.value.json",
+  "title": "The value of `metalayer export`",
+  "description": "An object, not a list. It holds every file, site, reference, and edge of the revision. It never truncates.",
+  "type": "object",
+  "required": ["files", "sites", "references", "edges"],
+  "$defs": {
+    "span": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "integer", "minimum": 0},
+        {"type": "integer", "minimum": 0}
+      ],
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "[start, end), half-open, in UTF-8 bytes."
+    }
+  },
+  "properties": {
+    "files": {
+      "type": "array",
+      "description": "The input manifest, sorted by path.",
+      "items": {
+        "type": "object",
+        "required": [
+          "path", "root", "real_path", "pack", "language", "status", "sha256", "size", "stale"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The path from the project root. A file of an extra root has the root name as its first folder."
+          },
+          "root": {
+            "type": "string",
+            "description": "The name of the root that holds the file: the longest shard of root_set that is a folder prefix of path. It is the empty string for a file of the project root."
+          },
+          "real_path": {
+            "type": ["string", "null"],
+            "description": "Where the run read a file that lies outside the project root."
+          },
+          "pack": {"type": ["string", "null"]},
+          "language": {"type": ["string", "null"]},
+          "status": {
+            "type": "string",
+            "examples": ["indexed", "skipped", "failed", "shadowed"]
+          },
+          "sha256": {"type": ["string", "null"]},
+          "size": {"type": ["integer", "null"], "minimum": 0},
+          "stale": {"type": "boolean"}
+        }
+      }
+    },
+    "sites": {
+      "type": "array",
+      "description": "One record for each definition site of each global symbol, sorted by file, extent start, then extent end (longest first).",
+      "items": {
+        "type": "object",
+        "required": [
+          "id", "symbol", "kind", "symbol_kind", "name", "file", "extent", "body", "container"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Unique within this export. It has no meaning across exports."
+          },
+          "symbol": {"type": "string"},
+          "kind": {
+            "type": "string",
+            "description": "The kind of the declaration at the site, in lower snake case. It describes the syntax of the site.",
+            "examples": [
+              "module", "class", "function", "variable", "field", "parameter", "section", "anchor",
+              "interface", "enum", "type_alias", "namespace", "type_parameter", "alias"
+            ]
+          },
+          "symbol_kind": {
+            "type": "string",
+            "description": "The SCIP kind of the symbol, for display.",
+            "examples": ["Method", "Class", "Function", "Variable"]
+          },
+          "name": {"type": "string"},
+          "file": {"type": "string"},
+          "extent": {"$ref": "#/$defs/span"},
+          "body": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/span"}]},
+          "container": {
+            "type": ["integer", "null"],
+            "description": "The id of the innermost site in the same file whose extent holds this extent. It is null for a module."
+          }
+        }
+      }
+    },
+    "references": {
+      "type": "array",
+      "description": "Every reference, sorted by file and span.",
+      "items": {
+        "type": "object",
+        "required": ["file", "span", "kind", "outcome", "target", "candidates", "reason"],
+        "properties": {
+          "file": {"type": "string"},
+          "span": {"$ref": "#/$defs/span"},
+          "kind": {
+            "type": ["string", "null"],
+            "examples": ["plain", "member", "keyword"]
+          },
+          "outcome": {
+            "type": "string",
+            "examples": ["resolved", "ambiguous", "unresolved", "bounded"]
+          },
+          "target": {
+            "type": ["string", "null"],
+            "description": "The target symbol of a resolved reference. It can be a local symbol."
+          },
+          "candidates": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "The candidate symbols of an ambiguous reference."
+          },
+          "reason": {
+            "type": ["string", "null"],
+            "description": "The reason of an unresolved or bounded reference."
+          }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "description": "Every edge, in the order of `metalayer edges`. Each item has the shape of an item of that command.",
+      "items": {"type": "object"}
+    }
+  }
+}

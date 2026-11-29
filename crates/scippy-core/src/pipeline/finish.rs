@@ -330,7 +330,12 @@ impl<'a> Finisher<'a> {
     /// Build the document. A stub document has no language.
     pub(super) fn build(&self, doc: Doc, reconciled: &[Reconciled], stub: bool) -> Document {
         let language = if stub { "" } else { &self.language };
-        build_document(language, doc, reconciled)
+        let mut built = build_document(language, doc, reconciled);
+        // A stub defines a symbol only. Its sites would add a second module to a merged document.
+        if stub {
+            built.sites.clear();
+        }
+        built
     }
 
     /// The external symbols that the references of all documents resolved to.
@@ -433,11 +438,13 @@ pub(super) fn build_document(language: &str, doc: Doc, reconciled: &[Reconciled]
             });
         }
     }
+    let sites = super::identities::sites(&doc.declared);
     Document {
         path: doc.path,
         language: language.to_string(),
         source: doc.source,
         occurrences,
         symbols: symbols.into_values().collect(),
+        sites,
     }
 }

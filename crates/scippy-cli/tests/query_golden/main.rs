@@ -18,6 +18,7 @@ mod compat;
 mod edges;
 mod entity;
 mod explain;
+mod export;
 mod files;
 mod index;
 mod relations;

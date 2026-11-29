@@ -18,7 +18,7 @@
     "command": {
       "type": "string",
       "examples": [
-        "index", "show", "files", "relations", "edges", "explain", "check", "entity",
+        "index", "show", "files", "relations", "edges", "explain", "check", "export", "entity",
         "annotate add", "annotate list", "annotate rm", "annotate status", "annotate accept",
         "annotate reject"
       ]
@@ -53,7 +53,10 @@
                 "candidate-annotated",
                 "identity-schema-mismatch",
                 "incomplete",
-                "root-set-mismatch"
+                "root-set-mismatch",
+                "export-extent",
+                "export-container",
+                "export-module"
               ]
             },
             "message": {"type": "string"}
@@ -177,6 +180,10 @@
         {
           "if": {"required": ["command"], "properties": {"command": {"const": "check"}}},
           "then": {"properties": {"value": {"$ref": "metalayer-v1/check.value.json"}}}
+        },
+        {
+          "if": {"required": ["command"], "properties": {"command": {"const": "export"}}},
+          "then": {"properties": {"value": {"$ref": "metalayer-v1/export.value.json"}}}
         }
       ]
     },

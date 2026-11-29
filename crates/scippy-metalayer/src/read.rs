@@ -11,7 +11,7 @@ use crate::publish::sha256_hex;
 use crate::records::{
     DiagnosticRecord, EdgeKind, EdgeRecord, FileRecord, FileStatus, InputRecord, OccurrenceRecord,
     OccurrenceRole, OutcomeKind, ReferenceQuery, ReferenceRecord, RelationKind, RevisionInfo,
-    RootSetInfo, Source, StoredOutcome, SupportRecord, SymbolRef, parse_bound,
+    RootSetInfo, SiteRecord, Source, StoredOutcome, SupportRecord, SymbolRef, parse_bound,
     parse_reference_kind,
 };
 use crate::schema::storage;
@@ -213,6 +213,60 @@ impl<'a> View<'a> {
             });
         }
         Ok(out)
+    }
+
+    /// The definition sites of every indexed file, in a fixed order: path, extent start, extent
+    /// end (longest first), anchor, kind, symbol. A `container` is an index into the result.
+    pub fn sites(&self) -> Result<Vec<SiteRecord>, ScippyError> {
+        let sql = format!(
+            "SELECT s.id, f.path, s.kind, s.name, s.anchor_start, s.anchor_end, s.start, s.end,
+                    s.body_start, s.body_end, s.container_id, y.kind, {}
+             FROM site s
+             JOIN file f ON f.id = s.file_id
+             JOIN symbol y ON y.id = s.symbol_id
+             LEFT JOIN file sf ON sf.id = y.file_id
+             ORDER BY f.path, s.start, s.end DESC, s.anchor_start, s.anchor_end, s.kind,
+                      y.symbol, s.id",
+            symbol_columns("y", "sf")
+        );
+        let mut statement = self.tx.prepare(&sql).map_err(storage)?;
+        let rows = statement
+            .query_map([], |r| {
+                let body_start: Option<u32> = r.get(8)?;
+                let body_end: Option<u32> = r.get(9)?;
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    SiteRecord {
+                        path: r.get(1)?,
+                        kind: r.get(2)?,
+                        name: r.get(3)?,
+                        anchor: span(r.get(4)?, r.get(5)?),
+                        extent: span(r.get(6)?, r.get(7)?),
+                        body: body_start.zip(body_end),
+                        container: None,
+                        symbol_kind: r.get(11)?,
+                        symbol: symbol_at(r, 12)?,
+                    },
+                    r.get::<_, Option<i64>>(10)?,
+                ))
+            })
+            .map_err(storage)?;
+        let mut sites = Vec::new();
+        let mut containers = Vec::new();
+        let mut index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+        for row in rows {
+            let (id, site, container) = row.map_err(storage)?;
+            index.insert(id, sites.len());
+            sites.push(site);
+            containers.push(container);
+        }
+        for (site, container) in sites.iter_mut().zip(containers) {
+            site.container = match container {
+                None => None,
+                Some(id) => Some(*index.get(&id).ok_or_else(|| missing("a container site"))?),
+            };
+        }
+        Ok(sites)
     }
 
     /// The references that match the query, sorted by path and span.

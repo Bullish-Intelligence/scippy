@@ -30,6 +30,12 @@ pub(crate) struct DeclarationFact {
     pub kind: DeclKind,
     /// The span of the whole declaration. A container holds the declarations inside it.
     pub extent: (u32, u32),
+    /// The span that a summary of the declaration covers. It is `extent`, with these changes: a
+    /// decorated Python function or class starts at its first decorator, and a module covers the
+    /// whole document. Resolution and identities never read it.
+    pub summary: (u32, u32),
+    /// The span of the `body` field of a class or a function, docstring included.
+    pub body: Option<(u32, u32)>,
     /// Other spans that the binding rules use as the definition site of this declaration.
     /// A binding path that ends at such a span ends at the declaration.
     pub extra_anchors: Vec<(u32, u32)>,
@@ -112,6 +118,8 @@ pub(crate) struct Extractor {
     own_object: Option<u32>,
     scope: Option<u32>,
     anchor: Option<u32>,
+    decorated: Option<u32>,
+    decorated_definition: Option<u32>,
     alias_name: Option<u32>,
     alias_target: Option<u32>,
     hidden: Option<u32>,
@@ -141,6 +149,8 @@ impl Extractor {
         let mut own_object = None;
         let mut scope = None;
         let mut anchor = None;
+        let mut decorated = None;
+        let mut decorated_definition = None;
         let mut alias_name = None;
         let mut alias_target = None;
         let mut hidden = None;
@@ -159,6 +169,8 @@ impl Extractor {
                 "own.object" => own_object = Some(index),
                 "scope" => scope = Some(index),
                 "anchor" => anchor = Some(index),
+                "decorated" => decorated = Some(index),
+                "decorated.definition" => decorated_definition = Some(index),
                 "alias.name" => alias_name = Some(index),
                 "alias.target" => alias_target = Some(index),
                 "hidden" => hidden = Some(index),
@@ -186,6 +198,8 @@ impl Extractor {
             own_object,
             scope,
             anchor,
+            decorated,
+            decorated_definition,
             alias_name,
             alias_target,
             hidden,
@@ -223,6 +237,8 @@ impl Extractor {
         let mut scopes = Vec::new();
         let mut aliases = Vec::new();
         let mut hidden_spans = Vec::new();
+        // The span of each decorated definition, by the span of the definition inside it.
+        let mut decorated_spans: BTreeMap<Span, Span> = BTreeMap::new();
         let mut module = None;
         // The body of each declaration that has one, keyed by the name span and the extent.
         let mut bodies: BTreeMap<(Span, Span), Span> = BTreeMap::new();
@@ -232,6 +248,15 @@ impl Extractor {
             let node = |index: u32| m.captures.iter().find(|c| c.index == index).map(|c| c.node);
             if let Some(import) = self.import.and_then(node) {
                 imports.push((import.start_byte() as u32, import.end_byte() as u32));
+            }
+            if let (Some(outer), Some(inner)) = (
+                self.decorated.and_then(node),
+                self.decorated_definition.and_then(node),
+            ) {
+                decorated_spans.insert(
+                    (inner.start_byte() as u32, inner.end_byte() as u32),
+                    (outer.start_byte() as u32, outer.end_byte() as u32),
+                );
             }
             if let Some(whole) = self.module.and_then(node) {
                 let start = whole.start_byte() as u32;
@@ -244,6 +269,8 @@ impl Extractor {
                     name: String::new(),
                     kind: DeclKind::Module,
                     extent: (start, whole.end_byte() as u32),
+                    summary: (0, source.len() as u32),
+                    body: None,
                     extra_anchors: Vec::new(),
                     digests: None,
                 });
@@ -302,6 +329,11 @@ impl Extractor {
                     name: text,
                     kind,
                     extent: (whole.start_byte() as u32, whole.end_byte() as u32),
+                    summary: (whole.start_byte() as u32, whole.end_byte() as u32),
+                    body: whole
+                        .child_by_field_name("body")
+                        .filter(|_| matches!(kind, DeclKind::Class | DeclKind::Function))
+                        .map(|b| (b.start_byte() as u32, b.end_byte() as u32)),
                     extra_anchors: self
                         .anchor
                         .and_then(node)
@@ -323,6 +355,14 @@ impl Extractor {
             module,
             ..Facts::default()
         };
+        // A decorated definition starts at its first decorator. Only its summary extent does.
+        for found in by_anchor.values_mut() {
+            for fact in found {
+                if let Some(&outer) = decorated_spans.get(&fact.extent) {
+                    fact.summary = outer;
+                }
+            }
+        }
         for (span, mut found) in by_anchor {
             found.sort_by_key(|f| (f.kind, f.extent, f.extra_anchors.clone()));
             found.dedup();

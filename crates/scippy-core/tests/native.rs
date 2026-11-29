@@ -95,6 +95,8 @@ impl NativeAnalysis for Fake {
                         kind: DeclKind::Section,
                         of_module: false,
                         outline: None,
+                        extent: None,
+                        body: None,
                     }),
                     (Some("ref"), Some(name)) => {
                         let file = input

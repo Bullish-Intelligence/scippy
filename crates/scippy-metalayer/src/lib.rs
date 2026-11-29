@@ -38,7 +38,7 @@ pub use rebind::RebindReport;
 pub use records::{
     DiagnosticRecord, EdgeKind, EdgeRecord, FileRecord, FileStatus, InputRecord, OccurrenceRecord,
     OccurrenceRole, OutcomeKind, ReferenceQuery, ReferenceRecord, RelationKind, RevisionInfo,
-    RootSetInfo, Source, StoredOutcome, SupportRecord, SymbolRef,
+    RootSetInfo, SiteRecord, Source, StoredOutcome, SupportRecord, SymbolRef,
 };
 pub use schema::SCHEMA_VERSION;
 

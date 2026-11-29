@@ -11,6 +11,7 @@ mod common;
 mod edges;
 mod entity;
 mod explain;
+mod export;
 mod files;
 mod relations;
 mod show;
@@ -35,6 +36,7 @@ enum MetalayerCommand {
     Relations(relations::Args),
     Edges(edges::Args),
     Explain(explain::Args),
+    Export(export::Args),
     Check(check::Args),
     Entity(entity::Args),
     Annotate(annotate::Args),
@@ -47,6 +49,7 @@ pub fn run(args: MetalayerArgs) -> ExitCode {
         MetalayerCommand::Relations(args) => relations::run(args),
         MetalayerCommand::Edges(args) => edges::run(args),
         MetalayerCommand::Explain(args) => explain::run(args),
+        MetalayerCommand::Export(args) => export::run(args),
         MetalayerCommand::Check(args) => check::run(args),
         MetalayerCommand::Entity(args) => entity::run(args),
         MetalayerCommand::Annotate(args) => annotate::run(args),

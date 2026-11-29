@@ -278,6 +278,61 @@ writes. The design and the JSON contract are in `METALAYER_QUERY.md`.
   supports with line and column, and the ambiguous references that list the symbol.
 - `check` compares the files on disk with the stored hashes. Options: `--project-root`, `--scip`,
   `--discover`. The old name `--root` stays as a hidden alias for `--project-root`.
+- `export` prints the whole revision as one object: the files, the definition sites, the
+  references, and the edges. See "The export" below. It has no `--limit`.
+
+### The export
+
+`scippy metalayer export --db DB --json` is a neutral view of the facts of one revision. It reads
+one revision in one read transaction. It reads no identity store and prints no source text. Its
+`value` is an object with four arrays. It never truncates, so it has no `--limit`.
+
+- `files`: the input manifest, sorted by path. Each file has `path`, `root`, `real_path`, `pack`,
+  `language`, `status`, `sha256`, `size`, and `stale`.
+- `sites`: one record for each definition site of each global symbol, sorted by file and extent
+  start. A symbol with three sites has three records. Local symbols and nodes without a name (an
+  arrow function) have no site. A nested Python function has a local symbol, so it has no site.
+- `references`: every reference, sorted by file and span. `target` is set for `resolved` only.
+  `candidates` holds the symbols of an `ambiguous` reference. `reason` is set for `unresolved`
+  and `bounded`. A target can be a `local` symbol.
+- `edges`: every edge, in the order and the shape of `metalayer edges`.
+
+A site has `id`, `symbol`, `kind`, `symbol_kind`, `name`, `file`, `extent`, `body`, and
+`container`.
+
+- `id` is an integer from 1. It is unique in this export and has no meaning across exports.
+- `kind` is the kind of the declaration at the site, in lower snake case: `module`, `class`,
+  `function`, `variable`, `field`, `parameter`, `section`, `anchor`, and so on. It describes the
+  syntax of the site. The assignment `self.value = 0` is a `field` site of a method symbol, and
+  `wrapper = staticmethod(wrapper)` is a `variable` site of a function symbol. Neither is a
+  `function` site. `symbol_kind` is the SCIP kind of the symbol (`Method`, `Function`, ...). It is
+  for display.
+- `extent` is the span `[start, end)` that a summary covers, in UTF-8 bytes. A Python function or
+  class that has decorators starts at the first decorator. A comment above it stays outside. A
+  module and a note cover the whole file, `[0, size)`. A section starts at its heading line and
+  ends at the next heading of the same or a higher level, or at the end of the file. Any other
+  site has the span that the extraction already uses. These extents are new facts. The spans that
+  resolution and the identity digests use do not change.
+- `body` is the `body` field of a Python function or class, docstring included, or the text of a
+  section after its heading line. It is `null` for any other site.
+- `container` is the `id` of the innermost site in the same file whose extent holds this extent.
+  It is `null` for a module. A top-level site has its module. A parameter has its function. A
+  section has its parent section, or the note.
+
+`files[].root` names the root that holds the file. `path` always starts at the project root. A
+file of a Loci extra root (`[[root]]` or `roots_file`) has the root name as its first folder:
+`src/a.py` of the root `repo` is `repo/src/a.py`, and `real_path` holds its place on disk. So
+`root` is the longest entry of `root_set.shards` that is a folder prefix of `path`. It is the
+empty string for a file of the project root.
+
+Before it prints, the command checks the export. Each extent and body must lie inside its file.
+Each body must lie inside its extent. Each container must be in the same file and hold the site.
+Each indexed file that has sites must have exactly one `module` site, with the extent
+`[0, size)`. A failed check is an error envelope with the kind `export-extent`,
+`export-container`, or `export-module`.
+
+The sites need storage format version 11. A database with an older version gives the error kind
+`schema-mismatch`. Run `scippy index` to rebuild it.
 
 ### The JSON contract
 

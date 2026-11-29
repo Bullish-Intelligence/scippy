@@ -22,7 +22,7 @@
   "input_complete": false,
   "analysis_exact": true,
   "position_encoding": "utf8-byte",
-  "schema_version": 10,
+  "schema_version": 11,
   "value": {
     "file": {
       "path": "pkg/child.py",

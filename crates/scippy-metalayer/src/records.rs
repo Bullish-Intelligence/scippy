@@ -227,6 +227,28 @@ pub struct ReferenceQuery {
     pub outcome: Option<OutcomeKind>,
 }
 
+/// One definition site of a global symbol. The sites of a revision come in a fixed order: by
+/// path, extent start, extent end (longest first), anchor, kind, and symbol.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SiteRecord {
+    pub path: String,
+    pub symbol: SymbolRef,
+    /// The kind of the declaration at the site, in lower snake case: `function`, `field`, and so on.
+    pub kind: String,
+    /// The SCIP kind of the symbol, as the symbol table holds it.
+    pub symbol_kind: String,
+    pub name: String,
+    /// The span of the declared identifier.
+    pub anchor: (u32, u32),
+    /// The span that a summary of the site covers.
+    pub extent: (u32, u32),
+    pub body: Option<(u32, u32)>,
+    /// The index, in the list that [`crate::View::sites`] returned, of the innermost site that
+    /// holds this one. It is `None` for a module.
+    pub container: Option<usize>,
+}
+
 /// An edge between two symbols, or from a source site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

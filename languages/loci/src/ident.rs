@@ -99,3 +99,37 @@ pub fn anchor_records(note: &Note, text: &str) -> HashMap<(usize, usize), Outlin
     }
     out
 }
+
+/// The extent and the body of each section of a note, by the span of its heading line.
+///
+/// The extent starts at the heading line and ends at the next heading of the same or a higher
+/// level, or at the end of the note. The body starts after the heading line. The heading span is
+/// the whole line, from the first `#` to the end of the text.
+pub fn section_ranges(note: &Note) -> HashMap<(usize, usize), SectionRange> {
+    let headings: Vec<_> = note.headings().collect();
+    let mut out = HashMap::new();
+    for (i, heading) in headings.iter().enumerate() {
+        let start = heading.span.0.min(note.len);
+        let end = headings[i + 1..]
+            .iter()
+            .find(|next| next.level <= heading.level)
+            .map_or(note.len, |next| next.span.0.min(note.len))
+            .max(start);
+        let body_start = (heading.span.1 + 1).clamp(start, end);
+        out.insert(
+            heading.span,
+            SectionRange {
+                extent: (start, end),
+                body: (body_start, end),
+            },
+        );
+    }
+    out
+}
+
+/// The extent of a section and its body, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectionRange {
+    pub extent: (usize, usize),
+    pub body: (usize, usize),
+}

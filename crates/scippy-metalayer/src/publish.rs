@@ -199,6 +199,7 @@ pub(crate) fn publish(
     insert_support_inputs(&tx, s)?;
     let (files, manifest) = insert_files(&tx, &rows)?;
     let mut symbols = insert_symbols(&tx, s, &documents, &files)?;
+    insert_sites(&tx, &documents, &files, &mut symbols)?;
     let imports = insert_occurrences_and_edges(&tx, &documents, &files, &mut symbols)?;
     let located = insert_references(&tx, s, &files, &mut symbols, &imports)?;
     insert_edges(&tx, s, &files, &mut symbols, &located)?;
@@ -323,6 +324,7 @@ fn read_previous_files(tx: &Transaction<'_>) -> Result<Option<PreviousFiles>, Sc
 fn clear_facts(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), ScippyError> {
     for table in [
         "file_reference",
+        "site",
         "edge",
         "reference_candidate",
         "reference",
@@ -469,6 +471,59 @@ fn insert_symbols(
         symbols.insert(tx, None, &info.symbol, &info.kind, &info.display_name)?;
     }
     Ok(symbols)
+}
+
+/// The definition sites of each document. A site names its container by index in the sites of
+/// its document. The insert runs in two passes, so a container row exists before a site names it.
+fn insert_sites(
+    tx: &Transaction<'_>,
+    documents: &[&AnalysisDocument],
+    files: &HashMap<&str, i64>,
+    symbols: &mut Symbols,
+) -> Result<(), ScippyError> {
+    for d in documents {
+        let file = files[d.path.as_str()];
+        let mut ids = Vec::with_capacity(d.sites.len());
+        for site in &d.sites {
+            let symbol = symbols.of_fact(tx, file, &site.symbol)?;
+            tx.prepare_cached(
+                "INSERT INTO site (file_id, symbol_id, kind, name, anchor_start, anchor_end,
+                                   start, end, body_start, body_end)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )
+            .and_then(|mut st| {
+                st.execute(params![
+                    file,
+                    symbol,
+                    site.kind,
+                    site.name,
+                    site.anchor.0,
+                    site.anchor.1,
+                    site.extent.0,
+                    site.extent.1,
+                    site.body.map(|b| b.0),
+                    site.body.map(|b| b.1),
+                ])
+            })
+            .map_err(storage)?;
+            ids.push(tx.last_insert_rowid());
+        }
+        for (site, id) in d.sites.iter().zip(&ids) {
+            let Some(container) = site.container else {
+                continue;
+            };
+            let container = ids.get(container as usize).ok_or_else(|| {
+                ScippyError::Storage(format!(
+                    "a site of {:?} names a container that does not exist",
+                    d.path
+                ))
+            })?;
+            tx.prepare_cached("UPDATE site SET container_id = ?1 WHERE id = ?2")
+                .and_then(|mut st| st.execute(params![container, id]))
+                .map_err(storage)?;
+        }
+    }
+    Ok(())
 }
 
 /// Occurrences and the edges that the declarations carry. An import occurrence marks the

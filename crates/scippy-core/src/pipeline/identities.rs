@@ -10,7 +10,7 @@ use crate::language::{Analysis, DeclKind, ExternalAsset, ProjectModel, Reach, Sc
 use crate::project::ProjectRelativePath;
 use crate::reconcile::DeclarationIndex;
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
-use crate::snapshot::DeclRecord;
+use crate::snapshot::{AnalysisSite, DeclRecord};
 use std::collections::{BTreeMap, HashMap};
 
 /// The scope that a node without a name gives to the declarations inside it.
@@ -37,6 +37,8 @@ pub(super) fn anonymous_facts(doc: &Doc) -> Vec<DeclarationFact> {
             name: anonymous_scope(extent).name,
             kind: DeclKind::Function,
             extent,
+            summary: extent,
+            body: None,
             extra_anchors: Vec::new(),
             digests: None,
         })
@@ -64,6 +66,65 @@ pub(super) fn innermost_container(
             j != i && facts[j].extent.0 <= fact.extent.0 && fact.extent.1 <= facts[j].extent.1
         })
         .min_by_key(|&j| facts[j].extent.1 - facts[j].extent.0)
+}
+
+/// The definition sites of a document: one for each declaration of a global symbol.
+///
+/// A site of a local symbol is out. A node without a name is out too: it is no `Declared`.
+/// The container of a site is the innermost site that holds its summary extent, as
+/// [`innermost_container`] finds it for the symbols. It is a module, a section, or a declaration
+/// that [`DeclKind::is_container`] names. Two extents can be equal: the section that spans a
+/// whole note and the module of the note. The module then is the outer one.
+/// The sites are sorted by extent start, then by extent end, longest first. The container is an
+/// index into that order.
+pub(super) fn sites(declared: &[Declared]) -> Vec<AnalysisSite> {
+    let mut kept: Vec<&Declared> = declared.iter().filter(|d| !d.symbol.is_local()).collect();
+    kept.sort_by_key(|d| {
+        (
+            d.fact.summary.0,
+            std::cmp::Reverse(d.fact.summary.1),
+            d.fact.kind != DeclKind::Module,
+            d.fact.anchor.start_byte,
+            d.fact.anchor.end_byte,
+            d.fact.kind,
+            d.symbol.as_str().to_owned(),
+        )
+    });
+    let holds = |outer: &Declared, inner: &Declared| {
+        let (o, i) = (outer.fact.summary, inner.fact.summary);
+        o.0 <= i.0
+            && i.1 <= o.1
+            && (o != i
+                || (outer.fact.kind == DeclKind::Module && inner.fact.kind != DeclKind::Module))
+    };
+    let can_hold = |d: &Declared| {
+        d.fact.kind.is_container() || matches!(d.fact.kind, DeclKind::Module | DeclKind::Section)
+    };
+    kept.iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let container = kept
+                .iter()
+                .enumerate()
+                .filter(|&(j, c)| j != i && can_hold(c) && holds(c, d))
+                .min_by_key(|(_, c)| {
+                    (
+                        c.fact.summary.1 - c.fact.summary.0,
+                        c.fact.kind == DeclKind::Module,
+                    )
+                })
+                .map(|(j, _)| j as u32);
+            AnalysisSite {
+                symbol: d.symbol.as_str().to_owned(),
+                kind: d.fact.kind.code().to_owned(),
+                name: d.display_name.clone(),
+                anchor: (d.fact.anchor.start_byte, d.fact.anchor.end_byte),
+                extent: d.fact.summary,
+                body: d.fact.body,
+                container,
+            }
+        })
+        .collect()
 }
 
 /// The innermost class that holds declaration `i`, when there is one.

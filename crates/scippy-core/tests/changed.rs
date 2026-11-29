@@ -101,6 +101,8 @@ impl NativeAnalysis for Moving {
                     kind: DeclKind::Section,
                     of_module: false,
                     outline: None,
+                    extent: None,
+                    body: None,
                 }],
                 references: Vec::new(),
             });

@@ -156,6 +156,8 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
             name: String::new(),
             kind: DeclKind::Module,
             extent: (0, source_len as u32),
+            summary: (0, source_len as u32),
+            body: None,
             extra_anchors: Vec::new(),
             digests: None,
         });
@@ -166,6 +168,8 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
             name: d.name.clone(),
             kind: d.kind,
             extent: d.span,
+            summary: d.extent.unwrap_or(d.span),
+            body: d.body,
             extra_anchors: Vec::new(),
             digests: None,
         });

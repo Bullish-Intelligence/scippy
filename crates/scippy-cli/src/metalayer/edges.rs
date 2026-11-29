@@ -69,7 +69,7 @@ fn defined_in(view: &View<'_>, symbol: &SymbolRef) -> Result<Value, CliError> {
         .map_or(Value::Null, Value::String))
 }
 
-fn item(view: &View<'_>, edge: &EdgeRecord) -> Result<Value, CliError> {
+pub(super) fn item(view: &View<'_>, edge: &EdgeRecord) -> Result<Value, CliError> {
     let site = matches!(edge.kind, EdgeKind::Link | EdgeKind::Embed);
     let target_path = match (&edge.target, site) {
         (Some(target), true) => defined_in(view, target)?,

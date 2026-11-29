@@ -64,6 +64,26 @@ impl DeclKind {
         })
     }
 
+    /// The stable name of the kind in lower snake case, for the snapshot and the database.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Class => "class",
+            Self::Function => "function",
+            Self::Variable => "variable",
+            Self::Parameter => "parameter",
+            Self::Field => "field",
+            Self::Interface => "interface",
+            Self::Enum => "enum",
+            Self::TypeAlias => "type_alias",
+            Self::Namespace => "namespace",
+            Self::TypeParameter => "type_parameter",
+            Self::Module => "module",
+            Self::Section => "section",
+            Self::Anchor => "anchor",
+            Self::Alias => "alias",
+        }
+    }
+
     /// A container can hold other declarations.
     pub(crate) fn is_container(self) -> bool {
         matches!(
@@ -586,6 +606,12 @@ pub struct NativeDeclaration {
     pub of_module: bool,
     /// The facts that the identity store needs, for a section or a block id.
     pub outline: Option<crate::snapshot::OutlineRecord>,
+    /// The span that a summary of the declaration covers, in bytes. A section covers its heading
+    /// line and its body. `None`: the site covers its `span`.
+    pub extent: Option<(u32, u32)>,
+    /// The span of the body of the declaration, in bytes. A section has the text after its
+    /// heading line. `None`: the declaration has no body.
+    pub body: Option<(u32, u32)>,
 }
 
 /// The target of a native reference.
