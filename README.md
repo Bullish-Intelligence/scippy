@@ -1,7 +1,6 @@
 # Scippy
 
 Scippy is a Rust library and command-line tool for producing standard SCIP indexes.
-The design documents are in the notes project, through the `.loci` link.
 
 ## Status
 
