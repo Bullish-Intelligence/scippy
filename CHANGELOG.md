@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-29
+
 ### Added
 
 - `scippy metalayer export --db DB --json` prints one object with the `files`, the definition `sites`, the `references`, and the `edges` of the revision. It reads one revision in one read transaction, prints no source text, and never truncates. A site has an `id`, a `kind` (the kind of the declaration at the site, such as `field` for `self.x = 0`), a summary `extent`, a `body`, and a `container`. A Python function or class with decorators starts at its first decorator. A section covers its heading line to the next heading of the same or a higher level. `files[].root` is the longest shard of `root_set` that holds the path, or the empty string. The command checks the export before it prints: the error kinds are `export-extent`, `export-container`, and `export-module`. The schema is `schema/metalayer-v1/export.value.json`. See the README, "The export". `format_version` stays 1.
