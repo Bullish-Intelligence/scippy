@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-30
+
 ### Fixed
 
 - A run with `--roots-links-only` keeps the root of each file of an extra root. Before, the run had no shard, so `root_member` held only the project root. In `scippy metalayer export`, every note and link-target stub of a root had the root `""`, as a file of the vault. Now `root_member` lists the roots, and each file has the root of a full run. A link-target stub of a Python or TypeScript file also keeps its real path. The storage format version does not change. A database that a links-only run wrote before this fix has the old values until the next `scippy index`.
