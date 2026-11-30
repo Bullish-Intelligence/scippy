@@ -1515,10 +1515,7 @@ pub(crate) fn dump_facts(layer: &Metalayer) -> Vec<String> {
     ];
     let mut out = Vec::new();
     for table in tables {
-        let mut st = layer
-            .db
-            .prepare(&format!("SELECT * FROM {table}"))
-            .unwrap();
+        let mut st = layer.db.prepare(&format!("SELECT * FROM {table}")).unwrap();
         let columns = st.column_count();
         let rows: Vec<String> = st
             .query_map([], |r| {
