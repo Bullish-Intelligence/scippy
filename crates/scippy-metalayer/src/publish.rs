@@ -13,6 +13,7 @@ use scippy_core::{
 use sha2::{Digest, Sha256};
 
 use crate::identity::{Family, IdSource, IdentityOptions, IdentityStore};
+use crate::publish_key::{KeyContext, publish_key};
 use crate::rebind::{
     RebindInput, RebindReport, items_meta_key, orphan_children_of_orphans, rebind, rebind_not_last,
 };
@@ -39,6 +40,9 @@ pub struct Published {
     pub scip_sha256: String,
     /// What the identity rebinding did. `None` when the publish ran without an identity store.
     pub rebind: Option<RebindReport>,
+    /// The publish found that the stored revision holds the same facts. It wrote no new
+    /// revision. `revision` is then the id of the revision that it kept.
+    pub skipped: bool,
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -207,6 +211,39 @@ pub(crate) fn check_foreign_keys(db: &Connection) -> Result<(), ScippyError> {
     Ok(())
 }
 
+/// Drop every secondary index that the schema declares. Return the statements that create
+/// them again, in their original order.
+///
+/// A bulk insert into a table with indexes updates each index for each row, in the random order
+/// of the keys. One build of an index after the insert sorts the keys first. The primary keys
+/// and the `UNIQUE` constraints are not indexes of this kind: they stay, and they keep their
+/// checks during the insert. A unique index that the insert would violate fails when it is
+/// built, and the transaction rolls back.
+fn drop_secondary_indexes(tx: &Transaction<'_>) -> Result<Vec<String>, ScippyError> {
+    let mut st = tx
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY rowid")
+        .map_err(storage)?;
+    let found = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(storage)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    drop(st);
+    for (name, _) in &found {
+        tx.execute_batch(&format!("DROP INDEX \"{name}\""))
+            .map_err(storage)?;
+    }
+    Ok(found.into_iter().map(|(_, sql)| sql).collect())
+}
+
+/// Build the indexes that `drop_secondary_indexes` dropped.
+fn create_indexes(tx: &Transaction<'_>, statements: &[String]) -> Result<(), ScippyError> {
+    for sql in statements {
+        tx.execute_batch(sql).map_err(storage)?;
+    }
+    Ok(())
+}
+
 fn publish_facts(
     db: &mut Connection,
     s: &AnalysisSnapshot,
@@ -220,6 +257,22 @@ fn publish_facts(
     let mut stages = scippy_core::StageLog::new();
     let mark = stages.start();
     let key = sha256_hex(s.project_root.as_bytes());
+    // The key work needs no database, so it runs before the write lock.
+    let mut documents: Vec<&AnalysisDocument> = s.documents.iter().collect();
+    documents.sort_by(|a, b| a.path.cmp(&b.path));
+    let rows = collect_file_rows(s, &documents);
+    let manifest = manifest_of(&rows);
+    let digest = input_digest(s, &key, &manifest);
+    let facts_key = publish_key(
+        s,
+        &KeyContext {
+            input_digest: &digest,
+            documents: &documents,
+            strict: o.strict,
+        },
+    );
+    stages.add("key", mark);
+    let mark = stages.start();
     // An immediate transaction takes the write lock before it reads the revision.
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -228,42 +281,65 @@ fn publish_facts(
 
     let mark = stages.start();
     check_root_set(&tx, &key, s, o)?;
-    let revision = next_revision(&tx)?;
     let previous = if identity.is_some() {
         read_previous_files(&tx)?
     } else {
         None
     };
-
+    let kept = stored_revision_with_key(&tx, &facts_key)?;
     stages.add("prepare", mark);
+    let scip_sha256 = sha256_hex(&s.scip);
+    if let Some(revision) = kept {
+        // The stored revision holds the facts that this run would write. Keep it, with its
+        // `created_at`. The identity store still binds, as it does for an equal digest.
+        let mark = stages.start();
+        let rebinding = match identity {
+            Some((path, ids)) => Some(rebind_identity(s, o, &key, &digest, previous, path, ids)?),
+            None => None,
+        };
+        stages.add("rebind", mark);
+        let mark = stages.start();
+        tx.commit().map_err(storage)?;
+        stages.add("commit", mark);
+        stages.print("publish");
+        return Ok(Published {
+            revision,
+            scip_sha256,
+            rebind: rebinding,
+            skipped: true,
+        });
+    }
+    let revision = next_revision(&tx)?;
     let mark = stages.start();
     clear_facts(&tx, s)?;
     stages.add("clear", mark);
     let mark = stages.start();
-    let mut documents: Vec<&AnalysisDocument> = s.documents.iter().collect();
-    documents.sort_by(|a, b| a.path.cmp(&b.path));
-    let rows = collect_file_rows(s, &documents);
+    let dropped = drop_secondary_indexes(&tx)?;
     insert_support_inputs(&tx, s)?;
-    let (files, manifest) = insert_files(&tx, &rows)?;
+    let files = insert_files(&tx, &rows)?;
     let mut symbols = insert_symbols(&tx, s, &documents, &files)?;
     insert_sites(&tx, &documents, &files, &mut symbols)?;
     let imports = insert_occurrences_and_edges(&tx, &documents, &files, &mut symbols)?;
     let located = insert_references(&tx, s, &files, &mut symbols, &imports)?;
     insert_edges(&tx, s, &files, &mut symbols, &located)?;
     insert_diagnostics(&tx, s)?;
-    derive_file_reference(&tx)?;
     stages.add("inserts", mark);
+    let mark = stages.start();
+    create_indexes(&tx, &dropped)?;
+    stages.add("indexes", mark);
+    let mark = stages.start();
+    derive_file_reference(&tx)?;
+    stages.add("derive", mark);
     let mark = stages.start();
     let (input_complete, analysis_exact) = check_flags(&tx, s)?;
 
     // The revision row. Older revisions go.
-    let scip_sha256 = sha256_hex(&s.scip);
-    let digest = input_digest(s, &key, &manifest);
     insert_revision(
         &tx,
         &RevisionRow {
             revision,
             digest: &digest,
+            publish_key: &facts_key,
             tool_version: &s.tool_version,
             input_complete,
             analysis_exact,
@@ -293,7 +369,21 @@ fn publish_facts(
         revision,
         scip_sha256,
         rebind: rebinding,
+        skipped: false,
     })
+}
+
+/// The id of the newest revision, when its publish key equals `key`.
+fn stored_revision_with_key(tx: &Transaction<'_>, key: &str) -> Result<Option<i64>, ScippyError> {
+    let newest: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT id, publish_key FROM revision ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(storage)?;
+    Ok(newest.filter(|(_, stored)| stored == key).map(|(id, _)| id))
 }
 
 /// Check the root set of the database against the run. Add it when the database has none.
@@ -466,13 +556,12 @@ fn insert_support_inputs(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(
     Ok(())
 }
 
-/// Insert the file rows. Return the row id of each path and the manifest for the digest.
+/// Insert the file rows. Return the row id of each path.
 fn insert_files<'a>(
     tx: &Transaction<'_>,
     rows: &BTreeMap<&'a str, FileRow<'a>>,
-) -> Result<(HashMap<&'a str, i64>, Vec<ManifestRow<'a>>), ScippyError> {
+) -> Result<HashMap<&'a str, i64>, ScippyError> {
     let mut files: HashMap<&str, i64> = HashMap::with_capacity(rows.len());
-    let mut manifest = Vec::with_capacity(rows.len());
     for (path, row) in rows {
         tx.prepare_cached(
             "INSERT INTO file (path, pack, language, status, reason, sha256, size, real_path, stale)
@@ -493,14 +582,20 @@ fn insert_files<'a>(
         })
         .map_err(storage)?;
         files.insert(path, tx.last_insert_rowid());
-        manifest.push(ManifestRow {
+    }
+    Ok(files)
+}
+
+/// The input manifest for the digest, in the order of the file rows.
+fn manifest_of<'a>(rows: &BTreeMap<&'a str, FileRow<'a>>) -> Vec<ManifestRow<'a>> {
+    rows.iter()
+        .map(|(path, row)| ManifestRow {
             path,
             status: row.status,
             reason: row.reason,
             sha256: row.sha256,
-        });
-    }
-    Ok((files, manifest))
+        })
+        .collect()
 }
 
 /// Symbols that the documents declare, then the external symbols.
@@ -791,13 +886,41 @@ fn insert_diagnostics(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), 
 
 /// The relation. It follows from the facts in the same transaction.
 fn derive_file_reference(tx: &Transaction<'_>) -> Result<(), ScippyError> {
+    // The query reads the same facts as the view `support`, and it gives the same rows. The view
+    // asks for each reference whether an edge of a kind names it. That costs four index lookups
+    // for each of the references. This query finds the link and embed edges once, in a small
+    // temporary table. A test compares the rows with the rows that the view gives.
+    tx.execute_batch(
+        "CREATE TEMP TABLE support_edge (rid INTEGER PRIMARY KEY, kind TEXT NOT NULL) WITHOUT ROWID;
+         INSERT INTO support_edge
+           SELECT rid, max(kind) FROM (
+             SELECT reference_id AS rid, kind FROM edge
+               WHERE kind IN ('link','embed') AND reference_id IS NOT NULL
+             UNION ALL
+             SELECT anchor_reference_id, kind FROM edge
+               WHERE kind IN ('link','embed') AND anchor_reference_id IS NOT NULL)
+           GROUP BY rid;",
+    )
+    .map_err(storage)?;
     tx.execute(
         "INSERT INTO file_reference (file_id, target_id, kind, supports, limited)
-         SELECT file_id, target_id, kind, count(*), count(limited) FROM support
-         GROUP BY file_id, target_id, kind",
+         SELECT r.file_id, r.target_id,
+           CASE WHEN e.kind IS NOT NULL THEN e.kind
+                WHEN EXISTS (SELECT 1 FROM occurrence o WHERE o.file_id = r.file_id AND o.start = r.start
+                             AND o.end = r.end AND o.symbol_id = r.target_id AND o.role = 'import') THEN 'import'
+                ELSE 'use' END AS support_kind,
+           count(*), count(r.limited)
+         FROM reference r JOIN symbol t ON t.id = r.target_id
+         LEFT JOIN support_edge e ON e.rid = r.id
+         WHERE r.outcome = 'resolved' AND t.local = 0
+           AND NOT EXISTS (SELECT 1 FROM occurrence o WHERE o.file_id = r.file_id AND o.start = r.start
+                           AND o.end = r.end AND o.symbol_id = r.target_id AND o.role = 'definition')
+         GROUP BY r.file_id, r.target_id, support_kind",
         [],
     )
     .map_err(storage)?;
+    tx.execute_batch("DROP TABLE support_edge;")
+        .map_err(storage)?;
     Ok(())
 }
 
@@ -840,6 +963,7 @@ fn check_flags(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(bool, bool
 struct RevisionRow<'a> {
     revision: i64,
     digest: &'a str,
+    publish_key: &'a str,
     tool_version: &'a str,
     input_complete: bool,
     analysis_exact: bool,
@@ -853,10 +977,10 @@ struct RevisionRow<'a> {
 /// Insert the revision row. Older revisions go.
 fn insert_revision(tx: &Transaction<'_>, row: &RevisionRow<'_>) -> Result<(), ScippyError> {
     tx.execute(
-        "INSERT INTO revision (id, input_digest, tool_version, position_encoding,
+        "INSERT INTO revision (id, input_digest, publish_key, tool_version, position_encoding,
                                input_complete, analysis_exact, strict, project_root_only,
                                roots_links_only, scip_sha256, scip_size)
-         VALUES (?1, ?2, ?3, 'utf8-byte', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         VALUES (?1, ?2, ?11, ?3, 'utf8-byte', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             row.revision,
             row.digest,
@@ -868,6 +992,7 @@ fn insert_revision(tx: &Transaction<'_>, row: &RevisionRow<'_>) -> Result<(), Sc
             row.roots_links_only,
             row.scip_sha256,
             row.scip_size,
+            row.publish_key,
         ],
     )
     .map_err(storage)?;

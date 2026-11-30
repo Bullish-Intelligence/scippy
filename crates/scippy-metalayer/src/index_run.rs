@@ -69,7 +69,12 @@ pub struct SnapshotFacts {
 /// What a run published to the metalayer database.
 pub struct Publication {
     pub database: PathBuf,
+    /// The id of the revision that holds the facts of the run. It is the revision that the run
+    /// committed, or the revision that it kept when `skipped` is true.
     pub revision: i64,
+    /// The publish found that the stored revision already holds the facts of the run. It wrote
+    /// no new revision.
+    pub skipped: bool,
     /// `None` when the run used no identity store.
     pub rebind: Option<RebindReport>,
 }
@@ -198,6 +203,7 @@ fn publish(
     Ok(Publication {
         database: target.database.clone(),
         revision: published.revision,
+        skipped: published.skipped,
         rebind: published.rebind,
     })
 }

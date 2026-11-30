@@ -1545,7 +1545,10 @@ fn a_republish_replaces_the_facts_with_the_same_facts() {
         let facts = dump_facts(&layer);
         assert!(!facts.is_empty(), "{name}: empty fixture");
         for round in 1..=2 {
-            assert_eq!(publish(&mut layer, &s), first + round, "{name}");
+            // A new tool version changes the key and no fact row, so the publish runs in full.
+            let mut again = s.clone();
+            again.tool_version = format!("test-{round}");
+            assert_eq!(publish(&mut layer, &again), first + round, "{name}");
             assert_eq!(dump_facts(&layer), facts, "{name}: round {round}");
             assert_eq!(count(&layer, "revision"), 1, "{name}");
         }
@@ -1582,4 +1585,344 @@ fn the_foreign_key_check_names_a_dangling_row() {
         .unwrap();
     let error = crate::publish::check_foreign_keys(&layer.db).unwrap_err();
     assert!(error.to_string().contains("symbol"), "{error}");
+}
+
+/// Every row of the revision table as text, with the time.
+fn dump_revision(layer: &Metalayer) -> Vec<String> {
+    let mut st = layer
+        .db
+        .prepare("SELECT * FROM revision ORDER BY id")
+        .unwrap();
+    let columns = st.column_count();
+    st.query_map([], |r| {
+        let mut line = String::new();
+        for i in 0..columns {
+            let v: rusqlite::types::Value = r.get(i)?;
+            line.push_str(&format!("|{v:?}"));
+        }
+        Ok(line)
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+fn publish_with(layer: &mut Metalayer, s: &AnalysisSnapshot, strict: bool) -> Published {
+    layer
+        .publish(
+            s,
+            &PublishOptions {
+                strict,
+                replace_root_set: false,
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn an_unchanged_rerun_skips_the_publish_and_keeps_every_row() {
+    for (name, s) in [("rich", rich()), ("vault", vault())] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut layer = layer(dir.path());
+        let first = publish_with(&mut layer, &s, false);
+        assert!(!first.skipped, "{name}");
+        // Fix the time, so that a new row would show.
+        layer
+            .db
+            .execute(
+                "UPDATE revision SET created_at = '2001-02-03T04:05:06Z'",
+                [],
+            )
+            .unwrap();
+        let facts = dump_facts(&layer);
+        let revision = dump_revision(&layer);
+        for _ in 0..2 {
+            let again = publish_with(&mut layer, &s, false);
+            assert!(again.skipped, "{name}");
+            assert_eq!(again.revision, first.revision, "{name}");
+            assert_eq!(again.scip_sha256, first.scip_sha256, "{name}");
+            assert_eq!(dump_facts(&layer), facts, "{name}");
+            assert_eq!(dump_revision(&layer), revision, "{name}");
+        }
+        let enforced: i64 = layer
+            .db
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(enforced, 1, "{name}");
+    }
+}
+
+#[test]
+fn a_skipped_publish_still_checks_the_root_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    publish(&mut layer, &snapshot("a"));
+    let mut other = snapshot("a");
+    other.project_root = "/other".into();
+    let refused = layer.publish(&other, &PublishOptions::default());
+    assert!(matches!(refused, Err(ScippyError::RootSetMismatch { .. })));
+}
+
+/// Each case changes one thing that a publish writes. The next publish must run in full.
+#[test]
+fn any_change_of_what_a_publish_writes_publishes_again() {
+    type Change = fn(&mut AnalysisSnapshot);
+    let changes: Vec<(&str, Change)> = vec![
+        ("source", |s| {
+            s.documents[0].source = "x = 22\n".into();
+            s.documents[0].sha256 = Some(sha256_hex(b"x = 22\n"));
+        }),
+        ("source size only", |s| s.documents[0].source.push('#')),
+        ("document language", |s| {
+            s.documents[0].language = "Other".into()
+        }),
+        ("document pack", |s| s.documents[0].pack = None),
+        ("real path", |s| {
+            s.documents[0].real_path = Some("/real/a.py".into())
+        }),
+        ("stale", |s| s.documents[0].stale = true),
+        ("occurrence", |s| {
+            s.documents[0]
+                .occurrences
+                .push(occurrence(0, 1, "g a.", "reference"))
+        }),
+        ("declared symbol", |s| {
+            s.documents[0].symbols.push(symbol("g f()."))
+        }),
+        ("symbol kind", |s| {
+            let mut declared = symbol("g f().");
+            declared.kind = "Class".into();
+            s.documents[0].symbols.push(declared);
+        }),
+        ("symbol edge", |s| {
+            let mut declared = symbol("g f().");
+            declared.implements = vec!["g base.".into()];
+            s.documents[0].symbols.push(declared);
+        }),
+        ("site", |s| {
+            s.documents[0].sites.push(scippy_core::AnalysisSite {
+                symbol: "g f().".into(),
+                kind: "function".into(),
+                name: "f".into(),
+                anchor: (0, 1),
+                extent: (0, 5),
+                body: None,
+                container: None,
+            })
+        }),
+        ("reference target", |s| {
+            s.references[0].outcome = resolved("b")
+        }),
+        ("reference span", |s| s.references[0].end = 2),
+        ("reference kind", |s| {
+            s.references[0].kind = Some(scippy_core::ReferenceKind::Member)
+        }),
+        ("reference limit", |s| {
+            s.references[0].limited = Some(Bound::Work);
+            s.analysis_exact = false;
+        }),
+        ("reference outcome", |s| {
+            s.references[0].outcome = ReferenceOutcome::Unresolved("no-path".into())
+        }),
+        ("extra reference", |s| {
+            s.references.push(reference("a.py", 2, 3, resolved("a")))
+        }),
+        ("edge", |s| s.edges.push(edge("link", "a.py", (0, 1)))),
+        ("external symbol", |s| {
+            s.external_symbols.push(symbol("g ext."))
+        }),
+        ("diagnostic", |s| {
+            s.diagnostics.push(AnalysisDiagnostic {
+                severity: "Warning".into(),
+                stage: "Discover".into(),
+                file: None,
+                range: None,
+                code: "some-code".into(),
+                message: "text".into(),
+            })
+        }),
+        ("lost file", |s| {
+            s.lost_files.push(lost("b.py", "file-too-large"));
+            s.input_complete = false;
+        }),
+        ("support input", |s| {
+            s.support_inputs = vec![input("pyproject.toml", Some("aa"))]
+        }),
+        ("support input path", |s| {
+            s.support_inputs = vec![scippy_core::AnalysisInput {
+                path: "pyproject.toml".into(),
+                real_path: Some("/real/pyproject.toml".into()),
+                sha256: None,
+            }]
+        }),
+        ("options", |s| s.options = "other".into()),
+        ("tool version", |s| s.tool_version = "other".into()),
+        ("scip bytes", |s| s.scip = b"other scip".to_vec()),
+        ("shards", |s| s.shards = vec!["root".into()]),
+        ("project root only", |s| s.project_root_only = true),
+        ("roots links only", |s| s.roots_links_only = true),
+    ];
+    for (name, change) in changes {
+        let dir = tempfile::tempdir().unwrap();
+        let mut layer = layer(dir.path());
+        let first = publish_with(&mut layer, &snapshot("a"), false);
+        let mut changed = snapshot("a");
+        change(&mut changed);
+        let second = publish_with(&mut layer, &changed, false);
+        assert!(!second.skipped, "{name}: the change must publish");
+        assert_eq!(second.revision, first.revision + 1, "{name}");
+        assert_eq!(count(&layer, "revision"), 1, "{name}");
+        // The same change again is an unchanged rerun.
+        let third = publish_with(&mut layer, &changed, false);
+        assert!(third.skipped, "{name}: the rerun must skip");
+        assert_eq!(third.revision, second.revision, "{name}");
+    }
+}
+
+#[test]
+fn the_flags_of_the_run_decide_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let s = snapshot("a");
+    let first = publish_with(&mut layer, &s, false);
+    // `--strict` is a flag that the revision records.
+    let strict = publish_with(&mut layer, &s, true);
+    assert!(!strict.skipped);
+    assert_eq!(strict.revision, first.revision + 1);
+    assert!(publish_with(&mut layer, &s, true).skipped);
+    let not_strict = publish_with(&mut layer, &s, false);
+    assert!(!not_strict.skipped);
+    assert_eq!(not_strict.revision, strict.revision + 1);
+}
+
+#[test]
+fn a_change_that_the_facts_do_not_hold_still_skips() {
+    // The identity record `decl` is in the snapshot, but not in the facts.
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let mut s = snapshot("a");
+    s.documents[0].symbols = vec![symbol("g f().")];
+    let first = publish_with(&mut layer, &s, false);
+    s.documents[0].symbols[0].decl = Some(scippy_core::DeclRecord::default());
+    let again = publish_with(&mut layer, &s, false);
+    assert!(again.skipped);
+    assert_eq!(again.revision, first.revision);
+}
+
+#[test]
+fn a_database_of_the_previous_format_publishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layer.sqlite");
+    let s = snapshot("a");
+    publish(&mut Metalayer::open(&path).unwrap(), &s);
+    // Make the file look like format 13: no `publish_key` column.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "ALTER TABLE revision DROP COLUMN publish_key;
+             PRAGMA user_version={};",
+            SCHEMA_VERSION - 1
+        ))
+        .unwrap();
+    let mut layer = Metalayer::open(&path).unwrap();
+    assert!(layer.view().unwrap().is_none());
+    let published = publish_with(&mut layer, &s, false);
+    assert!(!published.skipped);
+    assert_eq!(published.revision, 1);
+    assert!(publish_with(&mut layer, &s, false).skipped);
+}
+
+#[test]
+fn a_skipped_publish_keeps_the_identity_binding_of_an_equal_digest() {
+    use crate::identity::IdentityStore;
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let identity = dir.path().join("identity.sqlite");
+    let ids = FixedIds::new("2026-01-01T00:00:00Z");
+    let s = rich();
+    let options = PublishOptions::default();
+    let first = layer
+        .publish_with_identity_ids(&s, &options, &identity, &ids)
+        .unwrap();
+    assert!(!first.skipped);
+    assert!(!first.rebind.as_ref().unwrap().skipped);
+    let again = layer
+        .publish_with_identity_ids(&s, &options, &identity, &ids)
+        .unwrap();
+    assert!(again.skipped);
+    assert_eq!(again.revision, first.revision);
+    // The identity store sees an equal digest and does nothing, as for a full publish.
+    assert!(again.rebind.as_ref().unwrap().skipped);
+    let store = IdentityStore::open(&identity, &Default::default()).unwrap();
+    let digest: String = layer
+        .db
+        .query_row("SELECT input_digest FROM revision", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(store.bound_input_digest().unwrap(), Some(digest));
+}
+
+/// The names of the indexes of the database.
+fn index_names(layer: &Metalayer) -> Vec<String> {
+    let mut st = layer
+        .db
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_publish_keeps_every_index_and_a_failed_publish_rolls_the_indexes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let fresh = index_names(&layer);
+    assert!(fresh.len() >= 10, "{fresh:?}");
+    publish(&mut layer, &rich());
+    assert_eq!(index_names(&layer), fresh);
+    // A reference in an unknown file fails the publish after the indexes went.
+    let mut bad = rich();
+    bad.references
+        .push(reference("none.py", 0, 1, resolved("g f().")));
+    assert!(layer.publish(&bad, &PublishOptions::default()).is_err());
+    assert_eq!(index_names(&layer), fresh);
+    assert_eq!(count(&layer, "revision"), 1);
+}
+
+#[test]
+fn the_relation_equals_the_aggregate_of_the_support_view() {
+    for (name, s) in [("rich", rich()), ("vault", vault())] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut layer = layer(dir.path());
+        publish(&mut layer, &s);
+        let rows = |sql: &str| -> Vec<String> {
+            let mut st = layer.db.prepare(sql).unwrap();
+            st.query_map([], |r| {
+                Ok(format!(
+                    "{}|{}|{}|{}|{}",
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        };
+        let stored = rows(
+            "SELECT file_id, target_id, kind, supports, limited FROM file_reference
+             ORDER BY file_id, target_id, kind",
+        );
+        let viewed = rows(
+            "SELECT file_id, target_id, kind, count(*), count(limited) FROM support
+             GROUP BY file_id, target_id, kind ORDER BY file_id, target_id, kind",
+        );
+        assert!(!stored.is_empty(), "{name}");
+        assert_eq!(stored, viewed, "{name}");
+    }
 }

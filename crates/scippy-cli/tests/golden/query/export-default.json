@@ -22,7 +22,7 @@
   "input_complete": true,
   "analysis_exact": true,
   "position_encoding": "utf8-byte",
-  "schema_version": 13,
+  "schema_version": 14,
   "value": {
     "files": [
       {

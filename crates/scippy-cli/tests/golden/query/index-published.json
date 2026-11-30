@@ -93,6 +93,7 @@
     "metalayer": {
       "database": "<tmp>/scratch/index-published.sqlite",
       "revision": 1,
+      "publish_skipped": false,
       "identity": {
         "skipped": false,
         "bound": 0,

@@ -68,7 +68,11 @@ fn cli_publishes_each_run_and_a_parse_failure_gives_a_failed_file() {
         String::from_utf8_lossy(&second.stderr)
     );
     assert!(String::from_utf8_lossy(&second.stdout).contains("file graphs: 1 cached, 0 built"));
-    assert!(String::from_utf8_lossy(&second.stdout).contains("metalayer revision: 2"));
+    // Nothing changed, so the run keeps revision 1.
+    assert!(
+        String::from_utf8_lossy(&second.stdout)
+            .contains("metalayer revision: 1 (kept: nothing changed, publish skipped)")
+    );
     write(&root, "module.py", "def broken(:\n");
     // A syntax error loses one file. The run publishes it with the status `failed`.
     let failed = run();
@@ -79,10 +83,10 @@ fn cli_publishes_each_run_and_a_parse_failure_gives_a_failed_file() {
         String::from_utf8_lossy(&failed.stderr)
     );
     assert!(String::from_utf8_lossy(&failed.stderr).contains("syntax-error"));
-    assert!(String::from_utf8_lossy(&failed.stdout).contains("metalayer revision: 3"));
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("metalayer revision: 2\n"));
     let mut layer = Metalayer::open(database).unwrap();
     let view = layer.view().unwrap().unwrap();
-    assert_eq!(view.revision().id, 3);
+    assert_eq!(view.revision().id, 2);
     assert!(!view.revision().input_complete);
     assert_eq!(view.files(None).unwrap()[0].path, "module.py");
 }

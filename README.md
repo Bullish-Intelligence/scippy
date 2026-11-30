@@ -228,9 +228,21 @@ rebuilds it.
   A run on another project root fails and keeps the database. Add `--replace-root-set` to
   replace the root set. `--project-root-only` and `--roots-links-only` do not change the key, so a run with a flag and
   a run without it share one database. The next run rewrites `root_member` and all facts.
-- Each publish replaces all facts and commits one revision. The database keeps the latest
+- A publish replaces all facts and commits one revision. The database keeps the latest
   revision only. The revision holds the input digest, the tool version, the SHA-256 of the SCIP
-  bytes, and the flags `input_complete`, `analysis_exact`, `strict`, `project_root_only`, and `roots_links_only`.
+  bytes, the publish key, and the flags `input_complete`, `analysis_exact`, `strict`, `project_root_only`, and `roots_links_only`.
+- A run with no change keeps the previous revision. The publish key is a SHA-256 of everything that
+  a publish writes: the facts of the snapshot (documents, occurrences, symbols, sites, references,
+  edges, diagnostics, lost files, support inputs, real paths, and the shards), the SCIP bytes, the
+  input digest, the run options, the tool version, the storage format version, and the flags. When
+  the key equals the key of the stored revision, the publish deletes no row and inserts no row. It
+  writes no new revision. The revision keeps its id and its `created_at`. The text report prints
+  `metalayer revision: N (kept: nothing changed, publish skipped)`, and `index --json` has
+  `value.metalayer.publish_skipped` set to true. The exit code and the `--strict` and
+  `--strict-scope` results do not depend on the skip. The identity store binds as it does for a
+  full publish with an equal input digest. Any change of a fact, an option, the tool version, or a
+  flag changes the key, and the run publishes a new revision. A database with an older storage
+  format version is rebuilt, so the next run publishes.
 - The tables are `file`, `symbol`, `occurrence`, `reference`, `reference_candidate`, `edge`,
   `diagnostic`, and the relation `file_reference`. A reference row exists for every outcome:
   resolved, ambiguous, unresolved, and bounded. Spans are UTF-8 byte offsets. The store holds no
@@ -341,8 +353,8 @@ and exits with code 3 when there is any.
 `--project-root-only` limits the run to the project root (see the Loci pack above). The revision
 records it as `project_root_only`, and the options of the run (so the input digest) carry it.
 `index --json` prints it as `value.project_root_only`, and `metalayer show --json` prints it as
-`value.project_root_only`. The storage format version is 13 (it was 12): it adds the column
-`revision.roots_links_only`. A run with an older database rebuilds it.
+`value.project_root_only`. The storage format version is 14 (it was 13): it adds the column
+`revision.publish_key`. A run with an older database rebuilds it.
 
 `--roots-links-only` works the same way: the revision records it as `roots_links_only`, the
 options of the run (so the input digest) carry it, and `index --json` and `metalayer show --json`
@@ -365,7 +377,7 @@ Keep both databases outside the project and its roots.
 `value`. It has no `revision` block. A run with `--metalayer` reports its revision in
 `value.metalayer`. The value holds `output`, `files`, `declarations`, `occurrences`,
 `references`, `graph_cache`, `lost_files` (path, status, reason), `project_root_only`, `roots_links_only`,
-`stale_files`, `diagnostics`, and `metalayer`. A failed run prints an error envelope (`incomplete` for `--strict`). The
+`stale_files`, `diagnostics`, and `metalayer`. The block `metalayer` has `database`, `revision`, `publish_skipped`, and `identity`. A failed run prints an error envelope (`incomplete` for `--strict`). The
 diagnostics also go to stderr. The text summary comes from the `Display` of `IndexReport`.
 
 The `references` block holds `search_work`, the cost of the searches that resolve the references.
@@ -829,7 +841,7 @@ The same variable prints the time of the other parts of a run. The label shows t
 - `stage native-PACK NAME`: the steps of a native pack inside its step: `read_sources`, `analyze`, `identities`, and `reconcile_build`.
 - `stage loci-extra-files listing` and `stage loci-analyze NAME`: the steps of the Loci pack: `settings`, `classify`, `analyze_notes`, `vault_new`, and `build_output`. The step `resolve` is the time of the link resolution. It is part of `build_output`.
 - `stage snapshot NAME`: `documents`, `sort_and_flags`, and `encode_scip`.
-- `stage publish NAME`: `open`, then `begin`, `prepare`, `clear`, `inserts`, `check`, `rebind`, and `commit`.
+- `stage publish NAME`: `open`, then `key` (the publish key), `begin`, `prepare`, `clear`, `inserts`, `indexes` (the build of the secondary indexes), `derive` (the relation `file_reference`), `check`, `rebind`, and `commit`. A skipped publish has `key`, `begin`, `prepare`, `rebind`, and `commit` only.
 - `stage index NAME`: the steps of `scippy index` with a database: `index_project`, `strict_check`, `publish`, and `write_scip`.
 
 A step of a part that holds a loop adds the time of its calls. The timers cost one branch when the variable is not set.

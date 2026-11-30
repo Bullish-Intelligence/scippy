@@ -43,7 +43,14 @@ impl RunOutput {
             ));
         }
         if let Some(publication) = &self.publication {
-            text.push_str(&format!("metalayer revision: {}\n", publication.revision));
+            if publication.skipped {
+                text.push_str(&format!(
+                    "metalayer revision: {} (kept: nothing changed, publish skipped)\n",
+                    publication.revision
+                ));
+            } else {
+                text.push_str(&format!("metalayer revision: {}\n", publication.revision));
+            }
             if let Some(r) = &publication.rebind {
                 if r.skipped {
                     text.push_str("identity: unchanged\n");
@@ -97,6 +104,7 @@ impl RunOutput {
             json!({
                 "database": p.database.to_string_lossy(),
                 "revision": p.revision,
+                "publish_skipped": p.skipped,
                 "identity": identity,
             })
         });

@@ -181,10 +181,11 @@
     "metalayer": {
       "description": "Null when the run did not publish (no `--metalayer`).",
       "type": ["object", "null"],
-      "required": ["database", "revision", "identity"],
+      "required": ["database", "revision", "publish_skipped", "identity"],
       "properties": {
         "database": {"type": "string"},
-        "revision": {"type": "integer", "description": "The id of the revision that the run committed."},
+        "revision": {"type": "integer", "description": "The id of the revision that holds the facts of the run: the revision that the run committed, or the one that it kept when `publish_skipped` is true."},
+        "publish_skipped": {"type": "boolean", "description": "The stored revision already held the same facts, so the run wrote no new revision and kept it with its `created_at`."},
         "identity": {
           "description": "Null when the run used no identity store.",
           "type": ["object", "null"],

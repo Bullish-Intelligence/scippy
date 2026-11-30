@@ -7,6 +7,7 @@
 mod identity;
 mod index_run;
 mod publish;
+mod publish_key;
 mod query;
 mod read;
 mod rebind;
