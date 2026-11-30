@@ -46,11 +46,12 @@ pub use emit::{SymbolKind, write_scip};
 pub use error::ScippyError;
 pub use identity::{Descriptor, Package};
 pub use language::{
-    Analysis, BindingRules, Builtins, DeclKind, Dialect, Engine, ExternalAsset, ExternalIdentity,
-    ExtraFile, ExtraFiles, ExtractionSpec, Identity, IdentityFamily, LanguagePack, Manifest,
-    NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeLink, NativeOutput,
-    NativeReference, NativeSource, NativeTarget, ProjectFile, ProjectModel, Reach, ReferenceKind,
-    ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
+    Analysis, BindingRules, Builtins, DeclKind, DependencyAlias, Dialect, Engine, ExternalAsset,
+    ExternalIdentity, ExtraFile, ExtraFiles, ExtractionSpec, Identity, IdentityFamily,
+    LanguagePack, Manifest, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput,
+    NativeLink, NativeOutput, NativeReference, NativeSource, NativeTarget, ProjectFile,
+    ProjectModel, Reach, ReferenceKind, ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol,
+    WalkRules,
 };
 pub use pipeline::discover_files;
 pub use project::{InputLimits, ProjectRelativePath};

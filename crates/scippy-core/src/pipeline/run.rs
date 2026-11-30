@@ -107,6 +107,7 @@ fn collect(
     let mut extra_diagnostics = Vec::new();
     let mut extra_states: Vec<Option<Box<dyn std::any::Any + Send + Sync>>> = Vec::new();
     let mut shards = Vec::new();
+    let mut aliases = Vec::new();
     for pack in languages {
         // A project-root-only run reads no extra root, so it asks no pack for one.
         if mode.is_project_only() {
@@ -116,6 +117,7 @@ fn collect(
         let extra = pack.extra_files(&request.root);
         extra_files.extend(extra.files);
         extra_diagnostics.extend(extra.diagnostics);
+        aliases.extend(extra.aliases);
         // A links-only run indexes no root, so no pack with a binding engine gets a shard.
         if !mode.is_links_only() {
             shards.extend(extra.shards);
@@ -180,7 +182,7 @@ fn collect(
         };
         let indexed = match engine {
             Engine::StackGraphs(analysis) => {
-                index_pack(&mut run, analysis, &shards, &extra_files, &cache)?
+                index_pack(&mut run, analysis, &shards, &extra_files, &aliases, &cache)?
             }
             Engine::Native(native) => index_native_pack(
                 &mut run,

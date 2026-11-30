@@ -76,6 +76,7 @@ const ROOT_KEYS: &[&str] = &[
     "exclude_dirs",
     "untracked",
     "claims",
+    "dependency_aliases",
 ];
 
 /// One extra root.
@@ -97,6 +98,9 @@ pub struct RootSpec {
     pub untracked: bool,
     /// `(analyzer name, root-relative globs)`. A glob claims a file of this root only.
     pub claims: Vec<(String, Vec<String>)>,
+    /// `(dependency name, root name)`. For a dependency of this root, the name means the named
+    /// root. It settles a name that two roots share.
+    pub dependency_aliases: Vec<(String, String)>,
 }
 
 impl RootSpec {
@@ -175,6 +179,36 @@ fn globs(
             ));
         }
         out.push(pattern.to_string());
+    }
+    Ok(out)
+}
+
+/// Parse a table of dependency aliases: a dependency name, and the name of the root that it
+/// means. `where_` names the table in an error.
+pub fn parse_aliases(value: &toml::Value, where_: &str) -> Result<Vec<(String, String)>, String> {
+    let table = value.as_table().ok_or_else(|| {
+        fault(
+            where_,
+            "dependency_aliases must be a table of dependency name to root name",
+        )
+    })?;
+    let mut out = Vec::new();
+    for (name, target) in table {
+        if name.trim().is_empty() {
+            return Err(fault(
+                where_,
+                "dependency_aliases has a blank dependency name",
+            ));
+        }
+        match target.as_str() {
+            Some(root) if name_ok(root) => out.push((name.clone(), root.to_string())),
+            _ => {
+                return Err(fault(
+                    where_,
+                    &format!("the alias for {name:?} must name a root"),
+                ));
+            }
+        }
     }
     Ok(out)
 }
@@ -318,6 +352,10 @@ fn parse_root(entry: &toml::Value, index: usize, origin: &str) -> Result<RootSpe
         exclude_dirs,
         untracked: bool_key(entry, "untracked", writable, &where_)?,
         claims,
+        dependency_aliases: match entry.get("dependency_aliases") {
+            None => Vec::new(),
+            Some(v) => parse_aliases(v, &where_)?,
+        },
     })
 }
 
@@ -373,8 +411,118 @@ fn safe_resolve(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The device and inode of a folder. They are equal for two paths to one folder.
+#[cfg(unix)]
+fn folder_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn folder_id(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// A root that lies inside another root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overlap {
+    /// The name of the root that holds the other one.
+    pub outer: String,
+    /// The name of the root that lies inside.
+    pub inner: String,
+}
+
+/// Find each pair of roots where one lies inside the other. The test uses the canonical real
+/// path of each folder, and the device and inode of each folder and of its parents, so a
+/// symbolic link gives the same answer as the real path. A folder that does not exist
+/// overlaps nothing. Two roots with one folder never get here: [`check_roots`] refuses them.
+pub fn find_overlaps(roots: &[RootSpec]) -> Vec<Overlap> {
+    struct Place {
+        id: Option<(u64, u64)>,
+        parents: Vec<(u64, u64)>,
+    }
+    let places: Vec<Place> = roots
+        .iter()
+        .map(|r| {
+            let base = safe_resolve(&r.base());
+            Place {
+                id: folder_id(&base),
+                parents: base.ancestors().skip(1).filter_map(folder_id).collect(),
+            }
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (i, inner) in roots.iter().enumerate() {
+        for (j, outer) in roots.iter().enumerate() {
+            let Some(outer_id) = places[j].id else {
+                continue;
+            };
+            if i != j && places[i].id.is_some() && places[i].parents.contains(&outer_id) {
+                out.push(Overlap {
+                    outer: outer.name.clone(),
+                    inner: inner.name.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Remove each file that two roots list, from every root but the innermost.
+///
+/// A file is the same file when its canonical real path is the same. The innermost root is
+/// the one whose folder lies deepest. Only roots in `overlaps` can list one file twice.
+fn drop_shared_files(roots: &[RootSpec], listings: &mut [RootListing], overlaps: &[Overlap]) {
+    let involved: Vec<usize> = (0..roots.len())
+        .filter(|&i| {
+            overlaps
+                .iter()
+                .any(|o| o.outer == roots[i].name || o.inner == roots[i].name)
+        })
+        .collect();
+    // The folder is canonical, and a listed file is a regular file below it. So the real path
+    // of a file is the folder and the path in the root.
+    let bases: Vec<PathBuf> = roots.iter().map(|r| safe_resolve(&r.base())).collect();
+    let rel_of = |root: usize, vault_path: &str| -> PathBuf {
+        let rel = vault_path
+            .strip_prefix(roots[root].name.as_str())
+            .and_then(|r| r.strip_prefix('/'))
+            .unwrap_or(vault_path);
+        bases[root].join(rel)
+    };
+    let depth = |root: usize| bases[root].components().count();
+    let mut owner: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+    for &i in &involved {
+        let l = &listings[i];
+        let paths = l
+            .sources
+            .iter()
+            .chain(&l.link_targets)
+            .map(|(p, _)| p)
+            .chain(l.skipped.iter().map(|(p, _, _)| p));
+        for path in paths {
+            let real = rel_of(i, path);
+            match owner.get(&real) {
+                Some(&o) if depth(o) >= depth(i) => {}
+                _ => {
+                    owner.insert(real, i);
+                }
+            }
+        }
+    }
+    for &i in &involved {
+        let keep = |path: &str| owner.get(&rel_of(i, path)).is_none_or(|&o| o == i);
+        let l = &mut listings[i];
+        l.sources.retain(|(p, _)| keep(p));
+        l.link_targets.retain(|(p, _)| keep(p));
+        l.skipped.retain(|(p, _, _)| keep(p));
+    }
+}
+
 /// Check the set of roots: unique names, no clash with a top-level entry of the vault, and no
-/// folder that equals, holds, or lies inside another root or the vault.
+/// two roots with one folder. A folder that holds or lies inside another root is allowed:
+/// see [`find_overlaps`]. A folder may not overlap the vault.
 pub fn check_roots(vault: &Path, roots: &[RootSpec]) -> Result<(), String> {
     if roots.is_empty() {
         return Ok(());
@@ -408,7 +556,11 @@ pub fn check_roots(vault: &Path, roots: &[RootSpec]) -> Result<(), String> {
             return Err(format!("root {:?} overlaps the vault folder", spec.name));
         }
         for (other, other_base) in &resolved[..index] {
-            if base == other_base {
+            let same_folder = match (folder_id(base), folder_id(other_base)) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            };
+            if base == other_base || same_folder {
                 return Err(format!(
                     "roots {:?} and {:?} name the same folder",
                     other.name, spec.name
@@ -634,15 +786,25 @@ pub struct Listing {
     pub diagnostics: Vec<(String, &'static str)>,
     /// The notes and claimed files over the size cap. `(vault path, size, cap)`.
     pub skipped: Vec<(String, u64, u64)>,
+    /// Each root that lies inside another root.
+    pub overlaps: Vec<Overlap>,
 }
 
 impl Listing {
-    /// List each root of the settings.
+    /// List each root of the settings. A file that two roots list stays in the innermost root.
     pub fn of(settings: &crate::config::Settings) -> Self {
         let mut all = Listing::default();
         let vault_claims = GlobSet::new(&settings.claims);
-        for spec in &settings.roots {
-            let one = list_root(spec, &settings.ignore, &vault_claims);
+        let mut listings: Vec<RootListing> = settings
+            .roots
+            .iter()
+            .map(|spec| list_root(spec, &settings.ignore, &vault_claims))
+            .collect();
+        all.overlaps = find_overlaps(&settings.roots);
+        if !all.overlaps.is_empty() {
+            drop_shared_files(&settings.roots, &mut listings, &all.overlaps);
+        }
+        for (spec, one) in settings.roots.iter().zip(listings) {
             all.sources.extend(one.sources);
             all.link_targets.extend(one.link_targets);
             all.skipped.extend(one.skipped);

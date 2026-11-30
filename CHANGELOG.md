@@ -13,10 +13,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Add `Session`, an opt-in library object that keeps resolution results between calls of `index` in one process. A call after an edit searches again only the references whose lookups changed. The output equals a clean index, byte for byte. `Session::index` takes the arguments of `index`. `Session::take_runs` returns a `ShardRun` for each shard, with the counts of reused and searched references. `Session::retained_bytes` estimates the memory of the memo, and `Session::forget` drops it. The memo is in memory only. It has no persistence, and `scippy index` does not use it. A change of the resolve limits, the rules, the grammars, the dialects, the external assets, or the support files drops the memo of the shard, and the shard searches every reference again. The memo has one entry for each root, pack, and shard, so Python and TypeScript do not evict each other. The probes of all references share one table with one signature for each probe. See the README, "Session", and the docs of the `session` module.
 
 - `SCIPPY_SHARD_LOG=1` also prints one `stage` line for each step of the stages over all documents of a pack: identities, reconcile, inheritance, and finish. The line has the wall time, the CPU time of the thread, and the number of calls. See the README.
+- Add dependency aliases. `[dependency_aliases]` in `vault.toml`, and the key `dependency_aliases` of a root (`[[root]]` or the roots file), map a dependency name to a root name. An alias settles a name that two roots declare, so the Python pack keeps the link and the run stays complete. A root without an alias keeps the old behavior. A value that names no root refuses the vault. The new library items are `DependencyAlias`, `ExtraFiles::aliases`, and `Manifest::aliases`.
+- Add the warning `root-overlap`. The Loci pack emits it for each root that lies inside another root, found by canonical real path and by device and inode. It names both roots and does not change `input_complete`. A file that both roots list stays in the inner root only.
+- Add `scippy index --strict-scope PATH_PREFIX` (repeatable). The run fails only when it lost input inside the selection: a lost file, or an incomplete-input diagnostic with a path inside it. A diagnostic with no path applies to every selection. `index --json` has `value.strict_scope`. `scippy metalayer check --strict-scope PREFIX` checks a stored revision. The new library items are `Strictness`, `Scope`, `ScopeResult`, `check_snapshot`, and `check_view`.
 
 ### Changed
 
 - The storage format version of the facts database is 13 (it was 12). It adds the column `revision.roots_links_only`. A database with version 12 is rebuilt by the next `scippy index`. The read commands refuse it with `schema-mismatch` until then. The golden files hold `schema_version` 13.
+- The diagnostic `root-name-collision` now has the path of the `pyproject.toml` of the root that declares the dependency. It had no path.
+- `index_and_publish` takes a `&Strictness` in place of the `strict` flag.
 
 ### Fixed
 

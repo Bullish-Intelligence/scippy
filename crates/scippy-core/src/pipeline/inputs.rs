@@ -1,6 +1,6 @@
 //! The manifests and the support files of a run.
 
-use crate::language::{ExtraFile, LanguagePack, Manifest, RootMode};
+use crate::language::{DependencyAlias, ExtraFile, LanguagePack, Manifest, RootMode};
 use crate::project::ProjectRelativePath;
 use crate::report::{Diagnostic, Severity, Stage};
 use crate::snapshot::AnalysisInput;
@@ -88,6 +88,7 @@ pub(super) fn read_manifests(
     name: &str,
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
+    aliases: &[DependencyAlias],
 ) -> (Vec<Manifest>, Vec<Diagnostic>) {
     let real: HashMap<&str, &Path> = extra_files
         .iter()
@@ -102,6 +103,11 @@ pub(super) fn read_manifests(
             Ok(text) => manifests.push(Manifest {
                 folder: folder.to_string(),
                 text,
+                aliases: aliases
+                    .iter()
+                    .filter(|a| a.declaring == folder)
+                    .map(|a| (a.name.clone(), a.target.clone()))
+                    .collect(),
             }),
             // A folder with no manifest is normal.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

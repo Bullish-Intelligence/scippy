@@ -17,7 +17,9 @@ use crate::error::ScippyError;
 use crate::extract::{Extractor, SourceAnchor};
 use crate::identity::{IdentityBuilder, SymbolId};
 use crate::inherit::Inheritance;
-use crate::language::{Analysis, DeclKind, ExtraFile, LanguagePack, ProjectModel, Scope};
+use crate::language::{
+    Analysis, DeclKind, DependencyAlias, ExtraFile, LanguagePack, ProjectModel, Scope,
+};
 use crate::project::{FoundFile, ProjectRelativePath};
 use crate::reconcile::{DeclarationIndex, Reconciled, Targeting, reconcile};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
@@ -32,6 +34,7 @@ pub(super) fn index_pack(
     analysis: &dyn Analysis,
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
+    aliases: &[DependencyAlias],
     cache: &Arc<CacheGate>,
 ) -> Result<PackIndex, ScippyError> {
     let PackRun {
@@ -45,7 +48,7 @@ pub(super) fn index_pack(
     let paths: Vec<ProjectRelativePath> = files.iter().map(|f| f.path.clone()).collect();
     let (manifests, problems) = analysis
         .manifest_name()
-        .map(|name| read_manifests(root, name, shards, extra_files))
+        .map(|name| read_manifests(root, name, shards, extra_files, aliases))
         .unwrap_or_default();
     run.report.diagnostics.extend(problems);
     run.report

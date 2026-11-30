@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use scippy_core::{Diagnostic, IndexReport, ScippyError};
-use scippy_metalayer::{Publication, SnapshotFacts};
+use scippy_metalayer::{Publication, ScopeResult, SnapshotFacts};
 use serde_json::{Value, json};
 
 use crate::metalayer::{CliError, run_envelope};
@@ -28,12 +28,20 @@ pub struct RunOutput {
     pub report: IndexReport,
     pub output: PathBuf,
     pub publication: Option<Publication>,
+    /// The result of `--strict-scope`. The run passed it.
+    pub strict_scope: Option<ScopeResult>,
 }
 
 impl RunOutput {
     /// The text of the human mode. Each line ends with a new line.
     pub fn text(&self) -> String {
         let mut text = format!("{}\n", self.report);
+        if let Some(scope) = &self.strict_scope {
+            text.push_str(&format!(
+                "strict scope {}: no lost input inside the selection\n",
+                scope.prefixes.join(", ")
+            ));
+        }
         if let Some(publication) = &self.publication {
             text.push_str(&format!("metalayer revision: {}\n", publication.revision));
             if let Some(r) = &publication.rebind {
@@ -152,6 +160,7 @@ impl RunOutput {
             "lost_files": lost,
             "project_root_only": facts.project_root_only,
             "roots_links_only": facts.roots_links_only,
+            "strict_scope": facts.strict_scope.as_ref().map(ScopeResult::to_json),
             "stale_files": r.stale_files,
             "diagnostics": r.diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
             "metalayer": metalayer,

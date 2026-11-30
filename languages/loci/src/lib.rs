@@ -190,6 +190,21 @@ impl LanguagePack for LociPack {
                 message: format!("the root {name} lists no files"),
             });
         }
+        // A root inside another root is legal. Each file that both list stays in the inner root.
+        for overlap in &listing.overlaps {
+            extra.diagnostics.push(Diagnostic {
+                severity: Severity::Warning,
+                stage: Stage::Discover,
+                file: None,
+                range: None,
+                code: "root-overlap",
+                message: format!(
+                    "the root {} lies inside the root {}; a file that both list stays in {}",
+                    overlap.inner, overlap.outer, overlap.inner
+                ),
+            });
+        }
+        extra.aliases = settings.aliases();
         for (path, size) in listing.sources.iter().chain(&listing.link_targets) {
             let (Ok(rel), Some(real)) = (
                 ProjectRelativePath::new(path),

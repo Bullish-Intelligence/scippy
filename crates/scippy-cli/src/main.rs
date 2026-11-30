@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use scippy_core::{IndexRequest, InputLimits, RootMode};
 use scippy_metalayer::{
-    IndexFailure, IndexRun, PublishTarget, default_identity_path, index_and_publish,
+    IndexFailure, IndexRun, PublishTarget, Strictness, default_identity_path, index_and_publish,
 };
 
 use index_output::RunOutput;
@@ -120,6 +120,16 @@ struct IndexArgs {
     /// file and opens no database. Both stay as they were.
     #[arg(long)]
     strict: bool,
+    /// Fail only when the run lost input inside this path prefix. Repeat the flag for more
+    /// than one prefix. A lost file (status `skipped` or `failed`) lies inside when its path
+    /// does. A diagnostic that makes the run incomplete applies when its path lies inside. A
+    /// diagnostic with no path applies to every prefix. A prefix matches whole path segments:
+    /// `1_Projects` does not match `1_Projects2`. The flag implies `--strict` and narrows it.
+    /// The failure names the lost files inside. The flag `input_complete` still tells the whole
+    /// run, and a passed run with lost input elsewhere still exits with code 3. The revision
+    /// records `strict` as false, because it does not store the prefixes.
+    #[arg(long = "strict-scope", value_name = "PATH_PREFIX")]
+    strict_scope: Vec<String>,
     /// Index the project root only. Ignore every extra root: the `[[root]]` tables and the
     /// `roots_file` of a Loci vault. The discovery rules and the ignore file of the vault still
     /// apply to the project root. A link that would reach an extra root is missing. The
@@ -307,6 +317,7 @@ fn main() -> ExitCode {
                 reuse_unchanged_roots,
                 metalayer,
                 strict,
+                strict_scope,
                 project_root_only,
                 roots_links_only,
                 json,
@@ -372,7 +383,14 @@ fn main() -> ExitCode {
                 identity,
                 replace_root_set,
             });
-            let indexed = index_and_publish(&request, &registry(), strict, target.as_ref());
+            let strictness = match Strictness::from_flags(strict, &strict_scope) {
+                Ok(strictness) => strictness,
+                Err(message) => {
+                    eprintln!("scippy: {message}");
+                    return ExitCode::from(2);
+                }
+            };
+            let indexed = index_and_publish(&request, &registry(), &strictness, target.as_ref());
             match indexed {
                 Ok(IndexRun {
                     report,
@@ -386,6 +404,7 @@ fn main() -> ExitCode {
                         report,
                         output: request.output,
                         publication,
+                        strict_scope: facts.strict_scope.clone(),
                     };
                     if json {
                         println!("{}", run.envelope(&facts));
@@ -394,9 +413,22 @@ fn main() -> ExitCode {
                     }
                     index_output::exit_code(&facts)
                 }
-                Err(IndexFailure { error, diagnostics }) => {
+                Err(IndexFailure {
+                    error,
+                    diagnostics,
+                    strict_scope,
+                }) => {
                     for diagnostic in &diagnostics {
                         eprintln!("{diagnostic}");
+                    }
+                    if let Some(scope) = &strict_scope {
+                        eprintln!(
+                            "scippy: lost input inside the selection {}:",
+                            scope.prefixes.join(", ")
+                        );
+                        for line in scope.lines() {
+                            eprintln!("  {line}");
+                        }
                     }
                     if json {
                         println!("{}", index_output::error_envelope(error));

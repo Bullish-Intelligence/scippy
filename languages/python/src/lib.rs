@@ -291,7 +291,7 @@ impl Analysis for PythonPack {
         let mut out = Vec::new();
         let mut projects = Vec::new();
         for manifest in manifests {
-            match Project::read(&manifest.folder, &manifest.text, &paths) {
+            match Project::from_manifest(manifest, &paths) {
                 Some(project) => projects.push(project),
                 None => out.push(problem(
                     Some(match manifest.folder.as_str() {
@@ -306,21 +306,19 @@ impl Analysis for PythonPack {
         // A dependency name that two roots share names no root, so the link is lost.
         for project in &projects {
             for name in &project.dependencies {
-                let owners: Vec<&str> = projects
-                    .iter()
-                    .filter(|p| {
-                        !p.folder.is_empty()
-                            && p.folder != project.folder
-                            && p.name.as_ref() == Some(name)
-                    })
-                    .map(|p| p.folder.as_str())
-                    .collect();
+                let owners = project.owners(&projects, name);
                 if owners.len() > 1 {
+                    // The diagnostic names the manifest of the declaring root, so that a
+                    // selection can tell whether it applies.
                     out.push(problem(
-                        None,
+                        Some(match project.folder.as_str() {
+                            "" => "pyproject.toml".to_string(),
+                            folder => format!("{folder}/pyproject.toml"),
+                        }),
                         "root-name-collision",
                         format!(
-                            "the dependency {name} of {:?} names more than one root: {}",
+                            "the dependency {name} of {:?} names more than one root: {}. \
+                             Add a dependency alias for it to the vault",
                             project.folder,
                             owners.join(", ")
                         ),
@@ -392,7 +390,7 @@ impl PythonModel {
         let paths: Vec<&str> = files.iter().map(ProjectRelativePath::as_str).collect();
         let projects = manifests
             .iter()
-            .filter_map(|m| Project::read(&m.folder, &m.text, &paths))
+            .filter_map(|m| Project::from_manifest(m, &paths))
             .collect();
         let packages = files
             .iter()
@@ -515,11 +513,9 @@ impl ProjectModel for PythonModel {
         own.dependencies
             .iter()
             .filter_map(|name| {
-                let mut owners = self.projects.iter().filter(|p| {
-                    !p.folder.is_empty() && p.folder != shard && p.name.as_ref() == Some(name)
-                });
+                let mut owners = own.owners(&self.projects, name).into_iter();
                 match (owners.next(), owners.next()) {
-                    (Some(owner), None) => Some(owner.folder.clone()),
+                    (Some(owner), None) => Some(owner.to_string()),
                     _ => None,
                 }
             })

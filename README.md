@@ -26,6 +26,14 @@ the ignore list or `discovery.exclude` hides is hidden from every pack. A note t
 skipped with a warning, where `loci-core` reads it lossy. A link with a resolved anchor has two
 occurrences: one over the target part, for the note, and one over the anchor part.
 
+A root can lie inside another root. The Loci pack finds each such pair when it lists the roots.
+It compares the canonical real path of each folder, and the device and inode of the folder and of
+its parents, so a symbolic link gives the same answer as the real path. It emits the warning
+`root-overlap` for the pair. The message names both roots. The warning does not change
+`input_complete`. A file that both roots list (the same canonical real file) stays in the inner
+root, and the outer root loses it. A root that does not overlap another root lists the same files
+as before. Two roots with one folder are still an error: the vault is refused.
+
 Each root is a repository of its own. The core resolves the code of each root with a binding
 engine of its own, and frees the engine after the root. A root sees the code of another root
 only through its manifest. The roots run in parallel (see "Parallel roots").
@@ -54,6 +62,38 @@ lost, so the mode does not make `input_complete` false. A note over a size cap i
 as in a full run. The mode keeps no shard, so `root_member` lists none. The flag excludes
 `--project-root-only`. Use it when a consumer needs the links from notes into code, and not the
 code facts of the roots. It does not change the default.
+
+### Dependency aliases
+
+A root depends on another root when its manifest names the other root as a dependency. The Python
+pack matches the dependency name to the project name that the manifest of each root declares.
+When two roots declare one name, the name means no root. The pack drops the link and emits the
+warning `root-name-collision`. The diagnostic has the path of the `pyproject.toml` of the root
+that declares the dependency, so a selection can tell where it applies (see `--strict-scope`).
+The run is incomplete.
+
+An alias settles the name. It maps a dependency name to the name of a root. Write it in
+`.loci/vault.toml`, which is not a generated file:
+
+```toml
+# For every root: the dependency name `templateer` means the root `templateer_v2`.
+[dependency_aliases]
+templateer = "templateer_v2"
+
+# For one root only. This alias wins over the table above.
+[[root]]
+name = "copyroom"
+path = "~/Projects/copyroom"
+dependency_aliases = { templateer = "templateer" }
+```
+
+The key `dependency_aliases` is also valid in a `[[root]]` table of the roots file. The value must
+be the name of a root of the vault. A value that names no root refuses the vault, as any other
+fault in the roots configuration does. A root that has an alias for a name uses it even when only
+one root declares that name. A root without an alias keeps the old behavior: the collision drops
+the link. The check reads the manifests only. The aliases are part of the vault settings, so a
+change to them changes the input digest. The alias works for the Python pack. The option
+`--project-root-only` ignores it, because it reads no root.
 
 ## Support matrix (v0.1)
 
@@ -268,6 +308,28 @@ The revision records the flags, and the CLI prints the diagnostics.
 error diagnostic already makes `input_complete` false. A failed run writes no SCIP file and opens
 no database, and `ScippyError::Incomplete` is the error. The CLI prints the diagnostics first.
 The revision records `strict`.
+
+`--strict-scope PATH_PREFIX` (repeatable) narrows `--strict` to a selection. It implies `--strict`.
+The run fails only when it lost input inside the selection. Input lies inside when:
+
+- a lost file has the status `skipped` or `failed`, and its path lies inside the selection;
+- a diagnostic with the severity `error` or a code that makes the run incomplete (`manifest-error`,
+  `support-file-error`, `root-name-collision`, `file-too-large`, `non-utf8-path`, `invalid-path`)
+  has a path inside the selection.
+
+A diagnostic with no path cannot be placed, so it applies to every selection and the run fails.
+This is the safe choice: a silent pass could hide a loss inside the selection. A prefix matches
+whole path segments: `1_Projects` matches `1_Projects/a.md` and not `1_Projects2/a.md`. A prefix
+is relative to the project root, with no `..` and no leading `/`. In a vault, a file of a root
+starts with the root name, so `--strict-scope templateer` selects that root. The failure names
+every lost file and diagnostic inside the selection and exits with code 1. It writes no file and
+opens no database, as `--strict` does. A run that passes still reports the whole run: the flag
+`input_complete` stays false when the run lost input elsewhere, and the exit code is then 3. The
+result is in `index --json` as `value.strict_scope` (`prefixes`, `complete`, `lost_files`,
+`diagnostics`), and the text report has one line. The revision records `strict` as false for such
+a run, because it does not store the prefixes. `scippy metalayer check --db DB --strict-scope
+PREFIX` runs the same check on a stored revision. It prints the lost input inside the selection
+and exits with code 3 when there is any.
 
 `--project-root-only` limits the run to the project root (see the Loci pack above). The revision
 records it as `project_root_only`, and the options of the run (so the input digest) carry it.

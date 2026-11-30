@@ -297,6 +297,10 @@ pub struct Manifest {
     /// The folder that holds the manifest. The project root is `""`.
     pub folder: String,
     pub text: String,
+    /// The aliases that the vault declares for this folder: `(dependency name, root folder)`.
+    /// An alias names the root that a dependency name means, even when other roots share the
+    /// name. A pack matches the name in the form that it uses for dependency names.
+    pub aliases: Vec<(String, String)>,
 }
 
 /// A project file that is not source code and still shapes name resolution.
@@ -573,10 +577,23 @@ pub struct ExtraFile {
     pub size: u64,
 }
 
+/// An explicit alias from a dependency name to a root. It settles a name that two roots share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyAlias {
+    /// The root that declares the alias. The alias applies to the dependencies of this root.
+    pub declaring: String,
+    /// The dependency name, as written in the vault.
+    pub name: String,
+    /// The root that the name means.
+    pub target: String,
+}
+
 /// What [`LanguagePack::extra_files`] gives back.
 #[derive(Default)]
 pub struct ExtraFiles {
     pub files: Vec<ExtraFile>,
+    /// The aliases from a dependency name to a root.
+    pub aliases: Vec<DependencyAlias>,
     pub diagnostics: Vec<Diagnostic>,
     /// The virtual folders that hold independent code, such as the code repositories of a
     /// notes workspace. Code in one folder refers to code in another only through the

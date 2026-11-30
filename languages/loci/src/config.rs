@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use scippy_core::RootMode;
+use scippy_core::{DependencyAlias, RootMode};
 
 use crate::policy::{IdTemplate, IgnoreList};
-use crate::roots::{RootSpec, parse_roots_array};
+use crate::roots::{RootSpec, parse_aliases, parse_roots_array};
 
 /// The default `discovery.exclude` of a vault.
 const DEFAULT_EXCLUDE: &[&str] = &[
@@ -72,6 +72,9 @@ pub struct Settings {
     pub roots_file: Option<String>,
     /// The extra roots: the `[[root]]` tables, then the tables of the roots file.
     pub roots: Vec<RootSpec>,
+    /// `[dependency_aliases]`: a dependency name, and the root that it means, for every root.
+    /// The alias of a root in `[[root]]` wins over this table.
+    pub dependency_aliases: Vec<(String, String)>,
 }
 
 impl Default for Settings {
@@ -96,6 +99,7 @@ impl Default for Settings {
             ignore: IgnoreList::default(),
             roots_file: None,
             roots: Vec::new(),
+            dependency_aliases: Vec::new(),
         }
     }
 }
@@ -132,6 +136,18 @@ impl Settings {
             self.roots.extend(more);
         }
         crate::roots::check_roots(root, &self.roots)?;
+        let known = |target: &str| self.roots.iter().any(|r| r.name == target);
+        for (name, target) in self
+            .dependency_aliases
+            .iter()
+            .chain(self.roots.iter().flat_map(|r| &r.dependency_aliases))
+        {
+            if !known(target) {
+                return Err(format!(
+                    "the dependency alias {name:?} names the root {target:?}, which is not a root"
+                ));
+            }
+        }
         for spec in &self.roots {
             for (name, _) in &spec.claims {
                 if !self.analyzers.contains(name) {
@@ -148,6 +164,25 @@ impl Settings {
         }
         self.ignore = IgnoreList::new(patterns, templates);
         Ok(())
+    }
+
+    /// The dependency aliases of every root. A root lists its own aliases first, so they win.
+    pub fn aliases(&self) -> Vec<DependencyAlias> {
+        let mut out = Vec::new();
+        for root in &self.roots {
+            for (name, target) in root
+                .dependency_aliases
+                .iter()
+                .chain(&self.dependency_aliases)
+            {
+                out.push(DependencyAlias {
+                    declaring: root.name.clone(),
+                    name: name.clone(),
+                    target: target.clone(),
+                });
+            }
+        }
+        out
     }
 
     /// Parse the manifest. A wrong type keeps the default, as in loci-core.
@@ -220,6 +255,9 @@ impl Settings {
         };
         if let Some(v) = data.get("root") {
             s.roots = parse_roots_array(v, "vault.toml")?;
+        }
+        if let Some(v) = data.get("dependency_aliases") {
+            s.dependency_aliases = parse_aliases(v, "vault.toml")?;
         }
         Ok(s)
     }

@@ -32,6 +32,9 @@ pub(crate) struct Project {
     pub dependencies: BTreeSet<String>,
     /// The folders and module files that the wheel installs.
     pub packages: Vec<String>,
+    /// The aliases of the vault for this folder: a normalized dependency name and the root
+    /// that it means.
+    pub aliases: Vec<(String, String)>,
 }
 
 /// Normalize a distribution name as PEP 503 says: lower case, and one `-` for each run of
@@ -119,6 +122,37 @@ impl Project {
         }
         out.packages = packages(&root, folder, out.name.as_deref(), files);
         Some(out)
+    }
+
+    /// Read the manifest of the core, with its aliases.
+    pub fn from_manifest(manifest: &scippy_core::Manifest, files: &[&str]) -> Option<Self> {
+        let mut project = Self::read(&manifest.folder, &manifest.text, files)?;
+        project.aliases = manifest
+            .aliases
+            .iter()
+            .map(|(name, root)| (normalize(name), root.clone()))
+            .collect();
+        Some(project)
+    }
+
+    /// The roots that a dependency name of this project means. An alias of the vault names one
+    /// root and settles the name. Without an alias, the roots are the other shards whose
+    /// project name equals the dependency name. More than one root is a collision.
+    pub fn owners<'a>(&'a self, projects: &'a [Project], name: &str) -> Vec<&'a str> {
+        if let Some((_, root)) = self.aliases.iter().find(|(alias, _)| alias == name) {
+            return if *root == self.folder {
+                Vec::new()
+            } else {
+                vec![root.as_str()]
+            };
+        }
+        projects
+            .iter()
+            .filter(|p| {
+                !p.folder.is_empty() && p.folder != self.folder && p.name.as_deref() == Some(name)
+            })
+            .map(|p| p.folder.as_str())
+            .collect()
     }
 
     /// Say whether the path is a package folder of the project or lies below one.

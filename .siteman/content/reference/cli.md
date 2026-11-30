@@ -28,6 +28,7 @@ Run `scippy --help` or `scippy COMMAND --help` to see the installed command help
 |`--no-graph-cache`|Disable the graph cache.|
 |`--metalayer PATH`|Publish the analysis to a SQLite database.|
 |`--strict`|Fail when the run loses input.|
+|`--strict-scope PATH_PREFIX`|Fail only when the run loses input inside this path prefix. Repeat for more prefixes. Implies `--strict`.|
 |`--project-root-only`|Index the project root only. Ignore every extra root, such as `[[root]]` and `roots_file` of a Loci vault.|
 |`--roots-links-only`|Index the project root. Keep the extra roots as link targets: links into a root resolve, and no file of a root is parsed. Excludes `--project-root-only`.|
 |`--json`|Print a JSON result envelope.|

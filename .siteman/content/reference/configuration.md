@@ -14,6 +14,8 @@ Each code root resolves its own code. A root can see another root through its ma
 `scippy index --project-root-only` ignores every extra root. A link that would reach a root is then missing.
 `scippy index --roots-links-only` reads the roots but parses none of their code. Links from notes into a root resolve, and the linked files are stub documents.
 An ignore rule or `discovery.exclude` hides a path from every pack.
+A root that lies inside another root gets the warning `root-overlap`. A file that both roots list stays in the inner root.
+`[dependency_aliases]` in `vault.toml` maps a dependency name to a root name. It settles a name that two roots declare.
 
 ## Input and search limits
 

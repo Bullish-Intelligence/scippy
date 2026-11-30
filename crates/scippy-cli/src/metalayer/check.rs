@@ -4,6 +4,9 @@
 //! same for the support files, such as `pyproject.toml`. It can also
 //! compare the SCIP file (`--scip`) and look for new files (`--discover`). It exits 3 when the
 //! index is stale. It ignores `--limit`: a list of this value is never cut.
+//!
+//! With `--strict-scope`, it also checks that the revision lost no input inside a selection of
+//! path prefixes. It exits 3 when it did.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -12,7 +15,7 @@ use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
 use scippy_core::{IndexRequest, LanguagePack, ScippyError, discover_files};
-use scippy_metalayer::{FileState, compare_file};
+use scippy_metalayer::{FileState, Scope, check_view, compare_file};
 use serde_json::json;
 
 use super::common::{CliError, Common, Output, execute};
@@ -34,6 +37,12 @@ pub struct Args {
     /// Look for files that the walk accepts and the manifest lacks.
     #[arg(long)]
     discover: bool,
+    /// Also check that the revision lost no input inside this path prefix. Repeat the flag for
+    /// more prefixes. The rules are the rules of `scippy index --strict-scope`: a lost file
+    /// inside, or an incomplete-input diagnostic with a path inside or with no path, fails the
+    /// check with exit code 3. The output lists them.
+    #[arg(long = "strict-scope", value_name = "PATH_PREFIX")]
+    strict_scope: Vec<String>,
 }
 
 fn scip_state(state: FileState) -> &'static str {
@@ -46,6 +55,14 @@ fn scip_state(state: FileState) -> &'static str {
 
 pub fn run(args: Args) -> ExitCode {
     execute("check", &args.common, |view| {
+        let scope = match args.strict_scope.is_empty() {
+            true => None,
+            false => Some(Scope::new(&args.strict_scope).map_err(CliError::bad_argument)?),
+        };
+        let scope_result = match &scope {
+            Some(scope) => Some(check_view(scope, view)?),
+            None => None,
+        };
         let root = match &args.project_root {
             Some(root) => root.clone(),
             None => PathBuf::from(view.root_set()?.project_root),
@@ -121,6 +138,7 @@ pub fn run(args: Args) -> ExitCode {
             && scip != "changed"
             && scip != "missing";
 
+        let scope_ok = scope_result.as_ref().is_none_or(|r| r.complete());
         let mut text = String::new();
         let _ = writeln!(text, "{}", if fresh { "fresh" } else { "stale" });
         let _ = writeln!(
@@ -143,8 +161,21 @@ pub fn run(args: Args) -> ExitCode {
             }
         }
 
+        if let Some(result) = &scope_result {
+            let state = if result.complete() {
+                "complete"
+            } else {
+                "incomplete"
+            };
+            let _ = writeln!(text, "strict scope {}  {state}", result.prefixes.join(", "));
+            for line in result.lines() {
+                let _ = writeln!(text, "lost  {line}");
+            }
+        }
+
         let value = json!({
             "fresh": fresh,
+            "strict_scope": scope_result.as_ref().map(|r| r.to_json()),
             "counts": {
                 "ok": ok,
                 "changed": changed.len(),
@@ -160,7 +191,7 @@ pub fn run(args: Args) -> ExitCode {
             "scip": {"state": scip},
         });
         let mut output = Output::new(value, text);
-        if !fresh {
+        if !fresh || !scope_ok {
             output.exit = 3;
         }
         Ok(output)

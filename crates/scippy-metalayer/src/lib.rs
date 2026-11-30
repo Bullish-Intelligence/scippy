@@ -12,6 +12,7 @@ mod read;
 mod rebind;
 mod records;
 mod schema;
+mod scope;
 
 use std::path::Path;
 
@@ -27,7 +28,8 @@ pub use identity::{
     SystemIds, Tier, default_identity_path,
 };
 pub use index_run::{
-    IndexFailure, IndexRun, Publication, PublishTarget, SnapshotFacts, index_and_publish,
+    IndexFailure, IndexRun, Publication, PublishTarget, SnapshotFacts, Strictness,
+    index_and_publish,
 };
 pub use publish::{PublishOptions, Published};
 pub use query::{Counts, Probe, SymbolRecord};
@@ -41,6 +43,7 @@ pub use records::{
     RootSetInfo, SiteRecord, Source, StoredOutcome, SupportRecord, SymbolRef,
 };
 pub use schema::SCHEMA_VERSION;
+pub use scope::{Scope, ScopeDiagnostic, ScopeFile, ScopeResult, check_snapshot, check_view};
 
 /// A local read model. Each publish replaces the facts of the previous revision.
 pub struct Metalayer {

@@ -10,7 +10,33 @@ use scippy_core::{
     index_project_for_publish, write_scip,
 };
 
+use crate::scope::{Scope, ScopeResult, check_snapshot};
 use crate::{Metalayer, PublishOptions, RebindReport};
+
+/// When the run refuses lost input.
+#[derive(Clone, Debug, Default)]
+pub enum Strictness {
+    /// The run never refuses for lost input.
+    #[default]
+    Off,
+    /// The run refuses when it lost any input: the flag `input_complete` is false.
+    Run,
+    /// The run refuses only when it lost input inside the selection. Lost input outside it
+    /// does not matter. The database then records `strict` as false, because the revision does
+    /// not hold the selection.
+    Scope(Scope),
+}
+
+impl Strictness {
+    /// The strictness of the flags `--strict` and `--strict-scope`. A selection implies a
+    /// strict run, and it narrows the check.
+    pub fn from_flags(strict: bool, scope: &[String]) -> Result<Self, String> {
+        if !scope.is_empty() {
+            return Ok(Self::Scope(Scope::new(scope)?));
+        }
+        Ok(if strict { Self::Run } else { Self::Off })
+    }
+}
 
 /// What the run does with a metalayer database.
 #[derive(Clone, Debug)]
@@ -35,6 +61,9 @@ pub struct SnapshotFacts {
     pub project_root_only: bool,
     /// The snapshot flag `roots_links_only`: the run kept the extra roots as link targets.
     pub roots_links_only: bool,
+    /// The result of the check of the selection, for a run with `--strict-scope`. The run
+    /// passed it, or the run would have failed.
+    pub strict_scope: Option<ScopeResult>,
 }
 
 /// What a run published to the metalayer database.
@@ -58,6 +87,8 @@ pub struct IndexFailure {
     pub error: ScippyError,
     /// The diagnostics of the run, when it failed under `--strict` for lost input. Else empty.
     pub diagnostics: Vec<Diagnostic>,
+    /// The lost input inside the selection, when the run failed under `--strict-scope`.
+    pub strict_scope: Option<Box<ScopeResult>>,
 }
 
 impl From<ScippyError> for IndexFailure {
@@ -65,28 +96,52 @@ impl From<ScippyError> for IndexFailure {
         Self {
             error,
             diagnostics: Vec::new(),
+            strict_scope: None,
         }
     }
 }
 
 /// Index the project, publish to the database, and write `request.output`.
 ///
-/// A strict run with lost input opens no database and writes no file.
+/// A strict run with lost input opens no database and writes no file. A run with a selection
+/// refuses only for lost input inside the selection.
 pub fn index_and_publish(
     request: &IndexRequest,
     packs: &[&dyn LanguagePack],
-    strict: bool,
+    strictness: &Strictness,
     target: Option<&PublishTarget>,
 ) -> Result<IndexRun, IndexFailure> {
     let (report, snapshot) = index_project_for_publish(request, packs)?;
-    if strict && !snapshot.input_complete {
-        return Err(IndexFailure {
-            error: ScippyError::Incomplete,
-            diagnostics: report.diagnostics,
-        });
+    let mut strict_scope = None;
+    match strictness {
+        Strictness::Off => {}
+        Strictness::Run => {
+            if !snapshot.input_complete {
+                return Err(IndexFailure {
+                    error: ScippyError::Incomplete,
+                    diagnostics: report.diagnostics,
+                    strict_scope: None,
+                });
+            }
+        }
+        Strictness::Scope(scope) => {
+            let result = check_snapshot(scope, &snapshot);
+            if !result.complete() {
+                return Err(IndexFailure {
+                    error: ScippyError::Incomplete,
+                    diagnostics: report.diagnostics,
+                    strict_scope: Some(Box::new(result)),
+                });
+            }
+            strict_scope = Some(result);
+        }
     }
     let publication = match target {
-        Some(target) => Some(publish(&snapshot, strict, target)?),
+        Some(target) => Some(publish(
+            &snapshot,
+            matches!(strictness, Strictness::Run),
+            target,
+        )?),
         None => None,
     };
     write_scip(&request.output, &snapshot.scip).map_err(|e| match &publication {
@@ -101,6 +156,7 @@ pub fn index_and_publish(
         analysis_exact: snapshot.analysis_exact,
         lost_files: snapshot.lost_files,
         project_root_only: snapshot.project_root_only,
+        strict_scope,
         roots_links_only: snapshot.roots_links_only,
     };
     Ok(IndexRun {
