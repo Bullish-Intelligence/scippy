@@ -7,6 +7,39 @@
   "required": ["fresh", "counts", "changed", "missing", "stale", "new", "scip"],
   "properties": {
     "fresh": {"type": "boolean"},
+    "strict_scope": {
+      "type": "object",
+      "description": "The result of `--strict-scope`. The key exists only when the flag is set. `complete` is true when the run lost no input inside the selection. A diagnostic with no path (`path` null) applies to every selection.",
+      "required": ["prefixes", "complete", "lost_files", "diagnostics"],
+      "properties": {
+        "prefixes": {"type": "array", "items": {"type": "string"}},
+        "complete": {"type": "boolean"},
+        "lost_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "status", "reason"],
+            "properties": {
+              "path": {"type": "string"},
+              "status": {"type": "string", "enum": ["skipped", "failed"]},
+              "reason": {"type": "string"}
+            }
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["code", "path", "message"],
+            "properties": {
+              "code": {"type": "string"},
+              "path": {"type": ["string", "null"]},
+              "message": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
     "counts": {
       "type": "object",
       "required": ["ok", "changed", "missing", "stale", "new", "unchecked"],

@@ -160,7 +160,6 @@ impl RunOutput {
             "lost_files": lost,
             "project_root_only": facts.project_root_only,
             "roots_links_only": facts.roots_links_only,
-            "strict_scope": facts.strict_scope.as_ref().map(ScopeResult::to_json),
             "stale_files": r.stale_files,
             "diagnostics": r.diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
             "metalayer": metalayer,
@@ -175,6 +174,11 @@ impl RunOutput {
                     "reused": root.reused,
                 })).collect::<Vec<_>>(),
             });
+        }
+        // The key exists only for a run with `--strict-scope`, so the contract of a plain run
+        // does not change.
+        if let (Some(scope), Some(object)) = (&facts.strict_scope, value.as_object_mut()) {
+            object.insert("strict_scope".into(), scope.to_json());
         }
         run_envelope("index", facts.input_complete, facts.analysis_exact, value)
     }

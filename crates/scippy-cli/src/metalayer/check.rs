@@ -175,7 +175,6 @@ pub fn run(args: Args) -> ExitCode {
 
         let value = json!({
             "fresh": fresh,
-            "strict_scope": scope_result.as_ref().map(|r| r.to_json()),
             "counts": {
                 "ok": ok,
                 "changed": changed.len(),
@@ -190,6 +189,12 @@ pub fn run(args: Args) -> ExitCode {
             "new": new,
             "scip": {"state": scip},
         });
+        let mut value = value;
+        // The key exists only for a run with `--strict-scope`, so the contract of a plain check
+        // does not change.
+        if let (Some(result), Some(object)) = (&scope_result, value.as_object_mut()) {
+            object.insert("strict_scope".into(), result.to_json());
+        }
         let mut output = Output::new(value, text);
         if !fresh || !scope_ok {
             output.exit = 3;

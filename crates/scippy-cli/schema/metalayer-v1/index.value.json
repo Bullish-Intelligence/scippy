@@ -10,6 +10,39 @@
   "properties": {
     "project_root_only": {"type": "boolean", "description": "The run read the project root only (`--project-root-only`) and ignored every extra root."},
     "roots_links_only": {"type": "boolean", "description": "The run kept the extra roots as link targets (`--roots-links-only`) and parsed no file of a root."},
+    "strict_scope": {
+      "type": "object",
+      "description": "The result of `--strict-scope`. The key exists only when the flag is set. `complete` is true when the run lost no input inside the selection. A diagnostic with no path (`path` null) applies to every selection.",
+      "required": ["prefixes", "complete", "lost_files", "diagnostics"],
+      "properties": {
+        "prefixes": {"type": "array", "items": {"type": "string"}},
+        "complete": {"type": "boolean"},
+        "lost_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "status", "reason"],
+            "properties": {
+              "path": {"type": "string"},
+              "status": {"type": "string", "enum": ["skipped", "failed"]},
+              "reason": {"type": "string"}
+            }
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["code", "path", "message"],
+            "properties": {
+              "code": {"type": "string"},
+              "path": {"type": ["string", "null"]},
+              "message": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
     "output": {
       "type": "object",
       "required": ["scip"],
