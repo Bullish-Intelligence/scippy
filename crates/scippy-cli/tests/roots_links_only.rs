@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -115,8 +115,8 @@ fn the_links_into_a_root_resolve_and_no_python_document_of_the_root_exists() {
     assert!(!links.project_root_only);
     assert!(!all.roots_links_only);
     assert_ne!(links.options, all.options);
-    // No shard: the run indexes the project root alone.
-    assert!(links.shards.is_empty());
+    // The run keeps the root names: each root file has the root of a full run.
+    assert_eq!(links.shards, ["code"]);
     assert_eq!(all.shards, ["code"]);
 
     // Every link has the state of the full run.
@@ -297,4 +297,97 @@ fn a_run_without_the_flag_reports_it_as_false() {
         &ws.base.join("layer.sqlite"),
     );
     assert_eq!(json(&run)["value"]["roots_links_only"], false);
+}
+
+/// The files of the export, by path: the root, the real path, and the status.
+fn exported_files(database: &Path) -> BTreeMap<String, (String, Value, String)> {
+    let output = common::scippy()
+        .args(["metalayer", "export", "--db"])
+        .arg(database)
+        .arg("--json")
+        .output()
+        .unwrap();
+    json(&output)["value"]["files"]
+        .as_array()
+        .expect("a list of files")
+        .iter()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap().to_string(),
+                (
+                    f["root"].as_str().unwrap().to_string(),
+                    f["real_path"].clone(),
+                    f["status"].as_str().unwrap().to_string(),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The names in the `root_member` table of the database.
+fn root_members(database: &Path) -> Vec<String> {
+    let connection = rusqlite::Connection::open(database).unwrap();
+    let mut statement = connection
+        .prepare("SELECT path FROM root_member ORDER BY path")
+        .unwrap();
+    statement
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn a_root_file_has_the_root_and_the_real_path_of_a_full_run() {
+    let ws = workspace();
+    let full_db = ws.base.join("full.sqlite");
+    let links_db = ws.base.join("links.sqlite");
+    let full = index(&[], &ws.vault, &ws.base.join("full.scip"), &full_db);
+    assert!(common::finished(&full));
+    let links = index(
+        &["--roots-links-only"],
+        &ws.vault,
+        &ws.base.join("links.scip"),
+        &links_db,
+    );
+    assert!(common::finished(&links));
+    let full_files = exported_files(&full_db);
+    let links_files = exported_files(&links_db);
+
+    // The root names are the same, so a consumer can tell a root file from a vault file.
+    assert_eq!(root_members(&links_db), ["", "code"]);
+    assert_eq!(root_members(&links_db), root_members(&full_db));
+
+    // The root notes and the link-target stubs are in the links-only export.
+    for path in ["code/Guide.md", "code/lib.py", "code/pkg/util.py"] {
+        assert!(links_files.contains_key(path), "{path} in {links_files:?}");
+    }
+    // Each file of both exports has the same root, real path, and status.
+    for (path, in_links) in &links_files {
+        let in_full = full_files
+            .get(path)
+            .unwrap_or_else(|| panic!("{path} only in the links-only export"));
+        assert_eq!(in_full, in_links, "{path}");
+    }
+    assert_eq!(links_files["code/lib.py"].0, "code");
+    assert!(links_files["code/lib.py"].1.is_string());
+    assert_eq!(links_files["Home.md"].0, "");
+    assert!(links_files["Home.md"].1.is_null());
+
+    // A selection of the vault files only (root "") gives the same set in both modes.
+    let own = |files: &BTreeMap<String, (String, Value, String)>| -> BTreeSet<String> {
+        files
+            .iter()
+            .filter(|(_, (root, _, _))| root.is_empty())
+            .map(|(path, _)| path.clone())
+            .collect()
+    };
+    assert_eq!(own(&links_files), own(&full_files));
+    assert_eq!(
+        own(&links_files),
+        ["Home.md", "Local.md", "tool.py"]
+            .into_iter()
+            .map(String::from)
+            .collect()
+    );
 }

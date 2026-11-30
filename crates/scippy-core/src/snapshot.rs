@@ -377,7 +377,8 @@ pub struct AnalysisSnapshot {
     /// The canonical absolute path of the project root.
     #[serde(default)]
     pub project_root: String,
-    /// The virtual folders that the run resolved as separate shards, sorted.
+    /// The virtual folders of the extra roots, sorted. A links-only run lists them too, but it
+    /// resolves no shard.
     #[serde(default)]
     pub shards: Vec<String>,
     /// The settings of the run that change the analysis: the input limits, the resolve limits,
@@ -406,6 +407,9 @@ pub(crate) struct RunContext {
     pub support_inputs: Vec<AnalysisInput>,
     /// For each document path: the pack id and the real path of a file outside the root.
     pub files: HashMap<String, (String, Option<String>)>,
+    /// For each document path of a root file that no pack read in a links-only run: the real
+    /// path, when a pack would accept the file in a full run.
+    pub link_targets: HashMap<String, String>,
     /// For each document path of a pack: the identity family that the pack declares.
     pub identities: HashMap<String, IdentityFamily>,
 }
@@ -448,7 +452,9 @@ impl AnalysisSnapshot {
                         .get(d.path.as_str())
                         .copied()
                         .unwrap_or_default(),
-                    real_path: file.and_then(|f| f.1.clone()),
+                    real_path: file
+                        .and_then(|f| f.1.clone())
+                        .or_else(|| context.link_targets.get(d.path.as_str()).cloned()),
                     sha256: (!stub).then(|| sha256_hex(d.source.as_bytes())),
                     source: d.source.to_string(),
                     stale: stale.contains(d.path.as_str()),

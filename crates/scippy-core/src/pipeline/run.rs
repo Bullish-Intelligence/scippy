@@ -12,13 +12,14 @@ use crate::emit::{self, Document, IndexData, SymbolInfo};
 use crate::error::ScippyError;
 use crate::identity::SymbolId;
 use crate::language::{Engine, IdentityFamily, LanguagePack};
-use crate::project::{self, FoundFile, Router};
+use crate::project::{self, FoundFile, ProjectRelativePath, Router};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
 use crate::snapshot::{AnalysisSnapshot, Capture, RunContext};
 use crate::source::SourceStore;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 /// What a run gathers before it builds the snapshot and writes the files.
@@ -113,6 +114,9 @@ fn collect(
     let mut extra_diagnostics = Vec::new();
     let mut extra_states: Vec<Option<Box<dyn std::any::Any + Send + Sync>>> = Vec::new();
     let mut shards = Vec::new();
+    // The names of the roots that the packs gave. A links-only run indexes no shard, but it
+    // keeps the root names, so each root file has the same root as in a full run.
+    let mut roots: Vec<ProjectRelativePath> = Vec::new();
     let mut aliases = Vec::new();
     for pack in languages {
         // A project-root-only run reads no extra root, so it asks no pack for one.
@@ -126,6 +130,7 @@ fn collect(
         extra_files.extend(extra.files);
         extra_diagnostics.extend(extra.diagnostics);
         aliases.extend(extra.aliases);
+        roots.extend(extra.shards.iter().cloned());
         // A links-only run indexes no root, so no pack with a binding engine gets a shard.
         if !mode.is_links_only() {
             shards.extend(extra.shards);
@@ -292,6 +297,28 @@ fn collect(
         })
         .collect();
 
+    // A links-only run routes no root file to a binding pack. A link target of such a file is a
+    // stub. The stub keeps the real path that it has in a full run, when a pack accepts the file.
+    let link_targets: HashMap<String, String> = if mode.is_links_only() {
+        extra_files
+            .iter()
+            .filter(|f| !routed.contains_key(f.path.as_str()))
+            .filter(|f| {
+                languages
+                    .iter()
+                    .any(|p| p.accepts(Path::new(f.path.as_str())))
+            })
+            .map(|f| {
+                (
+                    f.path.as_str().to_owned(),
+                    f.real.to_string_lossy().into_owned(),
+                )
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
     let identities: HashMap<String, IdentityFamily> = found
         .files
         .iter()
@@ -315,7 +342,7 @@ fn collect(
     let context = RunContext {
         project_root: found.root.to_string_lossy().into_owned(),
         shards: {
-            let mut names: Vec<String> = shards.iter().map(|s| s.as_str().to_owned()).collect();
+            let mut names: Vec<String> = roots.iter().map(|s| s.as_str().to_owned()).collect();
             names.sort();
             names.dedup();
             names
@@ -333,6 +360,7 @@ fn collect(
         roots_links_only: request.roots_links_only,
         support_inputs,
         files: routed,
+        link_targets,
         identities,
     };
     let data = IndexData {
