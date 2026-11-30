@@ -425,9 +425,15 @@ fn publishing_the_same_input_twice_changes_nothing() {
     )];
     w.publish(&files);
     let before = w.dump();
-    let again = w.publish(&files);
-    assert!(again.skipped);
-    assert_eq!(w.dump(), before);
+    let facts = crate::tests::dump_facts(&w.layer);
+    assert!(!facts.is_empty());
+    // A republish clears and writes every fact again. The identities and the facts stay.
+    for _ in 0..2 {
+        let again = w.publish(&files);
+        assert!(again.skipped);
+        assert_eq!(w.dump(), before);
+        assert_eq!(crate::tests::dump_facts(&w.layer), facts);
+    }
 }
 
 #[test]

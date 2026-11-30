@@ -1496,3 +1496,93 @@ fn a_support_file_is_checked_against_the_disk() {
     std::fs::write(root.join("tsconfig.json"), "{}").unwrap();
     assert_eq!(state("tsconfig.json"), FileState::Changed);
 }
+
+/// Every fact row of the database as text, in table order. The revision row has a time, so
+/// the dump skips it.
+pub(crate) fn dump_facts(layer: &Metalayer) -> Vec<String> {
+    let tables = [
+        "root_member",
+        "support_input",
+        "file",
+        "symbol",
+        "occurrence",
+        "site",
+        "reference",
+        "reference_candidate",
+        "edge",
+        "diagnostic",
+        "file_reference",
+    ];
+    let mut out = Vec::new();
+    for table in tables {
+        let mut st = layer
+            .db
+            .prepare(&format!("SELECT * FROM {table}"))
+            .unwrap();
+        let columns = st.column_count();
+        let rows: Vec<String> = st
+            .query_map([], |r| {
+                let mut line = String::from(table);
+                for i in 0..columns {
+                    let v: rusqlite::types::Value = r.get(i)?;
+                    line.push_str(&format!("|{v:?}"));
+                }
+                Ok(line)
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        out.extend(rows);
+    }
+    // Some tables have no rowid, so the row order is not fixed.
+    out.sort();
+    out
+}
+
+#[test]
+fn a_republish_replaces_the_facts_with_the_same_facts() {
+    for (name, s) in [("rich", rich()), ("vault", vault())] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut layer = layer(dir.path());
+        let first = publish(&mut layer, &s);
+        let facts = dump_facts(&layer);
+        assert!(!facts.is_empty(), "{name}: empty fixture");
+        for round in 1..=2 {
+            assert_eq!(publish(&mut layer, &s), first + round, "{name}");
+            assert_eq!(dump_facts(&layer), facts, "{name}: round {round}");
+            assert_eq!(count(&layer, "revision"), 1, "{name}");
+        }
+        // The publish turns the foreign key checks on again.
+        let enforced: i64 = layer
+            .db
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(enforced, 1, "{name}");
+        let violations: i64 = layer
+            .db
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0, "{name}");
+    }
+}
+
+#[test]
+fn the_foreign_key_check_names_a_dangling_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let layer = layer(dir.path());
+    // The check reads the rows. It does not need the enforcement.
+    layer.db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    crate::publish::check_foreign_keys(&layer.db).unwrap();
+    layer
+        .db
+        .execute(
+            "INSERT INTO symbol (symbol, local, file_id, kind, display_name)
+             VALUES ('local 1', 1, 99, 'Function', 'f')",
+            [],
+        )
+        .unwrap();
+    let error = crate::publish::check_foreign_keys(&layer.db).unwrap_err();
+    assert!(error.to_string().contains("symbol"), "{error}");
+}

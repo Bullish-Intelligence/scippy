@@ -14,6 +14,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The storage format version of the facts database is 13 (it was 12). It adds the column `revision.roots_links_only`. A database with version 12 is rebuilt by the next `scippy index`. The read commands refuse it with `schema-mismatch` until then. The golden files hold `schema_version` 13.
 
+### Fixed
+
+- Fix the slow republish of the facts database. The publish deleted every fact row by row, because foreign key enforcement was on, and it updated every index. A warm publish of the mypy corpus took 40.7 CPU seconds, against 7.1 for the first publish. The publish now turns enforcement off outside the transaction, so `DELETE FROM` empties each table at once. It runs `PRAGMA foreign_key_check` before the commit, and a dangling key fails the publish and rolls it back. A warm publish now takes 6.0 to 6.2 CPU seconds. The commit stays atomic, and readers still see the old revision or the new one.
+
 ## [0.3.3] - 2026-11-29
 
 ### Added

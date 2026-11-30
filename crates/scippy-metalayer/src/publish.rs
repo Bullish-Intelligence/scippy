@@ -168,7 +168,46 @@ type Location = (i64, u32, u32);
 /// A reference row and its target, by location.
 type Located = HashMap<Location, (i64, Option<i64>)>;
 
+/// Publish with foreign key enforcement off, then turn it on again.
+///
+/// With enforcement on, SQLite deletes each row of a table with a foreign key one by one, and
+/// it updates every index. That made a republish of a large database several times slower than
+/// the first publish. With enforcement off, `DELETE FROM` empties a table at once. The pragma
+/// has no effect inside a transaction, so the switch happens here, outside it. The publish runs
+/// `PRAGMA foreign_key_check` before it commits, so the commit still holds only valid keys.
 pub(crate) fn publish(
+    db: &mut Connection,
+    s: &AnalysisSnapshot,
+    o: &PublishOptions,
+    identity: Option<(&Path, &dyn IdSource)>,
+) -> Result<Published, ScippyError> {
+    db.execute_batch("PRAGMA foreign_keys=OFF;")
+        .map_err(storage)?;
+    // The transaction of `publish_facts` ends before this line, with a commit or a rollback.
+    let result = publish_facts(db, s, o, identity);
+    let restored = db.execute_batch("PRAGMA foreign_keys=ON;").map_err(storage);
+    let published = result?;
+    restored?;
+    Ok(published)
+}
+
+/// Fail on the first row whose foreign key has no parent. The check reads the whole
+/// transaction, so it sees the rows of this publish.
+pub(crate) fn check_foreign_keys(db: &Connection) -> Result<(), ScippyError> {
+    let mut st = db.prepare("PRAGMA foreign_key_check").map_err(storage)?;
+    let mut rows = st.query([]).map_err(storage)?;
+    if let Some(row) = rows.next().map_err(storage)? {
+        let table: String = row.get(0).map_err(storage)?;
+        let rowid: Option<i64> = row.get(1).map_err(storage)?;
+        let parent: String = row.get(2).map_err(storage)?;
+        return Err(ScippyError::Storage(format!(
+            "foreign key violation: row {rowid:?} of {table} has no row in {parent}"
+        )));
+    }
+    Ok(())
+}
+
+fn publish_facts(
     db: &mut Connection,
     s: &AnalysisSnapshot,
     o: &PublishOptions,
@@ -228,6 +267,7 @@ pub(crate) fn publish(
 
     // The identity store locks after the facts store. It commits first. When the facts commit
     // fails, the next publish finds the store bound to this input and binds nothing again.
+    check_foreign_keys(&tx)?;
     let rebinding = match identity {
         Some((path, ids)) => Some(rebind_identity(s, o, &key, &digest, previous, path, ids)?),
         None => None,
