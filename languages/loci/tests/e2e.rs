@@ -20,7 +20,8 @@ use std::process::{Command, Output};
 use protobuf::Message;
 use scip::types::{Document, Index, Occurrence, SymbolRole, occurrence::Typed_range};
 use scippy_core::{
-    IndexReport, IndexRequest, LanguagePack, Severity, index_project, index_project_with_snapshot,
+    IndexReport, IndexRequest, LanguagePack, RootMode, Severity, index_project,
+    index_project_with_snapshot,
 };
 use scippy_loci::{Listing, LociPack, Settings, export_workspace};
 use scippy_metalayer::{EdgeKind, Metalayer, PublishOptions, RelationKind, SymbolRef};
@@ -569,7 +570,9 @@ fn a_root_lists_its_files_as_loci_core_does() {
 #[test]
 fn the_input_limits_follow_the_vault() {
     let prepared = prepare("roots");
-    let limits = LociPack.input_limits(&prepared.root).unwrap();
+    let limits = LociPack
+        .input_limits(&prepared.root, RootMode::All)
+        .unwrap();
     assert_eq!(limits.max_file_bytes, 1024 * 1024);
     assert!(limits.max_total_bytes > scippy_core::InputLimits::DEFAULT_MAX_TOTAL_BYTES);
     let dir = tempfile::tempdir().unwrap();
@@ -580,10 +583,17 @@ fn the_input_limits_follow_the_vault() {
     )
     .unwrap();
     assert_eq!(
-        LociPack.input_limits(dir.path()).unwrap().max_file_bytes,
+        LociPack
+            .input_limits(dir.path(), RootMode::All)
+            .unwrap()
+            .max_file_bytes,
         3_000_000
     );
-    assert!(LociPack.input_limits(&dir.path().join("none")).is_none());
+    assert!(
+        LociPack
+            .input_limits(&dir.path().join("none"), RootMode::All)
+            .is_none()
+    );
 }
 
 // ---- symbols and relationships ----

@@ -30,6 +30,12 @@
 //! file is a link target. A link in a root resolves root-first. The Python and TypeScript packs
 //! see the virtual paths, so they read no manifest of a root.
 //!
+//! A run with [`RootMode::ProjectOnly`] (`scippy index --project-root-only`) ignores every root.
+//! The pack does not parse `[[root]]` or `roots_file`, and it does not read the roots file.
+//! It lists no file of a root and hashes no roots file. The discovery rules, the ignore list, and
+//! the id templates of the vault still apply to the project root. A link that would reach a root
+//! has the state `missing`, as in a vault with no root.
+//!
 //! A note that is not UTF-8 is skipped with the warning `invalid-utf8`. loci-core reads it
 //! lossy.
 //!
@@ -90,8 +96,8 @@ use scippy_core::{
     DeclKind, Descriptor, Diagnostic, Engine, ExternalIdentity, ExtraFile, ExtraFiles, Identity,
     IdentityFamily, InputLimits, LanguagePack, NativeAnalysis, NativeDeclaration, NativeDocument,
     NativeInput, NativeLink, NativeOutput, NativeReference, NativeTarget, Package, ProjectFile,
-    ProjectModel, ProjectRelativePath, Reach, ReferenceRole, Scope, Severity, Stage, SymbolKind,
-    VirtualSymbol, WalkRules,
+    ProjectModel, ProjectRelativePath, Reach, ReferenceRole, RootMode, Scope, Severity, Stage,
+    SymbolKind, VirtualSymbol, WalkRules,
 };
 
 pub use config::{GlobSet, Settings};
@@ -133,9 +139,12 @@ impl LanguagePack for LociPack {
         root.join(".loci").join("vault.toml").is_file()
     }
 
-    fn walk_rules(&self, root: &Path) -> WalkRules {
+    fn walk_rules(&self, root: &Path, mode: RootMode) -> WalkRules {
         // The walker ignores some folders by default. The vault decides for its own files.
-        let settings = Settings::read(root).ok().flatten().unwrap_or_default();
+        let settings = Settings::read_with(root, mode)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let excluder = Mutex::new(Excluder::new(&settings));
         let hide = Mutex::new(Excluder::new(&settings));
         let ignore = settings.ignore.clone();
@@ -199,12 +208,13 @@ impl LanguagePack for LociPack {
     }
 
     /// The vault settings, the ignore list, and the roots file. All three change the facts.
-    fn support_inputs(&self, root: &Path) -> Vec<PathBuf> {
+    /// A project-root-only run leaves out the roots file: it does not read it.
+    fn support_inputs(&self, root: &Path, mode: RootMode) -> Vec<PathBuf> {
         let vault = Path::new(".loci").join("vault.toml");
         let mut files = vec![vault.clone()];
         let configured = std::fs::read_to_string(root.join(vault))
             .ok()
-            .and_then(|text| Settings::parse(&text).ok());
+            .and_then(|text| Settings::parse_with(&text, mode).ok());
         for name in configured
             .iter()
             .flat_map(|s| [&s.ignore_file, &s.roots_file])
@@ -218,8 +228,8 @@ impl LanguagePack for LociPack {
         files
     }
 
-    fn input_limits(&self, root: &Path) -> Option<InputLimits> {
-        let settings = Settings::read(root).ok().flatten()?;
+    fn input_limits(&self, root: &Path, mode: RootMode) -> Option<InputLimits> {
+        let settings = Settings::read_with(root, mode).ok().flatten()?;
         // A file of a vault is a note. The cap of the vault and of its roots is the limit of a file.
         Some(InputLimits {
             max_file_bytes: vault_walker_cap(&settings),
@@ -331,7 +341,7 @@ impl NativeAnalysis for LociPack {
             code,
             message,
         };
-        let settings = match Settings::read(input.root) {
+        let settings = match Settings::read_with(input.root, input.root_mode) {
             Ok(Some(settings)) => settings,
             Ok(None) => return output,
             Err(message) => {

@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use scippy_core::RootMode;
+
 use crate::policy::{IdTemplate, IgnoreList};
 use crate::roots::{RootSpec, parse_roots_array};
 
@@ -101,13 +103,19 @@ impl Default for Settings {
 impl Settings {
     /// Read `.loci/vault.toml` below `root`. Return `None` when the vault has no manifest.
     pub fn read(root: &Path) -> Result<Option<Self>, String> {
+        Self::read_with(root, RootMode::All)
+    }
+
+    /// Like [`Settings::read`]. With [`RootMode::ProjectOnly`], the settings have no extra
+    /// root: `[[root]]` and `roots_file` are not parsed, and the roots file is not read.
+    pub fn read_with(root: &Path, mode: RootMode) -> Result<Option<Self>, String> {
         let path = root.join(".loci").join("vault.toml");
         if !path.is_file() {
             return Ok(None);
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("cannot read vault.toml: {e}"))?;
         let text = String::from_utf8(bytes).map_err(|_| "vault.toml is not UTF-8".to_string())?;
-        let mut settings = Self::parse(&text)?;
+        let mut settings = Self::parse_with(&text, mode)?;
         settings.load_files(root)?;
         Ok(Some(settings))
     }
@@ -144,6 +152,11 @@ impl Settings {
 
     /// Parse the manifest. A wrong type keeps the default, as in loci-core.
     pub fn parse(text: &str) -> Result<Self, String> {
+        Self::parse_with(text, RootMode::All)
+    }
+
+    /// Like [`Settings::parse`]. With [`RootMode::ProjectOnly`], skip `[[root]]` and `roots_file`.
+    pub fn parse_with(text: &str, mode: RootMode) -> Result<Self, String> {
         let data: toml::Table = text
             .parse()
             .map_err(|e| format!("vault.toml does not parse: {e}"))?;
@@ -194,6 +207,9 @@ impl Settings {
         }
         if let Some(v) = data.get("analyzer") {
             (s.analyzers, s.claims) = analyzers(v);
+        }
+        if mode.is_project_only() {
+            return Ok(s);
         }
         s.roots_file = match data.get("roots_file") {
             None => None,

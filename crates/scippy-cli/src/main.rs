@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use scippy_core::{IndexRequest, InputLimits};
+use scippy_core::{IndexRequest, InputLimits, RootMode};
 use scippy_metalayer::{
     IndexFailure, IndexRun, PublishTarget, default_identity_path, index_and_publish,
 };
@@ -112,6 +112,13 @@ struct IndexArgs {
     /// file and opens no database. Both stay as they were.
     #[arg(long)]
     strict: bool,
+    /// Index the project root only. Ignore every extra root: the `[[root]]` tables and the
+    /// `roots_file` of a Loci vault. The discovery rules and the ignore file of the vault still
+    /// apply to the project root. A link that would reach an extra root is missing. The
+    /// revision and the `--json` value record the flag. The root set key stays the project
+    /// root, so a later run without the flag needs no `--replace-root-set`.
+    #[arg(long)]
+    project_root_only: bool,
     /// Print one JSON envelope to the standard output stream, in place of the text summary. A
     /// failed run prints an error envelope. The diagnostics also go to the standard error
     /// stream.
@@ -282,6 +289,7 @@ fn main() -> ExitCode {
                 graph_cache_max_bytes,
                 metalayer,
                 strict,
+                project_root_only,
                 json,
                 replace_root_set,
                 identity: _,
@@ -294,9 +302,10 @@ fn main() -> ExitCode {
             let suggested = registry()
                 .iter()
                 .filter(|p| p.enabled(&project_root))
-                .find_map(|p| p.input_limits(&project_root))
+                .find_map(|p| p.input_limits(&project_root, RootMode::of(project_root_only)))
                 .unwrap_or_default();
             let mut request = IndexRequest::new(project_root, output);
+            request.project_root_only = project_root_only;
             request.limits = InputLimits {
                 max_file_bytes: max_file_bytes.unwrap_or(suggested.max_file_bytes),
                 max_total_bytes: max_total_bytes.unwrap_or(suggested.max_total_bytes),

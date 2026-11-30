@@ -1521,7 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-cli"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "clap",
  "jsonschema",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "bincode",
  "protobuf",
@@ -1560,7 +1560,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-loci"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "caseless",
  "percent-encoding",
@@ -1583,7 +1583,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-metalayer"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "rusqlite",
  "scippy-core",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-python"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "protobuf",
  "scip",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-typescript"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "protobuf",
  "regex",

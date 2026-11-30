@@ -223,6 +223,7 @@ impl World {
                 self.tag.clone()
             },
             support_inputs: Vec::new(),
+            project_root_only: false,
         }
     }
 

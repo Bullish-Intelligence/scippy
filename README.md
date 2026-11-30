@@ -30,6 +30,18 @@ Each root is a repository of its own. The core resolves the code of each root wi
 engine of its own, and frees the engine after the root. A root sees the code of another root
 only through its manifest. The roots run in parallel (see "Parallel roots").
 
+`scippy index --project-root-only` indexes the project root and nothing else. It ignores every
+extra root. The Loci pack does not parse `[[root]]` or `roots_file`, and it does not read the
+roots file or check the roots. The roots are the only source of extra files: the Python and
+TypeScript packs read the manifests (`pyproject.toml`, `tsconfig.json`) of the project root and of
+the roots that a vault names, and they find no other root. So the flag leaves out the manifests
+of the roots too. The discovery rules (`include`, `exclude`), the ignore file, and the id
+templates of the vault still apply to the project root. A link that would reach a root has the
+state `missing`, as in a vault with no root. A root name in a path is then an ordinary folder name.
+Use the flag when a consumer needs the notes only. A vault that adds many code repositories as
+roots indexes in seconds with the flag, and in many minutes without it. This is an interim
+measure until an incremental index exists.
+
 ## Support matrix (v0.1)
 
 This table says only what the tests cover.
@@ -129,10 +141,11 @@ rebuilds it.
 - One database holds one root set. The key of the root set is the canonical path of the project
   root. The shards of a run are recorded in `root_member` and rewritten on each publish.
   A run on another project root fails and keeps the database. Add `--replace-root-set` to
-  replace the root set.
+  replace the root set. `--project-root-only` does not change the key, so a run with the flag and
+  a run without it share one database. The next run rewrites `root_member` and all facts.
 - Each publish replaces all facts and commits one revision. The database keeps the latest
   revision only. The revision holds the input digest, the tool version, the SHA-256 of the SCIP
-  bytes, and the flags `input_complete` and `analysis_exact`.
+  bytes, and the flags `input_complete`, `analysis_exact`, `strict`, and `project_root_only`.
 - The tables are `file`, `symbol`, `occurrence`, `reference`, `reference_candidate`, `edge`,
   `diagnostic`, and the relation `file_reference`. A reference row exists for every outcome:
   resolved, ambiguous, unresolved, and bounded. Spans are UTF-8 byte offsets. The store holds no
@@ -218,6 +231,12 @@ error diagnostic already makes `input_complete` false. A failed run writes no SC
 no database, and `ScippyError::Incomplete` is the error. The CLI prints the diagnostics first.
 The revision records `strict`.
 
+`--project-root-only` limits the run to the project root (see the Loci pack above). The revision
+records it as `project_root_only`, and the options of the run (so the input digest) carry it.
+`index --json` prints it as `value.project_root_only`, and `metalayer show --json` prints it as
+`value.project_root_only`. The storage format version is 12 (it was 11): it adds the column
+`revision.project_root_only`. A run with an older database rebuilds it.
+
 The identity store keeps entity IDs across edits, moves, and renames. v0.1 makes no stability
 promise for these IDs or for the schema. The metalayer has no history, watcher, or query language.
 The CLI publishes first and then writes the SCIP file. A failed SCIP write reports the
@@ -234,8 +253,8 @@ Keep both databases outside the project and its roots.
 `format_version`, `tool`, `command` (`index`), `ok`, `input_complete`, `analysis_exact`, and
 `value`. It has no `revision` block. A run with `--metalayer` reports its revision in
 `value.metalayer`. The value holds `output`, `files`, `declarations`, `occurrences`,
-`references`, `graph_cache`, `lost_files` (path, status, reason), `stale_files`, `diagnostics`,
-and `metalayer`. A failed run prints an error envelope (`incomplete` for `--strict`). The
+`references`, `graph_cache`, `lost_files` (path, status, reason), `project_root_only`,
+`stale_files`, `diagnostics`, and `metalayer`. A failed run prints an error envelope (`incomplete` for `--strict`). The
 diagnostics also go to stderr. The text summary comes from the `Display` of `IndexReport`.
 
 The `references` block holds `search_work`, the cost of the searches that resolve the references.
@@ -330,7 +349,7 @@ Each indexed file that has sites must have exactly one `module` site, with the e
 `[0, size)`. A failed check is an error envelope with the kind `export-extent`,
 `export-container`, or `export-module`.
 
-The sites need storage format version 11. A database with an older version gives the error kind
+The sites need storage format version 11 or later. A database with an older version gives the error kind
 `schema-mismatch`. Run `scippy index` to rebuild it.
 
 ### The JSON contract

@@ -131,7 +131,7 @@ use std::path::Path;
 use scippy_core::{
     Analysis, BindingRules, Builtins, DeclKind, Descriptor, Diagnostic, Dialect, ExtractionSpec,
     Identity, LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath, Reach,
-    ReferenceKind, Scope, Severity, Stage, SupportFile, SymbolKind,
+    ReferenceKind, RootMode, Scope, Severity, Stage, SupportFile, SymbolKind,
 };
 use tree_sitter_stack_graphs::FileAnalyzer;
 use tree_sitter_stack_graphs_typescript as rules;
@@ -252,7 +252,7 @@ impl LanguagePack for TypeScriptPack {
 
     /// The files that `support_files` reads. A file that does not exist counts: its
     /// appearance changes the binding rules.
-    fn support_inputs(&self, _root: &Path) -> Vec<std::path::PathBuf> {
+    fn support_inputs(&self, _root: &Path, _mode: RootMode) -> Vec<std::path::PathBuf> {
         SUPPORT_FILE_NAMES.iter().map(Into::into).collect()
     }
 }

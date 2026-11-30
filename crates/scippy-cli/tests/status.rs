@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use scippy_core::{
-    AnalysisSnapshot, IndexReport, IndexRequest, LanguagePack, ReferenceOutcome,
+    AnalysisSnapshot, IndexReport, IndexRequest, LanguagePack, ReferenceOutcome, RootMode,
     index_project_with_snapshot,
 };
 use scippy_loci::LociPack;
@@ -385,7 +385,7 @@ fn limited_vault(root: &Path, files: &[(&str, &str)]) {
 
 fn limited_snapshot(root: &Path) -> AnalysisSnapshot {
     // The command line takes the file limit from the pack. Do the same here.
-    let limits = LociPack.input_limits(root).unwrap();
+    let limits = LociPack.input_limits(root, RootMode::All).unwrap();
     snapshot(root, |r| r.limits.max_file_bytes = limits.max_file_bytes).1
 }
 

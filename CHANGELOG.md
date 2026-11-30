@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-11-29
+
+### Added
+
+- Add `scippy index --project-root-only`. The run indexes the project root and ignores every extra root: the `[[root]]` tables and the `roots_file` of a Loci vault. The Loci pack does not parse them, does not read the roots file, and does not check the roots. The Python and TypeScript packs find no manifest of a root, because only the roots of a vault name one. The discovery rules, the ignore file, and the id templates of the vault still apply to the project root. A link that would reach an extra root has the state `missing`. The root set key stays the canonical project root, so a run without the flag can follow on the same database with no `--replace-root-set`. The flag is for a consumer that needs the notes only: a vault that adds 56 code repositories as roots indexes in seconds with it. This is an interim measure until an incremental index exists. The new library items are `IndexRequest::project_root_only`, `RootMode`, `NativeInput::root_mode`, and `Settings::read_with`.
+- `index --json` has `value.project_root_only`. `metalayer show --json` has `value.project_root_only`, and the text form has the line `project_root_only`. The schemas `index.value.json` and `show.value.json` require it.
+
+### Changed
+
+- The storage format version of the facts database is 12 (it was 11). It adds the column `revision.project_root_only`. A database with version 11 is rebuilt by the next `scippy index`. The read commands refuse it with `schema-mismatch` until then. The golden files hold `schema_version` 12.
+- The language-pack methods `walk_rules`, `support_inputs`, and `input_limits` take a `RootMode` argument.
+
 ## [0.3.2] - 2026-11-29
 
 ### Added

@@ -10,7 +10,7 @@ use crate::cache::CacheGate;
 use crate::emit::{self, Document, IndexData, SymbolInfo};
 use crate::error::ScippyError;
 use crate::identity::SymbolId;
-use crate::language::{Engine, IdentityFamily, LanguagePack};
+use crate::language::{Engine, IdentityFamily, LanguagePack, RootMode};
 use crate::project::{self, FoundFile, Router};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
 use crate::snapshot::{AnalysisSnapshot, Capture, RunContext};
@@ -86,6 +86,7 @@ fn collect(
     languages: &[&dyn LanguagePack],
     mut capture: Option<&mut Capture>,
 ) -> Result<Collected, ScippyError> {
+    let mode = RootMode::of(request.project_root_only);
     // A pack that is not enabled for this project takes no part in the run.
     let languages: Vec<&dyn LanguagePack> = languages
         .iter()
@@ -97,7 +98,7 @@ fn collect(
         .iter()
         .map(|p| PackRoute {
             pack: *p,
-            rules: p.walk_rules(&request.root),
+            rules: p.walk_rules(&request.root, mode),
         })
         .collect();
     let routers: Vec<&dyn Router> = routes.iter().map(|r| r as &dyn Router).collect();
@@ -106,6 +107,11 @@ fn collect(
     let mut extra_states: Vec<Option<Box<dyn std::any::Any + Send + Sync>>> = Vec::new();
     let mut shards = Vec::new();
     for pack in languages {
+        // A project-root-only run reads no extra root, so it asks no pack for one.
+        if mode.is_project_only() {
+            extra_states.push(None);
+            continue;
+        }
         let extra = pack.extra_files(&request.root);
         extra_files.extend(extra.files);
         extra_diagnostics.extend(extra.diagnostics);
@@ -122,7 +128,7 @@ fn collect(
 
     // Hash the support files now, before any stage reads them. A file that changes during the
     // run then differs from its stored hash, and `check` reports it.
-    let support_inputs = read_support_inputs(&found.root, languages, &shards, &extra_files);
+    let support_inputs = read_support_inputs(&found.root, languages, &shards, &extra_files, mode);
 
     let store = SourceStore::new(
         &found.root,
@@ -226,9 +232,14 @@ fn collect(
             names
         },
         options: format!(
-            "input_limits={:?};resolve_limits={:?};package_name={:?};package_version={:?}",
-            request.limits, request.resolve_limits, request.package_name, request.package_version
+            "input_limits={:?};resolve_limits={:?};package_name={:?};package_version={:?};project_root_only={}",
+            request.limits,
+            request.resolve_limits,
+            request.package_name,
+            request.package_version,
+            request.project_root_only
         ),
+        project_root_only: request.project_root_only,
         support_inputs,
         files: routed,
         identities,

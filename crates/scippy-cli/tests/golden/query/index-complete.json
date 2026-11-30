@@ -63,6 +63,7 @@
       "failures": 0
     },
     "lost_files": [],
+    "project_root_only": false,
     "stale_files": [],
     "diagnostics": [],
     "metalayer": null

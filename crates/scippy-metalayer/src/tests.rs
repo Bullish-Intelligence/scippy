@@ -89,6 +89,7 @@ fn empty() -> AnalysisSnapshot {
         shards: Vec::new(),
         options: "options".into(),
         support_inputs: Vec::new(),
+        project_root_only: false,
     }
 }
 

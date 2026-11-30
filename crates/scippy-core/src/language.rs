@@ -459,13 +459,15 @@ pub trait LanguagePack: Send + Sync {
         true
     }
     /// Rules for the walk of the project at `root`. The default changes nothing.
-    fn walk_rules(&self, root: &Path) -> WalkRules {
-        let _ = root;
+    /// With [`RootMode::ProjectOnly`], the rules must not depend on an extra root.
+    fn walk_rules(&self, root: &Path, mode: RootMode) -> WalkRules {
+        let _ = (root, mode);
         WalkRules::default()
     }
     /// Files outside the project root that belong to the project, such as the code
     /// repositories of a notes workspace. The default is none. The core adds each one to the
     /// walk under its virtual path and routes it to a pack like any other file.
+    /// The core does not call this method with [`RootMode::ProjectOnly`].
     fn extra_files(&self, root: &Path) -> ExtraFiles {
         let _ = root;
         ExtraFiles::default()
@@ -475,14 +477,16 @@ pub trait LanguagePack: Send + Sync {
     /// The core hashes each file at the start of a run, and the metalayer stores the hashes in
     /// its input manifest. A file that does not exist counts too: when it appears, the input
     /// changes. The core adds the manifests that [`Analysis::manifest_name`] names by itself.
-    fn support_inputs(&self, root: &Path) -> Vec<PathBuf> {
-        let _ = root;
+    /// With [`RootMode::ProjectOnly`], list no file that only an extra root needs.
+    fn support_inputs(&self, root: &Path, mode: RootMode) -> Vec<PathBuf> {
+        let _ = (root, mode);
         Vec::new()
     }
     /// The input limits that suit this project, when the pack knows them. The command-line
     /// tool uses them for a limit that the user did not set. The default is none.
-    fn input_limits(&self, root: &Path) -> Option<InputLimits> {
-        let _ = root;
+    /// With [`RootMode::ProjectOnly`], the limits do not depend on an extra root.
+    fn input_limits(&self, root: &Path, mode: RootMode) -> Option<InputLimits> {
+        let _ = (root, mode);
         None
     }
 }
@@ -505,6 +509,35 @@ impl IdentityFamily {
     /// True for [`IdentityFamily::Code`]. The snapshot leaves out the default value.
     pub fn is_code(&self) -> bool {
         *self == Self::Code
+    }
+}
+
+/// Which roots of a project a run reads.
+///
+/// A pack can name extra roots: the code repositories of a notes workspace. In
+/// [`RootMode::ProjectOnly`], the run reads the project root and nothing else. A pack then
+/// ignores every source of an extra root. The vault rules of the project root still apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RootMode {
+    /// The project root and the extra roots that the packs name.
+    #[default]
+    All,
+    /// The project root only.
+    ProjectOnly,
+}
+
+impl RootMode {
+    /// The mode of a run: [`RootMode::ProjectOnly`] when `project_root_only` is true.
+    pub fn of(project_root_only: bool) -> Self {
+        if project_root_only {
+            Self::ProjectOnly
+        } else {
+            Self::All
+        }
+    }
+
+    pub fn is_project_only(self) -> bool {
+        self == Self::ProjectOnly
     }
 }
 
@@ -583,6 +616,8 @@ pub struct NativeInput<'a> {
     pub sources: &'a [NativeSource],
     /// The data that the pack gave in [`ExtraFiles::state`].
     pub extra: Option<&'a (dyn Any + Send + Sync)>,
+    /// Which roots the run reads.
+    pub root_mode: RootMode,
 }
 
 /// How a reference occurrence reads its target.

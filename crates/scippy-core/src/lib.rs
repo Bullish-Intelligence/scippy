@@ -46,7 +46,7 @@ pub use language::{
     ExtraFile, ExtraFiles, ExtractionSpec, Identity, IdentityFamily, LanguagePack, Manifest,
     NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeLink, NativeOutput,
     NativeReference, NativeSource, NativeTarget, ProjectFile, ProjectModel, Reach, ReferenceKind,
-    ReferenceRole, Scope, SupportFile, VirtualSymbol, WalkRules,
+    ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
 };
 pub use pipeline::discover_files;
 pub use project::{InputLimits, ProjectRelativePath};
@@ -66,6 +66,9 @@ pub struct IndexRequest {
     /// Fail when the run lost input: the snapshot field `input_complete` is false. A failed
     /// run writes no output file.
     pub strict: bool,
+    /// Read the project root only. The run ignores every extra root that a pack names, such as
+    /// the `[[root]]` tables and the `roots_file` of a Loci vault.
+    pub project_root_only: bool,
     pub limits: InputLimits,
     /// Replace the package name that the language pack chooses for a project without a manifest.
     pub package_name: Option<String>,
@@ -109,6 +112,7 @@ impl IndexRequest {
             root: root.into(),
             output: output.into(),
             strict: false,
+            project_root_only: false,
             limits: InputLimits::default(),
             package_name: None,
             package_version: None,

@@ -55,7 +55,8 @@ impl<'a> View<'a> {
         let revision = tx
             .query_row(
                 "SELECT id, input_digest, tool_version, input_complete, analysis_exact,
-                        strict, scip_sha256, created_at, scip_size, position_encoding
+                        strict, scip_sha256, created_at, scip_size, position_encoding,
+                        project_root_only
                  FROM revision ORDER BY id DESC LIMIT 1",
                 [],
                 |r| {
@@ -70,6 +71,7 @@ impl<'a> View<'a> {
                         created_at: r.get(7)?,
                         scip_size: r.get(8)?,
                         position_encoding: r.get(9)?,
+                        project_root_only: r.get(10)?,
                     })
                 },
             )

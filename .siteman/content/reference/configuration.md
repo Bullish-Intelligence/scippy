@@ -11,6 +11,7 @@ TypeScript discovery reads project manifests such as `package.json` and `tsconfi
 The Loci pack reads `.loci/vault.toml`, including `[[root]]`, `roots_file`, and `[policy] ignore_file`.
 
 Each code root resolves its own code. A root can see another root through its manifest.
+`scippy index --project-root-only` ignores every extra root. A link that would reach a root is then missing.
 An ignore rule or `discovery.exclude` hides a path from every pack.
 
 ## Input and search limits

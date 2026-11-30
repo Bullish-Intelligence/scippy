@@ -10,8 +10,9 @@ shards  -
 input_complete  false
 analysis_exact  true
 strict  false
+project_root_only  false
 position_encoding  utf8-byte
-schema_version  11
+schema_version  12
 files  failed=0 indexed=11 shadowed=0 skipped=1
 symbols  27
 references  ambiguous=2 bounded=0 resolved=18 unresolved=5

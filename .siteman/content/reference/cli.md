@@ -28,6 +28,7 @@ Run `scippy --help` or `scippy COMMAND --help` to see the installed command help
 |`--no-graph-cache`|Disable the graph cache.|
 |`--metalayer PATH`|Publish the analysis to a SQLite database.|
 |`--strict`|Fail when the run loses input.|
+|`--project-root-only`|Index the project root only. Ignore every extra root, such as `[[root]]` and `roots_file` of a Loci vault.|
 |`--json`|Print a JSON result envelope.|
 
 ## Metalayer commands

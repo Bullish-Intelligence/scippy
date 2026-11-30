@@ -23,6 +23,7 @@ pub fn run(args: Args) -> ExitCode {
         let counts = view.counts()?;
         let value = json!({
             "strict": revision.strict,
+            "project_root_only": revision.project_root_only,
             "counts": {
                 "files": counts.files,
                 "symbols": counts.symbols,
@@ -58,6 +59,7 @@ pub fn run(args: Args) -> ExitCode {
         line("input_complete", &revision.input_complete)?;
         line("analysis_exact", &revision.analysis_exact)?;
         line("strict", &revision.strict)?;
+        line("project_root_only", &revision.project_root_only)?;
         line("position_encoding", &revision.position_encoding)?;
         line("schema_version", &view.schema_version()?)?;
         line("files", &group(&counts.files))?;

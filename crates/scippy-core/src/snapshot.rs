@@ -376,6 +376,9 @@ pub struct AnalysisSnapshot {
     /// and the package overrides. It is text with a fixed order.
     #[serde(default)]
     pub options: String,
+    /// The run read the project root only: it ignored every extra root. The revision records it.
+    #[serde(default)]
+    pub project_root_only: bool,
     /// The support files that the run read, sorted by path. Each one is part of the input.
     #[serde(default)]
     pub support_inputs: Vec<AnalysisInput>,
@@ -386,6 +389,7 @@ pub(crate) struct RunContext {
     pub project_root: String,
     pub shards: Vec<String>,
     pub options: String,
+    pub project_root_only: bool,
     pub support_inputs: Vec<AnalysisInput>,
     /// For each document path: the pack id and the real path of a file outside the root.
     pub files: HashMap<String, (String, Option<String>)>,
@@ -505,6 +509,7 @@ impl AnalysisSnapshot {
             project_root: context.project_root,
             shards: context.shards,
             options: context.options,
+            project_root_only: context.project_root_only,
             support_inputs: context.support_inputs,
         })
     }

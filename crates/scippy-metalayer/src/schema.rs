@@ -9,7 +9,7 @@ use scippy_core::ScippyError;
 /// Marks a database file as a Scippy read model. The bytes spell "SCPY".
 pub(crate) const APPLICATION_ID: i32 = 0x5343_5059;
 /// The storage format version that this code reads and writes.
-pub const SCHEMA_VERSION: i32 = 11;
+pub const SCHEMA_VERSION: i32 = 12;
 /// The SHA-256 of `DDL` for each version that shipped, oldest first. The last entry is the
 /// current version. A change of `DDL` needs a new entry with a higher `SCHEMA_VERSION`: the
 /// test `the_ddl_hash_follows_the_version` fails otherwise. Never edit an old entry.
@@ -35,6 +35,10 @@ pub(crate) const DDL_HISTORY: &[(i32, &str)] = &[
         11,
         "45e312c2ee6660562865f8e5c22971cb091bf263805190293e40b043cb6cb5b3",
     ),
+    (
+        12,
+        "0e67f4635bce9077329bafb04daa5681949f8d67663f680135893e548e620a4e",
+    ),
 ];
 
 /// The tables and views. The design is in `METALAYER_SCHEMA.md`, section 3.
@@ -56,6 +60,7 @@ CREATE TABLE revision (
   input_complete INTEGER NOT NULL CHECK (input_complete IN (0,1)),
   analysis_exact INTEGER NOT NULL CHECK (analysis_exact IN (0,1)),
   strict INTEGER NOT NULL CHECK (strict IN (0,1)),
+  project_root_only INTEGER NOT NULL CHECK (project_root_only IN (0,1)),
   scip_sha256 TEXT NOT NULL, scip_size INTEGER NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );

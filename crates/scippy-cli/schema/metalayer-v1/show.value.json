@@ -3,9 +3,10 @@
   "$id": "https://scippy.invalid/schema/metalayer-v1/show.value.json",
   "title": "The value of `metalayer show`",
   "type": "object",
-  "required": ["strict", "counts"],
+  "required": ["strict", "project_root_only", "counts"],
   "properties": {
     "strict": {"type": "boolean"},
+    "project_root_only": {"type": "boolean", "description": "The run that made the revision read the project root only."},
     "counts": {
       "type": "object",
       "required": ["files", "symbols", "references", "edges", "diagnostics"],

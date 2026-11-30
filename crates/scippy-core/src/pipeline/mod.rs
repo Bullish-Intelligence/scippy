@@ -24,7 +24,7 @@ use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
 use crate::identity::SymbolId;
-use crate::language::{ExtraFile, LanguagePack, Scope, WalkRules};
+use crate::language::{ExtraFile, LanguagePack, RootMode, Scope, WalkRules};
 use crate::project::{self, FoundFile, ProjectRelativePath, Router};
 use crate::report::IndexReport;
 use crate::snapshot::{Capture, DeclRecord};
@@ -124,14 +124,19 @@ pub fn discover_files(
         .iter()
         .map(|p| PackRoute {
             pack: *p,
-            rules: p.walk_rules(&request.root),
+            rules: p.walk_rules(&request.root, RootMode::of(request.project_root_only)),
         })
         .collect();
     let routers: Vec<&dyn Router> = routes.iter().map(|r| r as &dyn Router).collect();
-    let extra: Vec<ExtraFile> = languages
-        .iter()
-        .flat_map(|p| p.extra_files(&request.root).files)
-        .collect();
+    // A project-root-only run reads no extra root, so it asks no pack for one.
+    let extra: Vec<ExtraFile> = if request.project_root_only {
+        Vec::new()
+    } else {
+        languages
+            .iter()
+            .flat_map(|p| p.extra_files(&request.root).files)
+            .collect()
+    };
     let found = project::discover(
         &request.root,
         &request.output,

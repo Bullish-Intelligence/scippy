@@ -1,6 +1,6 @@
 //! The manifests and the support files of a run.
 
-use crate::language::{ExtraFile, LanguagePack, Manifest};
+use crate::language::{ExtraFile, LanguagePack, Manifest, RootMode};
 use crate::project::ProjectRelativePath;
 use crate::report::{Diagnostic, Severity, Stage};
 use crate::snapshot::AnalysisInput;
@@ -34,6 +34,7 @@ pub(super) fn read_support_inputs(
     languages: &[&dyn LanguagePack],
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
+    mode: RootMode,
 ) -> Vec<AnalysisInput> {
     let real: HashMap<&str, &Path> = extra_files
         .iter()
@@ -51,7 +52,7 @@ pub(super) fn read_support_inputs(
                 inputs.insert(path, (outside, disk));
             }
         }
-        for file in pack.support_inputs(root) {
+        for file in pack.support_inputs(root, mode) {
             let disk = root.join(file);
             match disk.strip_prefix(root) {
                 Ok(inside) => {

@@ -22,9 +22,10 @@
   "input_complete": false,
   "analysis_exact": true,
   "position_encoding": "utf8-byte",
-  "schema_version": 11,
+  "schema_version": 12,
   "value": {
     "strict": false,
+    "project_root_only": false,
     "counts": {
       "files": {
         "failed": 0,
