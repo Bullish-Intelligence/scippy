@@ -420,6 +420,8 @@ impl AnalysisSnapshot {
         report: &IndexReport,
         context: RunContext,
     ) -> Result<Self, ScippyError> {
+        let mut stages = crate::pipeline::StageLog::new();
+        let mark = stages.start();
         let stale: std::collections::HashSet<&str> =
             report.stale_files.iter().map(String::as_str).collect();
         let documents = data
@@ -463,6 +465,8 @@ impl AnalysisSnapshot {
                 }
             })
             .collect();
+        stages.add("documents", mark);
+        let mark = stages.start();
         let Capture {
             mut references,
             mut edges,
@@ -488,6 +492,11 @@ impl AnalysisSnapshot {
             && !report.diagnostics.iter().any(|d| {
                 d.severity == crate::Severity::Error || INCOMPLETE_CODES.contains(&d.code)
             });
+        stages.add("sort_and_flags", mark);
+        let mark = stages.start();
+        let scip = emit::encode(data.clone())?;
+        stages.add("encode_scip", mark);
+        stages.print("snapshot");
         Ok(Self {
             documents,
             lost_files,
@@ -509,7 +518,7 @@ impl AnalysisSnapshot {
             input_complete,
             analysis_exact: bounded_references == 0,
             bounded_references,
-            scip: emit::encode(data.clone())?,
+            scip,
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
             project_root: context.project_root,
             shards: context.shards,

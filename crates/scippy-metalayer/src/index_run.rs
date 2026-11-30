@@ -111,7 +111,11 @@ pub fn index_and_publish(
     strictness: &Strictness,
     target: Option<&PublishTarget>,
 ) -> Result<IndexRun, IndexFailure> {
+    let mut stages = scippy_core::StageLog::new();
+    let mark = stages.start();
     let (report, snapshot) = index_project_for_publish(request, packs)?;
+    stages.add("index_project", mark);
+    let mark = stages.start();
     let mut strict_scope = None;
     match strictness {
         Strictness::Off => {}
@@ -136,6 +140,8 @@ pub fn index_and_publish(
             strict_scope = Some(result);
         }
     }
+    stages.add("strict_check", mark);
+    let mark = stages.start();
     let publication = match target {
         Some(target) => Some(publish(
             &snapshot,
@@ -144,7 +150,12 @@ pub fn index_and_publish(
         )?),
         None => None,
     };
-    write_scip(&request.output, &snapshot.scip).map_err(|e| match &publication {
+    stages.add("publish", mark);
+    let mark = stages.start();
+    let written = write_scip(&request.output, &snapshot.scip);
+    stages.add("write_scip", mark);
+    stages.print("index");
+    written.map_err(|e| match &publication {
         Some(p) => ScippyError::Storage(format!(
             "revision {} is committed, but the SCIP file failed: {e}",
             p.revision
@@ -175,7 +186,11 @@ fn publish(
         strict,
         replace_root_set: target.replace_root_set,
     };
+    let mut stages = scippy_core::StageLog::new();
+    let mark = stages.start();
     let mut layer = Metalayer::open(&target.database)?;
+    stages.add("open", mark);
+    stages.print("publish");
     let published = match &target.identity {
         Some(store) => layer.publish_with_identity(snapshot, &options, Path::new(store))?,
         None => layer.publish(snapshot, &options)?,

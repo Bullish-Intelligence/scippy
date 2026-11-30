@@ -166,7 +166,11 @@ impl LanguagePack for LociPack {
         if settings.roots.is_empty() {
             return ExtraFiles::default();
         }
+        let mut stages = scippy_core::StageLog::new();
+        let mark = stages.start();
         let listing = Listing::of(&settings);
+        stages.add("listing", mark);
+        stages.print("loci-extra-files");
         // Each root is a repository of its own. Only notes link across roots.
         let mut extra = ExtraFiles {
             shards: settings
@@ -348,6 +352,8 @@ impl NativeAnalysis for LociPack {
 
     fn analyze(&self, input: &NativeInput) -> NativeOutput {
         let mut output = NativeOutput::default();
+        let mut stages = scippy_core::StageLog::new();
+        let mark = stages.start();
         let warn = |code, message: String| Diagnostic {
             severity: Severity::Warning,
             stage: Stage::Discover,
@@ -367,6 +373,7 @@ impl NativeAnalysis for LociPack {
                 return output;
             }
         };
+        stages.add("settings", mark);
         let in_root = |path: &str| {
             path.split_once('/')
                 .is_some_and(|(head, _)| settings.roots.iter().any(|r| r.name == head))
@@ -378,6 +385,7 @@ impl NativeAnalysis for LociPack {
             .map(|f: &ProjectFile| (f.path.as_str().to_string(), f.size))
             .collect();
         // The listing of the roots comes from `extra_files`. A caller that gave no state gets a new one.
+        let mark = stages.start();
         let fresh;
         let listing = match input.extra.and_then(|e| e.downcast_ref::<Listing>()) {
             Some(listing) => listing,
@@ -387,6 +395,7 @@ impl NativeAnalysis for LociPack {
             }
         };
         let classified = classify(&files, &settings, listing);
+        stages.add("classify", mark);
         // The walker already warns about a file over the largest cap. Warn about the rest.
         let walker_cap = vault_walker_cap(&settings);
         for (path, size, cap) in classified.skipped.iter() {
@@ -406,6 +415,7 @@ impl NativeAnalysis for LociPack {
             .map(String::as_str)
             .filter(|p| is_note(p))
             .collect();
+        let mark = stages.start();
         let mut notes: BTreeMap<String, Note> = BTreeMap::new();
         for source in input.sources {
             if wanted.contains(source.path.as_str()) {
@@ -419,8 +429,15 @@ impl NativeAnalysis for LociPack {
         for path in classified.sources.iter().filter(|p| is_note(p)) {
             notes.entry(path.clone()).or_default();
         }
+        stages.add("analyze_notes", mark);
+        let mark = stages.start();
         let vault = Vault::new(&settings, &classified, &notes);
-        build_output(input, &vault, &notes, &mut output);
+        stages.add("vault_new", mark);
+        // `build_output` holds the stage `resolve`: the time of all calls to `Vault::records`.
+        let mark = stages.start();
+        build_output(input, &vault, &notes, &mut output, &mut stages);
+        stages.add("build_output", mark);
+        stages.print("loci-analyze");
         output
     }
 }
@@ -450,6 +467,7 @@ fn build_output(
     vault: &Vault,
     notes: &BTreeMap<String, Note>,
     output: &mut NativeOutput,
+    stages: &mut scippy_core::StageLog,
 ) {
     let readable: HashSet<&str> = input.sources.iter().map(|s| s.path.as_str()).collect();
     let texts: HashMap<&str, &str> = input
@@ -526,7 +544,10 @@ fn build_output(
             });
         }
         let mut references = Vec::new();
-        for record in vault.records(path, note) {
+        let mark = stages.start();
+        let records = vault.records(path, note);
+        stages.add("resolve", mark);
+        for record in records {
             if record.kind == Kind::Tag {
                 let key = casefold(&record.target);
                 if key.is_empty() || key.split('/').any(str::is_empty) {

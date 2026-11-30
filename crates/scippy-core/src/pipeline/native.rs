@@ -3,6 +3,7 @@
 use super::finish::Finisher;
 use super::identities::{assign_identities, identity_builder};
 use super::load::read_source;
+use super::stagelog::StageLog;
 use super::{Doc, PackIndex, PackRun, SCHEME};
 use crate::bindings::{Place, RawBinding, RawEnd};
 use crate::emit::SymbolInfo;
@@ -42,7 +43,9 @@ pub(super) fn index_native_pack(
         request,
         ..
     } = *run;
+    let mut stages = StageLog::new();
     // Read the files that the pack accepts.
+    let mark = stages.start();
     let mut sources: Vec<NativeSource> = Vec::with_capacity(files.len());
     for file in files {
         if let Some(text) = read_source(store, file, run.report) {
@@ -52,6 +55,8 @@ pub(super) fn index_native_pack(
             });
         }
     }
+    stages.add("read_sources", mark);
+    let mark = stages.start();
     let output = native.analyze(&NativeInput {
         root,
         files: all_files,
@@ -59,6 +64,7 @@ pub(super) fn index_native_pack(
         extra,
         root_mode: request.root_mode()?,
     });
+    stages.add("analyze", mark);
     run.report.diagnostics.extend(output.diagnostics);
     if let Some(capture) = run.capture.as_deref_mut() {
         capture.edges.extend(output.links.iter().map(link_edge));
@@ -71,6 +77,7 @@ pub(super) fn index_native_pack(
         sources.into_iter().map(|s| (s.path, s.text)).collect();
 
     // Stage F: assign identities. Each document gets its facts from the declarations of the pack.
+    let mark = stages.start();
     let mut index = DeclarationIndex::default();
     let mut docs: Vec<(Doc, &NativeDocument)> = Vec::with_capacity(output.documents.len());
     for native_doc in &output.documents {
@@ -100,6 +107,8 @@ pub(super) fn index_native_pack(
         docs.push((doc, native_doc));
     }
 
+    stages.add("identities", mark);
+
     // The symbols that no document declares. A reference to one of them is external.
     let (externals, virtual_anchors) =
         declare_virtual(&output.virtual_symbols, &mut index, run.report)?;
@@ -114,6 +123,7 @@ pub(super) fn index_native_pack(
     }
 
     // Stage E: reconcile. Stage G: build the documents.
+    let mark = stages.start();
     let mut finisher = Finisher::new(pack.scip_language().to_string(), true, &externals);
     let mut out = Vec::new();
     let mut stubs = Vec::new();
@@ -136,6 +146,8 @@ pub(super) fn index_native_pack(
             out.push(built);
         }
     }
+    stages.add("reconcile_build", mark);
+    stages.print(&format!("native-{}", pack.id()));
     Ok(PackIndex {
         documents: out,
         stubs,

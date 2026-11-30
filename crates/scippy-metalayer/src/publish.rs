@@ -217,12 +217,16 @@ fn publish_facts(
     if o.strict && !s.input_complete {
         return Err(ScippyError::Incomplete);
     }
+    let mut stages = scippy_core::StageLog::new();
+    let mark = stages.start();
     let key = sha256_hex(s.project_root.as_bytes());
     // An immediate transaction takes the write lock before it reads the revision.
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage)?;
+    stages.add("begin", mark);
 
+    let mark = stages.start();
     check_root_set(&tx, &key, s, o)?;
     let revision = next_revision(&tx)?;
     let previous = if identity.is_some() {
@@ -231,7 +235,11 @@ fn publish_facts(
         None
     };
 
+    stages.add("prepare", mark);
+    let mark = stages.start();
     clear_facts(&tx, s)?;
+    stages.add("clear", mark);
+    let mark = stages.start();
     let mut documents: Vec<&AnalysisDocument> = s.documents.iter().collect();
     documents.sort_by(|a, b| a.path.cmp(&b.path));
     let rows = collect_file_rows(s, &documents);
@@ -244,6 +252,8 @@ fn publish_facts(
     insert_edges(&tx, s, &files, &mut symbols, &located)?;
     insert_diagnostics(&tx, s)?;
     derive_file_reference(&tx)?;
+    stages.add("inserts", mark);
+    let mark = stages.start();
     let (input_complete, analysis_exact) = check_flags(&tx, s)?;
 
     // The revision row. Older revisions go.
@@ -268,11 +278,17 @@ fn publish_facts(
     // The identity store locks after the facts store. It commits first. When the facts commit
     // fails, the next publish finds the store bound to this input and binds nothing again.
     check_foreign_keys(&tx)?;
+    stages.add("check", mark);
+    let mark = stages.start();
     let rebinding = match identity {
         Some((path, ids)) => Some(rebind_identity(s, o, &key, &digest, previous, path, ids)?),
         None => None,
     };
+    stages.add("rebind", mark);
+    let mark = stages.start();
     tx.commit().map_err(storage)?;
+    stages.add("commit", mark);
+    stages.print("publish");
     Ok(Published {
         revision,
         scip_sha256,

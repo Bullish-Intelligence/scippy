@@ -810,6 +810,17 @@ one shard only with `--jobs 1`. With more jobs, they include the other running s
 
 The same variable prints the time of each step of the stages that run over all documents of a Python or TypeScript pack, after the shards end. Each line reads `stage PACK NAME wall_ms W cpu_ms C calls N`. The steps are `merge_shards`, `identities`, `externals`, `aliases`, `reconcile_setup`, `reconcile`, `inheritance_record`, `order_by_mro`, `mark_unions`, `account`, `build_document`, and `overrides`. The CPU time is the time of the thread that runs the stage, read from `/proc/thread-self/schedstat`. Without `/proc`, it is 0.
 
+The same variable prints the time of the other parts of a run. The label shows the part, in the order of the run.
+
+- `stage run NAME`: the steps of the run. They are `extra_files` (the listing of the extra roots), `discover`, `support_inputs`, one step for each pack (named by the pack id), `merge_stubs`, `stale_files`, and `lost_files`.
+- `stage native-PACK NAME`: the steps of a native pack inside its step: `read_sources`, `analyze`, `identities`, and `reconcile_build`.
+- `stage loci-extra-files listing` and `stage loci-analyze NAME`: the steps of the Loci pack: `settings`, `classify`, `analyze_notes`, `vault_new`, and `build_output`. The step `resolve` is the time of the link resolution. It is part of `build_output`.
+- `stage snapshot NAME`: `documents`, `sort_and_flags`, and `encode_scip`.
+- `stage publish NAME`: `open`, then `begin`, `prepare`, `clear`, `inserts`, `check`, `rebind`, and `commit`.
+- `stage index NAME`: the steps of `scippy index` with a database: `index_project`, `strict_check`, `publish`, and `write_scip`.
+
+A step of a part that holds a loop adds the time of its calls. The timers cost one branch when the variable is not set.
+
 ## Session
 
 A library caller that indexes the same project many times in one process can use a `Session`

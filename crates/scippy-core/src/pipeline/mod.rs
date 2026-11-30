@@ -19,6 +19,7 @@ mod stack;
 mod stagelog;
 
 pub(crate) use run::{run, run_with_snapshot};
+pub use stagelog::{Mark, StageLog};
 
 use crate::IndexRequest;
 use crate::emit::{Document, SymbolInfo};

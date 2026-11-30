@@ -4,6 +4,7 @@ use super::finish::lose;
 use super::inputs::read_support_inputs;
 use super::native::index_native_pack;
 use super::stack::index_pack;
+use super::stagelog::StageLog;
 use super::{PackRoute, PackRun};
 use crate::IndexRequest;
 use crate::cache::CacheGate;
@@ -74,7 +75,11 @@ pub(crate) fn run_with_snapshot(
     }
     write_trace(request, trace)?;
     if write_output {
+        let mut stages = StageLog::new();
+        let mark = stages.start();
         emit::write_index(data, &request.output)?;
+        stages.add("write_index", mark);
+        stages.print("write");
     }
     Ok((report, snapshot))
 }
@@ -86,6 +91,7 @@ fn collect(
     languages: &[&dyn LanguagePack],
     mut capture: Option<&mut Capture>,
 ) -> Result<Collected, ScippyError> {
+    let mut stages = StageLog::new();
     let mode = request.root_mode()?;
     // A pack that is not enabled for this project takes no part in the run.
     let languages: Vec<&dyn LanguagePack> = languages
@@ -114,7 +120,9 @@ fn collect(
             extra_states.push(None);
             continue;
         }
+        let mark = stages.start();
         let extra = pack.extra_files(&request.root);
+        stages.add("extra_files", mark);
         extra_files.extend(extra.files);
         extra_diagnostics.extend(extra.diagnostics);
         aliases.extend(extra.aliases);
@@ -124,6 +132,7 @@ fn collect(
         }
         extra_states.push(extra.state);
     }
+    let mark = stages.start();
     let found = project::discover(
         &request.root,
         &request.output,
@@ -131,10 +140,13 @@ fn collect(
         request.limits,
         &extra_files,
     )?;
+    stages.add("discover", mark);
 
     // Hash the support files now, before any stage reads them. A file that changes during the
     // run then differs from its stored hash, and `check` reports it.
+    let mark = stages.start();
     let support_inputs = read_support_inputs(&found.root, languages, &shards, &extra_files, mode);
+    stages.add("support_inputs", mark);
 
     let store = SourceStore::new(
         &found.root,
@@ -180,6 +192,7 @@ fn collect(
             trace: &mut trace,
             capture: capture.as_deref_mut(),
         };
+        let mark = stages.start();
         let indexed = match engine {
             Engine::StackGraphs(analysis) => {
                 index_pack(&mut run, analysis, &shards, &extra_files, &aliases, &cache)?
@@ -191,12 +204,15 @@ fn collect(
                 extra_states[index].as_deref(),
             )?,
         };
+        stages.add(pack.id(), mark);
         documents.extend(indexed.documents);
         stubs.extend(indexed.stubs);
         external_symbols.extend(indexed.external_symbols);
     }
     report.graph_cache_failures = cache.failures();
+    let mark = stages.start();
     merge_stubs(&mut documents, stubs);
+    stages.add("merge_stubs", mark);
 
     // The pack and the real path of each routed file.
     let routed: HashMap<String, (String, Option<String>)> = found
@@ -224,8 +240,12 @@ fn collect(
         })
         .collect();
 
+    let mark = stages.start();
     record_stale_files(&mut report, &store, &documents);
+    stages.add("stale_files", mark);
+    let mark = stages.start();
     complete_lost_files(&mut report, &routed);
+    stages.add("lost_files", mark);
     report.files_indexed = documents.len();
     report.occurrences = documents.iter().map(|d| d.occurrences.len()).sum();
 
@@ -257,6 +277,7 @@ fn collect(
         documents,
         external_symbols: external_symbols.into_values().collect(),
     };
+    stages.print("run");
     Ok(Collected {
         report,
         data,

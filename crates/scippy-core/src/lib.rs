@@ -54,6 +54,10 @@ pub use language::{
     WalkRules,
 };
 pub use pipeline::discover_files;
+/// The stage timers, for the other crates of the workspace. They print only when
+/// `SCIPPY_SHARD_LOG` is set.
+#[doc(hidden)]
+pub use pipeline::{Mark as StageMark, StageLog};
 pub use project::{InputLimits, ProjectRelativePath};
 pub use report::{
     BoundedCounts, Diagnostic, IndexReport, LostFile, MultiTargetStats, RootReuse, SearchWork,
