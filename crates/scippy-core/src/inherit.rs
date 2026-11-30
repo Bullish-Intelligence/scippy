@@ -18,7 +18,8 @@
 //! The module also chooses one target for a member reference by the method resolution order
 //! (MRO) of the receiver class. See [`Inheritance::select`] for the combined policy.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
 
 use crate::identity::SymbolId;
 
@@ -40,14 +41,33 @@ pub(crate) struct Inheritance {
     named: BTreeMap<SymbolId, BTreeMap<String, BTreeSet<SymbolId>>>,
     /// The name of each member.
     names: BTreeMap<SymbolId, String>,
+    /// Tables that `select` derives from the maps above. A change to the maps clears them.
+    derived: Mutex<Derived>,
+}
+
+/// What `select` derives from the classes. It is a cache: it holds no fact of its own.
+#[derive(Default)]
+struct Derived {
+    /// For each class, the classes that name it as a supertype.
+    subclasses: Option<BTreeMap<SymbolId, Vec<SymbolId>>>,
+    /// The classes that own a member.
+    owner_classes: Option<BTreeSet<SymbolId>>,
+    /// The class that the owners of a candidate set lead to, by sorted owner list.
+    leads: HashMap<Vec<SymbolId>, Option<SymbolId>>,
 }
 
 /// The most candidates that an ambiguous reference can have and still count as a union.
 pub(crate) const UNION_CAP: usize = 4;
 
 impl Inheritance {
+    /// Drop the derived tables. Call it before a change to the supertypes or the owners.
+    fn forget_derived(&mut self) {
+        *self.derived.get_mut().unwrap_or_else(|e| e.into_inner()) = Derived::default();
+    }
+
     /// Record that `class` names `supertype` in its header.
     pub fn add_supertype(&mut self, class: &SymbolId, supertype: SymbolId) {
+        self.forget_derived();
         let list = self.supertypes.entry(class.clone()).or_default();
         if !list.contains(&supertype) {
             list.push(supertype);
@@ -66,6 +86,7 @@ impl Inheritance {
 
     /// Record that `class` owns `member`: a method, an attribute, or a property.
     pub fn add_member(&mut self, class: &SymbolId, member: SymbolId) {
+        self.forget_derived();
         self.owners.entry(member).or_insert_with(|| class.clone());
     }
 
@@ -250,11 +271,8 @@ impl Inheritance {
             return None;
         }
         let owners: Vec<&SymbolId> = owned.iter().map(|(_, o)| *o).collect();
-        let within = |class: &SymbolId, owner: &SymbolId| {
-            class == owner || self.ancestors(class).contains(owner)
-        };
         let receiver = match enclosing {
-            Some(class) if owners.iter().all(|o| within(class, o)) => class.clone(),
+            Some(class) if self.within_all(class, &owners) => class.clone(),
             _ => {
                 if let Some(pick) = self.pick_attribute(candidates) {
                     return Some(pick);
@@ -269,24 +287,7 @@ impl Inheritance {
                 {
                     return None;
                 }
-                let known: BTreeSet<&SymbolId> =
-                    self.supertypes.keys().chain(self.owners.values()).collect();
-                let leads: Vec<&SymbolId> = known
-                    .into_iter()
-                    .filter(|k| owners.iter().all(|o| within(k, o)))
-                    .collect();
-                let roots: Vec<&&SymbolId> = leads
-                    .iter()
-                    .filter(|k| {
-                        !leads
-                            .iter()
-                            .any(|j| j != *k && self.ancestors(k).contains(j))
-                    })
-                    .collect();
-                match roots.as_slice() {
-                    [one] => (**one).clone(),
-                    _ => return None,
-                }
+                self.lead_class(&owners)?
             }
         };
         let order = self.mro(&receiver);
@@ -315,6 +316,81 @@ impl Inheritance {
             }
         }
         None
+    }
+
+    /// True when `class` is each owner or has it as an ancestor.
+    fn within_all(&self, class: &SymbolId, owners: &[&SymbolId]) -> bool {
+        let ancestors = self.ancestors(class);
+        owners
+            .iter()
+            .all(|owner| class == *owner || ancestors.contains(*owner))
+    }
+
+    /// The one class that has every owner in its MRO and has no other such class above it.
+    /// It is `None` when there is no such class, or more than one.
+    ///
+    /// A class qualifies when it is known (it has a supertype or it owns a member) and is each
+    /// owner or derives from it. So the qualifying classes are the known descendants of the
+    /// first owner, kept when they derive from every other owner. The search walks the
+    /// subclass table from that owner. It does not scan all classes. The result depends on the
+    /// owners only, so the cache holds it by the sorted owner list.
+    fn lead_class(&self, owners: &[&SymbolId]) -> Option<SymbolId> {
+        let mut key: Vec<SymbolId> = owners.iter().map(|o| (*o).clone()).collect();
+        key.sort();
+        key.dedup();
+        let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
+        let Derived {
+            subclasses,
+            owner_classes,
+            leads: memo,
+        } = &mut *derived;
+        if let Some(found) = memo.get(&key) {
+            return found.clone();
+        }
+        let subclasses = subclasses.get_or_insert_with(|| {
+            let mut table: BTreeMap<SymbolId, Vec<SymbolId>> = BTreeMap::new();
+            for (class, supertypes) in &self.supertypes {
+                for supertype in supertypes {
+                    table
+                        .entry(supertype.clone())
+                        .or_default()
+                        .push(class.clone());
+                }
+            }
+            table
+        });
+        // The classes that reach the first owner through one supertype link or more.
+        let mut below: BTreeSet<&SymbolId> = BTreeSet::new();
+        let mut todo: Vec<&SymbolId> = subclasses.get(&key[0]).into_iter().flatten().collect();
+        while let Some(next) = todo.pop() {
+            if below.insert(next) {
+                todo.extend(subclasses.get(next).into_iter().flatten());
+            }
+        }
+        let mut candidates: Vec<&SymbolId> = below.into_iter().collect();
+        candidates.push(&key[0]);
+        let owner_classes =
+            owner_classes.get_or_insert_with(|| self.owners.values().cloned().collect());
+        let leads: BTreeSet<&SymbolId> = candidates
+            .into_iter()
+            .filter(|k| self.supertypes.contains_key(*k) || owner_classes.contains(*k))
+            .filter(|k| {
+                let ancestors = self.ancestors(k);
+                key.iter().all(|o| *k == o || ancestors.contains(o))
+            })
+            .collect();
+        let mut roots = leads.iter().filter(|k| {
+            !self
+                .ancestors(k)
+                .iter()
+                .any(|j| *j != **k && leads.contains(*j))
+        });
+        let lead = match (roots.next(), roots.next()) {
+            (Some(one), None) => Some((**one).clone()),
+            _ => None,
+        };
+        memo.insert(key, lead.clone());
+        lead
     }
 
     /// True when the candidates of an ambiguous reference are members of distinct classes.
@@ -923,5 +999,64 @@ mod tests {
         let mut i = Inheritance::default();
         class(&mut i, "Child", &["Exception"], &["run"]);
         assert!(overrides(&i).is_empty());
+    }
+
+    /// The scan of every known class that `lead_class` replaced.
+    fn lead_class_by_scan(i: &Inheritance, owners: &[&SymbolId]) -> Option<SymbolId> {
+        let within = |class: &SymbolId, owner: &SymbolId| {
+            class == owner || i.ancestors(class).contains(owner)
+        };
+        let known: BTreeSet<&SymbolId> = i.supertypes.keys().chain(i.owners.values()).collect();
+        let leads: Vec<&SymbolId> = known
+            .into_iter()
+            .filter(|k| owners.iter().all(|o| within(k, o)))
+            .collect();
+        let roots: Vec<&&SymbolId> = leads
+            .iter()
+            .filter(|k| !leads.iter().any(|j| j != *k && i.ancestors(k).contains(j)))
+            .collect();
+        match roots.as_slice() {
+            [one] => Some((**one).clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_lead_class_equals_the_scan_over_every_class() {
+        // A pseudo-random hierarchy with diamonds, cycles, and classes without members.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n
+        };
+        let count = 24;
+        let mut i = Inheritance::default();
+        for c in 0..count {
+            let supers: Vec<String> = (0..next(3)).map(|_| format!("K{}", next(count))).collect();
+            let supers: Vec<&str> = supers.iter().map(String::as_str).collect();
+            let methods: &[&str] = if next(2) == 0 { &["m"] } else { &[] };
+            class(&mut i, &format!("K{c}"), &supers, methods);
+        }
+        let classes: Vec<SymbolId> = (0..count).map(|c| sym(&format!("K{c}"))).collect();
+        let mut checked = 0;
+        let mut found = 0;
+        for a in &classes {
+            for b in &classes {
+                for owners in [vec![a], vec![a, b]] {
+                    let lead = i.lead_class(&owners);
+                    assert_eq!(lead, lead_class_by_scan(&i, &owners));
+                    found += usize::from(lead.is_some());
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 2 * count * count);
+        assert!(found > 50 && found < checked, "found {found} of {checked}");
+        // A change after a lookup clears the cache.
+        class(&mut i, "Late", &["K0"], &["m"]);
+        let owners = [&classes[0]];
+        assert_eq!(i.lead_class(&owners), lead_class_by_scan(&i, &owners));
     }
 }

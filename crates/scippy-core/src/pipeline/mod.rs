@@ -16,6 +16,7 @@ mod parallel;
 mod run;
 mod shard;
 mod stack;
+mod stagelog;
 
 pub(crate) use run::{run, run_with_snapshot};
 

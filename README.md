@@ -746,6 +746,8 @@ memory of each shard. A sampling thread reads `VmRSS` every 10 ms, so the log do
 high-water mark that `time -v` reports. The figures are for the whole process: they are exact for
 one shard only with `--jobs 1`. With more jobs, they include the other running shards. `scripts/oracle/RESULTS.md` has the measurements.
 
+The same variable prints the time of each step of the stages that run over all documents of a Python or TypeScript pack, after the shards end. Each line reads `stage PACK NAME wall_ms W cpu_ms C calls N`. The steps are `merge_shards`, `identities`, `externals`, `aliases`, `reconcile_setup`, `reconcile`, `inheritance_record`, `order_by_mro`, `mark_unions`, `account`, `build_document`, and `overrides`. The CPU time is the time of the thread that runs the stage, read from `/proc/thread-self/schedstat`. Without `/proc`, it is 0.
+
 ## Session
 
 A library caller that indexes the same project many times in one process can use a `Session`

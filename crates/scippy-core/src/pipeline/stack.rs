@@ -7,6 +7,7 @@ use super::load::load_file;
 use super::memory::{MemoryMeter, shard_estimate};
 use super::parallel::load_parallel;
 use super::shard::{dependency_closure, shard_groups, shard_of};
+use super::stagelog::StageLog;
 use super::{Doc, PackIndex, PackRun};
 mod reuse;
 use crate::IndexRequest;
@@ -148,20 +149,29 @@ pub(super) fn index_pack(
     );
     run.report.graph_cache_enabled = request.graph_cache.is_some();
     run.report.root_reuse_enabled = request.reuse_unchanged_roots;
+    let mut stages = StageLog::new();
+    let mark = stages.start();
     let (mut docs, mut by_document) = merge_shard_outputs(results, run.report)?;
+    stages.add("merge_shards", mark);
     // Stage F: assign identities.
     let package = model
         .package()
         .unwrap_or_else(|| analysis.default_package());
     let mut builder = identity_builder(request, package);
     let mut index = DeclarationIndex::default();
+    let mark = stages.start();
     declare_documents(&mut docs, &*model, &mut builder, run.report, &mut index)?;
+    stages.add("identities", mark);
 
     // The declarations of external assets, such as the builtins.
+    let mark = stages.start();
     let externals = declare_external(&extractors[0], analysis, &*model, run.report, &mut index);
+    stages.add("externals", mark);
 
     // A binding name takes the target of its reference. It joins as a module-like binding.
+    let mark = stages.start();
     bind_aliases(&docs, &by_document, &mut index);
+    stages.add("aliases", mark);
 
     // Stage E: reconcile.
     let mut out = Vec::with_capacity(docs.len());
@@ -173,6 +183,7 @@ pub(super) fn index_pack(
     // ambiguity, so the documents wait here between the two loops.
     let mut staged: Vec<(Doc, Vec<Reconciled>)> = Vec::with_capacity(docs.len());
     for doc in docs {
+        let mark = stages.start();
         let bindings = by_document.remove(&doc.path).unwrap_or_default();
         let members: HashSet<(u32, u32)> = doc.facts.members.iter().copied().collect();
         let keywords: HashSet<(u32, u32)> = doc.facts.keywords.iter().copied().collect();
@@ -196,7 +207,11 @@ pub(super) fn index_pack(
             )
             .collect();
         let targeting = Targeting::new(&*model, containers);
+        stages.add("reconcile_setup", mark);
+        let mark = stages.start();
         let reconciled = reconcile(&index, bindings, &members, &keywords, &targeting);
+        stages.add("reconcile", mark);
+        let mark = stages.start();
         record_inheritance(
             &doc,
             &reconciled,
@@ -207,13 +222,23 @@ pub(super) fn index_pack(
             method_documents.insert(d.symbol.clone(), staged.len());
         }
         staged.push((doc, reconciled));
+        stages.add("inheritance_record", mark);
     }
     for (doc, mut reconciled) in staged {
+        let mark = stages.start();
         order_by_mro(&doc, &mut reconciled, &inheritance, &externals);
+        stages.add("order_by_mro", mark);
+        let mark = stages.start();
         mark_unions(&mut reconciled, &inheritance);
+        stages.add("mark_unions", mark);
+        let mark = stages.start();
         finisher.account(run, &doc, &reconciled);
+        stages.add("account", mark);
+        let mark = stages.start();
         out.push(finisher.build(doc, &reconciled, false));
+        stages.add("build_document", mark);
     }
+    let mark = stages.start();
     // Stage G: an override method implements the method that it shadows.
     for (method, bases) in inheritance.overrides() {
         let Some(&at) = method_documents.get(&method) else {
@@ -224,6 +249,8 @@ pub(super) fn index_pack(
             symbols[i].implements = bases.into_iter().collect();
         }
     }
+    stages.add("overrides", mark);
+    stages.print(pack.id());
     Ok(PackIndex {
         documents: out,
         stubs: Vec::new(),
