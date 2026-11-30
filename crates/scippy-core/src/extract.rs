@@ -14,7 +14,7 @@ use crate::language::{Analysis, DeclKind};
 use crate::project::ProjectRelativePath;
 
 /// A byte span in one document. It is a join key, not a semantic record.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode)]
 pub(crate) struct SourceAnchor {
     pub path: ProjectRelativePath,
     pub start_byte: u32,
@@ -22,7 +22,7 @@ pub(crate) struct SourceAnchor {
 }
 
 /// A declaration that the pack query found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 pub(crate) struct DeclarationFact {
     /// The span of the declared identifier.
     pub anchor: SourceAnchor,
@@ -50,7 +50,7 @@ pub(crate) struct DeclarationFact {
 /// name. A token is the kind and the text of a leaf node. The extent of the declaration sets
 /// the tokens. A decorator of a Python function or class is not inside the extent, so it
 /// is in neither digest.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 pub(crate) struct BodyDigests {
     /// The first 128 bits of the SHA-256 of the signature tokens, as lowercase hex.
     pub sig: String,
@@ -61,7 +61,7 @@ pub(crate) struct BodyDigests {
 }
 
 /// The facts of one document.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, bincode::Encode, bincode::Decode)]
 pub(crate) struct Facts {
     pub declarations: Vec<DeclarationFact>,
     /// The module of the document. Its anchor is an empty span at the start of the module node.

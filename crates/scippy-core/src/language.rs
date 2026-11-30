@@ -19,7 +19,9 @@ use crate::project::{InputLimits, ProjectRelativePath};
 use crate::report::Diagnostic;
 
 /// What a declaration is, in terms that every language shares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode,
+)]
 pub enum DeclKind {
     Class,
     Function,

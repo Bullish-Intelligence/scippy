@@ -51,7 +51,8 @@ pub use language::{
 pub use pipeline::discover_files;
 pub use project::{InputLimits, ProjectRelativePath};
 pub use report::{
-    BoundedCounts, Diagnostic, IndexReport, LostFile, MultiTargetStats, SearchWork, Severity, Stage,
+    BoundedCounts, Diagnostic, IndexReport, LostFile, MultiTargetStats, RootReuse, SearchWork,
+    Severity, Stage,
 };
 #[doc(hidden)]
 pub use source::ReadHook;
@@ -102,6 +103,13 @@ pub struct IndexRequest {
     pub graph_cache_max_bytes: u64,
     /// How long a cache query waits for a locked cache file. A timeout turns the cache off.
     pub graph_cache_timeout: std::time::Duration,
+    /// Take the saved output of a shard when none of its inputs changed. The output of a shard
+    /// is its facts and its raw bindings. The graph cache file holds it, so this needs the graph
+    /// cache. A shard is reused only when a fingerprint of the whole index context matches:
+    /// the executable, the pack, the options, the limits, the manifests, the paths of every
+    /// file, and the content of the shard and of its dependency shards. The output is the same
+    /// with the option on or off. It is off by default.
+    pub reuse_unchanged_roots: bool,
     /// Limits for the work of the search for each reference. A bounded search has no target.
     /// They do not change the graph cache.
     pub resolve_limits: ResolveLimits,
@@ -138,6 +146,7 @@ impl IndexRequest {
             graph_cache: None,
             graph_cache_max_bytes: cache::DEFAULT_MAX_BYTES,
             graph_cache_timeout: std::time::Duration::from_secs(30),
+            reuse_unchanged_roots: false,
             resolve_limits: ResolveLimits::default(),
             read_hook: None,
         }

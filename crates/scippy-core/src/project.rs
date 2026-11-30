@@ -70,7 +70,7 @@ const IGNORED_DIRS: &[&str] = &[
 ];
 
 /// A canonical document path: UTF-8, `/` separators, no empty, `.` or `..` segment.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode)]
 pub struct ProjectRelativePath(String);
 
 impl ProjectRelativePath {

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// How serious a diagnostic is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 pub enum Severity {
     Error,
     Warning,
@@ -12,7 +12,7 @@ pub enum Severity {
 }
 
 /// The pipeline stage that raised a diagnostic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 pub enum Stage {
     Discover,
     Parse,
@@ -116,7 +116,7 @@ pub struct BoundedCounts {
 /// The counts hold no time. They are the same for each run of the same input and the same
 /// limits, with any number of jobs: sums and maxima do not depend on the order of the searches.
 /// A search that failed or panicked gives no counters, so it is not in these counts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 pub struct SearchWork {
     /// The number of searches that returned counters. One search runs for each reference node.
     pub searches: usize,
@@ -151,6 +151,15 @@ impl SearchWork {
     }
 }
 
+/// What the run did with the saved output of one shard (`IndexRequest::reuse_unchanged_roots`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootReuse {
+    /// The folder of the shard, or `.` for the files that belong to no shard.
+    pub shard: String,
+    /// True when the run took the saved output. False when the run indexed the shard.
+    pub reused: bool,
+}
+
 /// Counts and diagnostics from one indexing run.
 ///
 /// The reference counts are per unique location in a document.
@@ -166,6 +175,10 @@ pub struct IndexReport {
     /// Cache failures in the run, such as a lock timeout. The first failure turns the cache
     /// off. Each failure waits at most the cache timeout.
     pub graph_cache_failures: usize,
+    /// The run asked to reuse the saved output of unchanged shards.
+    pub root_reuse_enabled: bool,
+    /// The outcome for each shard of the stack-graphs packs, in the order of the shards.
+    pub root_reuse: Vec<RootReuse>,
     pub files_discovered: usize,
     /// Files that became documents.
     pub files_indexed: usize,
@@ -208,6 +221,18 @@ pub struct IndexReport {
     /// The indexed files whose content on disk differs, at the end of the run, from the content
     /// that the run read once and indexed. The facts of such a file stay. Sorted by path.
     pub stale_files: Vec<String>,
+}
+
+impl IndexReport {
+    /// The number of shards that the run took from the saved output.
+    pub fn root_reuse_hits(&self) -> usize {
+        self.root_reuse.iter().filter(|r| r.reused).count()
+    }
+
+    /// The number of shards that the run indexed while root reuse was on.
+    pub fn root_reuse_misses(&self) -> usize {
+        self.root_reuse.iter().filter(|r| !r.reused).count()
+    }
 }
 
 impl fmt::Display for IndexReport {
@@ -259,6 +284,18 @@ impl fmt::Display for IndexReport {
                 "\nfile graphs: {} cached, {} built",
                 self.graph_cache_hits, self.graph_cache_misses
             )?;
+        }
+        if self.root_reuse_enabled {
+            write!(
+                f,
+                "\nroots: {} reused, {} indexed",
+                self.root_reuse_hits(),
+                self.root_reuse_misses()
+            )?;
+            for root in &self.root_reuse {
+                let outcome = if root.reused { "reused" } else { "indexed" };
+                write!(f, "\nroot {}: {outcome}", root.shard)?;
+            }
         }
         Ok(())
     }

@@ -90,6 +90,26 @@
         "failures": {"type": "integer", "minimum": 0}
       }
     },
+    "root_reuse": {
+      "description": "Present only when the run used `--reuse-unchanged-roots`. The outcome of each root shard.",
+      "type": "object",
+      "required": ["reused", "indexed", "roots"],
+      "properties": {
+        "reused": {"type": "integer", "minimum": 0},
+        "indexed": {"type": "integer", "minimum": 0},
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["root", "reused"],
+            "properties": {
+              "root": {"type": "string", "description": "The folder of the root, or `.` for the files outside every root."},
+              "reused": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    },
     "lost_files": {
       "description": "Every accepted file that the run did not index. A `shadowed` file is not lost input: it does not make `input_complete` false.",
       "type": "array",

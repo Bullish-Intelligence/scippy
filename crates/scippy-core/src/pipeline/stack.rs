@@ -8,6 +8,7 @@ use super::memory::{MemoryMeter, shard_estimate};
 use super::parallel::load_parallel;
 use super::shard::{dependency_closure, shard_groups, shard_of};
 use super::{Doc, PackIndex, PackRun};
+mod reuse;
 use crate::IndexRequest;
 use crate::bindings::{BindingEngine, CompiledRules, RawBinding};
 use crate::cache::CacheGate;
@@ -85,6 +86,20 @@ pub(super) fn index_pack(
         members: &members,
         request,
         cache,
+        reuse: request.reuse_unchanged_roots.then(|| {
+            reuse::Plan::new(
+                pack,
+                analysis,
+                request,
+                root,
+                shards,
+                extra_files,
+                &manifests,
+                &paths,
+                cache.root(),
+                cache.exe(),
+            )
+        }),
         resolve_threads: request
             .resolve_threads
             .unwrap_or_else(|| schedule::default_shard_threads(request.jobs, groups.len())),
@@ -132,6 +147,7 @@ pub(super) fn index_pack(
         },
     );
     run.report.graph_cache_enabled = request.graph_cache.is_some();
+    run.report.root_reuse_enabled = request.reuse_unchanged_roots;
     let (mut docs, mut by_document) = merge_shard_outputs(results, run.report)?;
     // Stage F: assign identities.
     let package = model
@@ -234,6 +250,7 @@ fn merge_shard_outputs(
         report.graph_cache_hits += out.report.graph_cache_hits;
         report.graph_cache_misses += out.report.graph_cache_misses;
         report.search_work.merge(&out.report.search_work);
+        report.root_reuse.extend(out.report.root_reuse);
         report.diagnostics.extend(out.report.diagnostics);
         docs.extend(out.docs);
         for binding in out.bindings {
@@ -342,6 +359,8 @@ pub(super) struct ShardContext<'a> {
     request: &'a IndexRequest,
     /// The state of the graph cache for the whole run.
     cache: &'a Arc<CacheGate>,
+    /// The inputs of the shard fingerprints, when the run reuses the output of unchanged shards.
+    reuse: Option<reuse::Plan>,
     /// The number of threads that resolve the references of one shard.
     resolve_threads: usize,
     /// The number of threads that build the graphs of the files of one shard.
@@ -369,8 +388,36 @@ impl ShardContext<'_> {
     }
 }
 
-/// Stages B to D for one shard: build the graphs, then resolve the references.
+/// Stages B to D for one shard. When the run reuses unchanged shards, take the saved output if
+/// the fingerprint of the shard matches. Else build the graphs, resolve the references, and save
+/// the output.
 pub(super) fn index_shard(
+    cx: &ShardContext,
+    compiled: &CompiledRules,
+    shard: Option<&str>,
+    group: &[usize],
+) -> Result<ShardOutput, ScippyError> {
+    if cx.reuse.is_none() {
+        return build_shard(cx, compiled, shard, group);
+    }
+    match reuse::find(cx, shard, group) {
+        reuse::Found::Hit(mut out) => {
+            reuse::record(&mut out.report, shard, true);
+            Ok(*out)
+        }
+        found => {
+            let mut out = build_shard(cx, compiled, shard, group)?;
+            if let reuse::Found::Miss(key) = &found {
+                reuse::save(cx, key, group, &out);
+            }
+            reuse::record(&mut out.report, shard, false);
+            Ok(out)
+        }
+    }
+}
+
+/// Stages B to D for one shard: build the graphs, then resolve the references.
+fn build_shard(
     cx: &ShardContext,
     compiled: &CompiledRules,
     shard: Option<&str>,

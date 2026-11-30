@@ -69,7 +69,18 @@ impl Default for ResolveLimits {
 }
 
 /// Why a search stopped before it finished. A bounded result can lack ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    bincode::Encode,
+    bincode::Decode,
+)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum Bound {
@@ -107,7 +118,7 @@ impl Bound {
 ///
 /// An external asset is a source file that the pack supplies and the project does not own.
 /// The builtins file is an example.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode)]
 pub(crate) struct Place {
     pub anchor: SourceAnchor,
     /// True when the span belongs to an external asset.
@@ -115,7 +126,7 @@ pub(crate) struct Place {
 }
 
 /// The end of a binding path.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, bincode::Encode, bincode::Decode)]
 pub(crate) struct RawEnd {
     /// The definition node. `None` when the node has no source span.
     pub place: Option<Place>,
@@ -131,7 +142,7 @@ pub(crate) struct RawEnd {
 }
 
 /// What the engine found for one reference node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, bincode::Encode, bincode::Decode)]
 pub(crate) struct RawBinding {
     pub reference: SourceAnchor,
     /// The distinct ends of the paths that no other path shadows, sorted.

@@ -77,7 +77,8 @@ impl CacheGate {
         self
     }
 
-    fn exe(&self) -> Result<&'static str, String> {
+    /// The hash of the running executable. Tests can replace it.
+    pub(crate) fn exe(&self) -> Result<&'static str, String> {
         #[cfg(test)]
         if let Some(exe) = self.exe {
             return Ok(exe);
@@ -88,6 +89,11 @@ impl CacheGate {
     /// The number of failures so far. Each failure ends one wait for the cache file.
     pub fn failures(&self) -> usize {
         self.failures.load(Ordering::SeqCst)
+    }
+
+    /// The canonical project root. Each owner of a row includes it.
+    pub(crate) fn root(&self) -> &str {
+        &self.root
     }
 
     pub fn is_on(&self) -> bool {
@@ -324,7 +330,7 @@ fn checksum(key: &str, value: &[u8]) -> String {
 }
 
 /// Encode and compress in one pass. The raw encoding never sits in memory as a whole.
-pub(crate) fn encode(value: &CachedGraph) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_value<T: bincode::Encode>(value: &T) -> Result<Vec<u8>, String> {
     let mut writer =
         zstd::stream::Encoder::new(Vec::new(), ZSTD_LEVEL).map_err(|e| e.to_string())?;
     bincode::encode_into_std_write(value, &mut writer, bincode::config::standard())
@@ -332,16 +338,29 @@ pub(crate) fn encode(value: &CachedGraph) -> Result<Vec<u8>, String> {
     writer.finish().map_err(|e| e.to_string())
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<CachedGraph, String> {
+pub(crate) fn decode_value<T: bincode::Decode<()>>(bytes: &[u8]) -> Result<T, String> {
     let mut reader = zstd::stream::Decoder::new(bytes).map_err(|e| e.to_string())?;
     bincode::decode_from_std_read(&mut reader, bincode::config::standard())
         .map_err(|e| e.to_string())
+}
+
+pub(crate) fn encode(value: &CachedGraph) -> Result<Vec<u8>, String> {
+    encode_value(value)
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<CachedGraph, String> {
+    decode_value(bytes)
 }
 
 impl GraphCache {
     /// Return `Ok(None)` for a missing row and for a row that fails its checksum. The failed
     /// row is deleted.
     pub fn get(&self, key: &str) -> Result<Option<CachedGraph>, String> {
+        self.get_raw(key)?.as_deref().map(decode).transpose()
+    }
+
+    /// Return the stored bytes of a row, as `put_raw` took them. The rules of `get` apply.
+    pub fn get_raw(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
         let row: Option<(Value, Value)> = self
             .db
             .query_row(
@@ -356,9 +375,8 @@ impl GraphCache {
         };
         match (value, sum) {
             (Value::Blob(bytes), Value::Text(sum)) if sum == checksum(key, &bytes) => {
-                let graph = decode(&bytes)?;
                 self.pending.borrow_mut().touched.push(key.to_owned());
-                Ok(Some(graph))
+                Ok(Some(bytes))
             }
             _ => {
                 for table in ["file_graph_v4", "file_graph_use_v4"] {
@@ -374,7 +392,11 @@ impl GraphCache {
     /// Keep the row in memory. The cache writes the rows of a shard in few transactions. The
     /// write deletes the older row of the same owner.
     pub fn put(&self, key: &str, owner: &str, value: &CachedGraph) -> Result<(), String> {
-        let bytes = encode(value)?;
+        self.put_raw(key, owner, encode(value)?)
+    }
+
+    /// Keep the bytes of a row in memory, as `put` does. The bytes are already encoded.
+    pub fn put_raw(&self, key: &str, owner: &str, bytes: Vec<u8>) -> Result<(), String> {
         let sum = checksum(key, &bytes);
         let full = {
             let mut pending = self.pending.borrow_mut();
@@ -544,6 +566,26 @@ mod tests {
         let got = cache.get("k").unwrap().unwrap();
         assert_eq!(got.graph.files.data, ["a.py"]);
         assert!(gate.is_on());
+    }
+
+    #[test]
+    fn a_raw_row_round_trips_and_follows_the_rules_of_a_graph_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graphs.sqlite");
+        {
+            let cache = gate(&path, "exe-a", 0).open().unwrap();
+            assert!(cache.get_raw("shard").unwrap().is_none());
+            cache.put_raw("shard", "owner", vec![1, 2, 3]).unwrap();
+            // A new key of the same owner replaces the older row.
+            cache.put_raw("shard2", "owner", vec![4]).unwrap();
+        }
+        let cache = gate(&path, "exe-a", 0).open().unwrap();
+        assert!(cache.get_raw("shard").unwrap().is_none());
+        assert_eq!(cache.get_raw("shard2").unwrap(), Some(vec![4]));
+        drop(cache);
+        // Another executable drops the row.
+        let cache = gate(&path, "exe-b", 0).open().unwrap();
+        assert!(cache.get_raw("shard2").unwrap().is_none());
     }
 
     #[test]

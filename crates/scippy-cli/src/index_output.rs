@@ -95,7 +95,7 @@ impl RunOutput {
         let m = &r.multi_target;
         let b = &r.bounded_by_kind;
         let w = &r.search_work;
-        let value = json!({
+        let mut value = json!({
             "output": {
                 "scip": self.output.to_string_lossy(),
             },
@@ -156,6 +156,17 @@ impl RunOutput {
             "diagnostics": r.diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
             "metalayer": metalayer,
         });
+        // The key appears only when the run asks for root reuse, so other envelopes stay as they were.
+        if r.root_reuse_enabled {
+            value["root_reuse"] = json!({
+                "reused": r.root_reuse_hits(),
+                "indexed": r.root_reuse_misses(),
+                "roots": r.root_reuse.iter().map(|root| json!({
+                    "root": root.shard,
+                    "reused": root.reused,
+                })).collect::<Vec<_>>(),
+            });
+        }
         run_envelope("index", facts.input_complete, facts.analysis_exact, value)
     }
 }

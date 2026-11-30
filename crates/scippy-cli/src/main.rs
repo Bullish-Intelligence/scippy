@@ -104,6 +104,14 @@ struct IndexArgs {
     /// deletes its least recently used rows to fit. Zero means no cap. The default is 1G.
     #[arg(long, value_parser = parse_size)]
     graph_cache_max_bytes: Option<u64>,
+    /// Reuse the saved output of each root that no input changed since the last run. A saved
+    /// output holds the facts and the raw bindings of one root. The graph cache file keeps it,
+    /// so this flag needs the graph cache. The run takes a saved output only when the executable,
+    /// the options, the limits, every manifest, the paths of all files, and the content of the
+    /// root and of the roots that it depends on are the same. The output is the same with the
+    /// flag on or off. The report names each root as reused or indexed. Off by default.
+    #[arg(long)]
+    reuse_unchanged_roots: bool,
     /// Publish the analysis to this metalayer SQLite database.
     #[arg(long)]
     metalayer: Option<PathBuf>,
@@ -296,6 +304,7 @@ fn main() -> ExitCode {
                 graph_cache: _,
                 no_graph_cache: _,
                 graph_cache_max_bytes,
+                reuse_unchanged_roots,
                 metalayer,
                 strict,
                 project_root_only,
@@ -330,6 +339,12 @@ fn main() -> ExitCode {
             request.graph_cache = cache_choice::prepare(choice);
             if let Some(bytes) = graph_cache_max_bytes {
                 request.graph_cache_max_bytes = bytes;
+            }
+            request.reuse_unchanged_roots = reuse_unchanged_roots;
+            if reuse_unchanged_roots && request.graph_cache.is_none() {
+                eprintln!(
+                    "warning: --reuse-unchanged-roots needs the graph cache. The run indexes every root"
+                );
             }
             if let Some(jobs) = jobs {
                 request.jobs = usize::try_from(jobs).unwrap_or(usize::MAX);

@@ -146,6 +146,31 @@ Every run still parses the files and resolves the references of every root. It a
 packs over the project. A file graph cache hit saves graph construction, not resolution.
 The program prints the cache hit and build counts.
 
+`scippy index --reuse-unchanged-roots` also skips the root. It is off by default. A root is a
+shard: the files of one `[[root]]`, or the files outside every root. The output of a shard is its
+facts and its raw bindings, before the stages that run over all documents. With the flag, the run
+saves that output in the graph cache file, in the same table as the file graphs. The next run
+takes the saved output of a shard when a fingerprint (SHA-256) matches. A hit skips the load, the
+parse, the graph build, and the resolution of that shard. The stages after the merge still run
+over every document: identities, aliases, reconcile, inheritance, and overrides. The output is the
+same with the flag on or off. The flag needs the graph cache. Without it, the run indexes every
+root and prints a warning.
+
+The fingerprint is wide. A wrong reuse is worse than a miss. It covers the executable, the pack,
+the binding rules and queries, the input and resolve limits, the package name and version, the
+root mode, the project root, the list of shards, every manifest in full, the support inputs, and
+the path of every file of the pack. For the shard and for each shard of its dependency closure,
+it covers the virtual and real path, the dialect, the resolver globals, the shadowing file, and
+the content hash of each file that the shard loads. So an edit in a root that a shard depends on,
+through `pyproject.toml`, is a miss for the shard. An edit in a leaf root is a miss for that root
+only. A manifest change, a file added or deleted in any root, or a root added is a miss for every
+shard, because the project model of the Python pack reads all paths and all manifests. A hit
+shard is still a dependency of other shards: those shards load its files through the graph cache.
+The saved row follows the rules of the graph cache: one row for each shard (a new fingerprint
+replaces it), rows of other executables are deleted, and the byte cap applies. The text report
+and `--json` (the key `root_reuse`, present only with the flag) name each root as `reused` or
+`indexed`.
+
 The metalayer is a set of typed SQLite tables of the facts of the latest run. The crate
 `scippy-metalayer` owns it. The design is in `METALAYER_SCHEMA.md` and ADR-012. The SCIP file
 stays the canonical output. The database is derived from the same run and a version change
