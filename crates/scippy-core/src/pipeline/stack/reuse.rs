@@ -7,26 +7,36 @@
 //! documents after the merge still run: identities, aliases, reconcile, inheritance, and the
 //! rest.
 //!
-//! The fingerprint is wide on purpose. A wrong reuse is worse than a miss. It covers:
+//! A wrong reuse is worse than a miss, so the fingerprint covers every value that can change
+//! the output of the shard. It does not cover the raw inputs of the project model. The model
+//! reads all manifests and all paths. A shard sees them only through the values below, so the
+//! fingerprint hashes those values:
 //! - the executable, the pack, and the pack key of the graph cache;
 //! - the binding rules, the queries, and the dialects;
 //! - every option that changes the output: the input limits, the resolve limits, the package
 //!   name and version, and the root mode;
-//! - the canonical project root, the list of shards, and every manifest in full;
-//! - the path of every file of the pack, because the project model reads them all;
+//! - the canonical project root;
 //! - the support inputs of the pack, and the support files of the shard;
-//! - for the shard and for each shard of its dependency closure: the virtual path, the real
-//!   path, the dialect, the resolver globals, the shadowing file, and the content hash of each
-//!   file that the shard loads.
+//! - the name of the shard, and its dependency closure: the shards with files that the shard
+//!   loads, in load order. The closure holds the dependency edges after the model has settled
+//!   aliases and name collisions;
+//! - for each file of the shard, and for each file that the shard loads from its closure: the
+//!   virtual path, the real path, the dialect, the resolver globals, the shadowing file, and the
+//!   content hash. A file of the closure that the model does not provide has no entry, because
+//!   the shard does not load it.
+//!
+//! So a file added or deleted in an unrelated root, a manifest change in an unrelated root, and
+//! a new root that no dependency of the shard names leave the fingerprint equal. The
+//! `ProjectModel` contract makes this safe: a pack reads a manifest only to build its model.
 
 use super::{ShardContext, ShardOutput};
 use crate::IndexRequest;
 use crate::bindings::RawBinding;
 use crate::cache::{decode_value, encode_value};
 use crate::extract::Facts;
-use crate::language::{Analysis, ExtraFile, LanguagePack, Manifest, RootMode};
+use crate::language::{Analysis, ExtraFile, LanguagePack, RootMode};
 use crate::pipeline::Doc;
-use crate::pipeline::inputs::read_support_inputs;
+use crate::pipeline::inputs::read_pack_inputs;
 use crate::pipeline::shard::{dependency_closure, shard_of};
 use crate::project::ProjectRelativePath;
 use crate::report::{Diagnostic, IndexReport, LostFile, RootReuse, SearchWork, Severity, Stage};
@@ -62,7 +72,6 @@ impl Plan {
         root: &Path,
         shards: &[ProjectRelativePath],
         extra_files: &[ExtraFile],
-        manifests: &[Manifest],
         paths: &[ProjectRelativePath],
         cache_root: &str,
         exe: Result<&'static str, String>,
@@ -117,18 +126,8 @@ impl Plan {
                     [u8::from(request.project_root_only)],
                 );
                 put(&mut h, "root", cache_root);
-                for shard in shards {
-                    put(&mut h, "shard-name", shard.as_str());
-                }
-                for manifest in manifests {
-                    put(&mut h, "manifest-folder", &manifest.folder);
-                    put(&mut h, "manifest-text", &manifest.text);
-                }
-                for path in paths {
-                    put(&mut h, "path", path.as_str());
-                }
                 let mode = RootMode::of(request.project_root_only);
-                for input in read_support_inputs(root, &[pack], shards, extra_files, mode) {
+                for input in read_pack_inputs(root, &[pack], shards, extra_files, mode) {
                     put(&mut h, "input-path", &input.path);
                     put(&mut h, "input-real", format!("{:?}", input.real_path));
                     put(&mut h, "input-sha", format!("{:?}", input.sha256));
@@ -181,15 +180,14 @@ fn fingerprint(cx: &ShardContext, shard: Option<&str>, group: &[usize]) -> Optio
 
 /// Add one file of the shard, or of a dependency shard, to the hash. A file of a dependency
 /// matters only when the model says that the dependency provides it, as the shard loads only
-/// those.
+/// those. A file that the shard does not load has no entry.
 fn file_entry(cx: &ShardContext, h: &mut Sha256, at: usize, own: bool) {
     let file = cx.files[at];
-    let provides = cx.model.provides(&file.path);
-    put(h, "file", file.path.as_str());
-    put(h, "own", [u8::from(own), u8::from(provides)]);
-    if !own && !provides {
+    if !own && !cx.model.provides(&file.path) {
         return;
     }
+    put(h, "file", file.path.as_str());
+    put(h, "own", [u8::from(own)]);
     put(
         h,
         "real",

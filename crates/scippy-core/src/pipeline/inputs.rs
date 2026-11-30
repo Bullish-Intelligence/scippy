@@ -36,6 +36,30 @@ pub(super) fn read_support_inputs(
     extra_files: &[ExtraFile],
     mode: RootMode,
 ) -> Vec<AnalysisInput> {
+    hash_inputs(root, languages, shards, extra_files, mode, true)
+}
+
+/// Hash the files that each pack names with [`LanguagePack::support_inputs`], and no manifest.
+/// The fingerprint of a shard uses this list: the project model gives the manifest data that a
+/// shard reads, so a manifest needs no hash of its own there.
+pub(super) fn read_pack_inputs(
+    root: &Path,
+    languages: &[&dyn LanguagePack],
+    shards: &[ProjectRelativePath],
+    extra_files: &[ExtraFile],
+    mode: RootMode,
+) -> Vec<AnalysisInput> {
+    hash_inputs(root, languages, shards, extra_files, mode, false)
+}
+
+fn hash_inputs(
+    root: &Path,
+    languages: &[&dyn LanguagePack],
+    shards: &[ProjectRelativePath],
+    extra_files: &[ExtraFile],
+    mode: RootMode,
+    with_manifests: bool,
+) -> Vec<AnalysisInput> {
     let real: HashMap<&str, &Path> = extra_files
         .iter()
         .map(|f| (f.path.as_str(), f.real.as_path()))
@@ -43,7 +67,8 @@ pub(super) fn read_support_inputs(
     // The path of an input maps to the file that holds it, when that file is not below the root.
     let mut inputs: BTreeMap<String, (Option<String>, std::path::PathBuf)> = BTreeMap::new();
     for pack in languages {
-        if let Some(name) = pack.analysis().and_then(|a| a.manifest_name()) {
+        let manifest = pack.analysis().and_then(|a| a.manifest_name());
+        if let Some(name) = manifest.filter(|_| with_manifests) {
             let folders = std::iter::once("").chain(shards.iter().map(ProjectRelativePath::as_str));
             for folder in folders {
                 let (path, disk) = manifest_location(root, name, folder, &real);

@@ -178,56 +178,193 @@ fn an_edit_misses_the_root_and_the_roots_that_depend_on_it() {
     assert_eq!(v.check("top", |_| {}), ["."]);
 }
 
-#[test]
-fn a_manifest_or_a_path_change_misses_every_root() {
-    let v = vault();
-    v.reuse("cold", |_| {});
+/// Set the text of a file below the root `name`.
+fn put(v: &Vault, name: &str, path: &str, text: &str) {
+    write(&v.root(name), path, text);
+}
 
-    // A manifest change anywhere changes the project model of every root.
-    write(
-        &v.root("c"),
-        "pyproject.toml",
-        "[project]\nname = \"pkgc\"\nversion = \"2\"\n",
-    );
-    assert_eq!(v.check("manifest", |_| {}), ALL);
-
-    // A file added. The list of paths feeds the project model, so every root misses.
-    write(
-        &v.root("c"),
-        "src/pkgc/more.py",
-        "def more():\n    return 4\n",
-    );
-    assert_eq!(v.check("added", |_| {}), ALL);
-
-    // A file deleted.
-    fs::remove_file(v.root("c").join("src/pkgc/more.py")).unwrap();
-    assert_eq!(v.check("deleted", |_| {}), ALL);
+/// The vault settings with the extra text after the header and before the roots.
+fn set_vault(v: &Vault, names: &[&str], extra: &str) {
+    let text = vault_toml(&v.base, names);
+    let (head, roots) = text.split_once("[[root]]").unwrap();
+    let text = format!("{head}{extra}\n[[root]]{roots}");
+    write(&v.vault, ".loci/vault.toml", &text);
 }
 
 #[test]
-fn a_new_root_or_new_resolve_limits_miss_every_root() {
+fn a_change_in_an_unrelated_root_keeps_the_other_roots() {
+    let v = vault();
+    assert_eq!(v.check("cold", |_| {}), ALL);
+
+    // A manifest change that no value of the project model shows: a new version. Every root hits.
+    put(
+        &v,
+        "c",
+        "pyproject.toml",
+        "[project]\nname = \"pkgc\"\nversion = \"2\"\n",
+    );
+    assert_eq!(v.check("manifest-version", |_| {}), unchanged());
+
+    // A manifest change that renames `c`. The wheel folder of `c` is gone, so `c` provides no
+    // file. Nothing depends on `c`, so every root hits.
+    put(
+        &v,
+        "c",
+        "pyproject.toml",
+        "[project]\nname = \"pkgc2\"\nversion = \"2\"\n",
+    );
+    assert_eq!(v.check("manifest-rename", |_| {}), unchanged());
+
+    // A file added in `c`. The file indexes of the later files move, and the other roots hit.
+    put(&v, "c", "src/pkgc/more.py", "def more():\n    return 4\n");
+    assert_eq!(v.check("added", |_| {}), ["c"]);
+
+    // A file deleted in `c`.
+    fs::remove_file(v.root("c").join("src/pkgc/more.py")).unwrap();
+    assert_eq!(v.check("deleted", |_| {}), ["c"]);
+
+    // A file added outside every root.
+    write(&v.vault, "more.py", "def more():\n    return 6\n");
+    assert_eq!(v.check("top-added", |_| {}), ["."]);
+
+    // A file in `b` that `b` does not provide: a test. `a` depends on `b`, and it does not load
+    // the file, so `a` hits.
+    put(&v, "b", "tests/test_core.py", "def test():\n    return 7\n");
+    assert_eq!(v.check("not-provided", |_| {}), ["b"]);
+
+    // A new root that no dependency names. Only the new root indexes.
+    put(&v, "d", "pyproject.toml", "[project]\nname = \"pkgd\"\n");
+    put(&v, "d", "src/pkgd/mod.py", "def d():\n    return 5\n");
+    set_vault(&v, &["a", "b", "c", "d"], "");
+    assert_eq!(v.check("root-added", |_| {}), ["d"]);
+}
+
+#[test]
+fn a_change_in_the_closure_or_a_shadow_misses_the_affected_roots() {
+    let v = vault();
+    v.check("cold", |_| {});
+
+    // A file that `a` loads from `b` is added: `a` misses with `b`.
+    put(&v, "b", "src/pkgb/extra.py", "def extra():\n    return 8\n");
+    assert_eq!(v.check("provided", |_| {}), ["a", "b"]);
+    fs::remove_file(v.root("b").join("src/pkgb/extra.py")).unwrap();
+    assert_eq!(v.check("provided-deleted", |_| {}), ["a", "b"]);
+
+    // A new package `core/` shadows `core.py` in `b`. `a` loads `core.py`, so `a` misses too.
+    put(&v, "b", "src/pkgb/core/__init__.py", "");
+    assert_eq!(v.check("shadow", |_| {}), ["a", "b"]);
+    fs::remove_file(v.root("b").join("src/pkgb/core/__init__.py")).unwrap();
+    assert_eq!(v.check("shadow-gone", |_| {}), ["a", "b"]);
+
+    // A shadow in `c` misses `c` only.
+    put(&v, "c", "src/pkgc/util/__init__.py", "");
+    assert_eq!(v.check("shadow-leaf", |_| {}), ["c"]);
+}
+
+#[test]
+fn a_change_of_a_resolver_global_or_a_dependency_edge_misses_the_affected_roots() {
+    let v = vault();
+    v.check("cold", |_| {});
+
+    // A package file above the source folder changes no value for `a`: the manifest of `b` fixes
+    // its import root. Only the new file of `b` misses `b`.
+    put(&v, "b", "src/__init__.py", "");
+    assert_eq!(v.check("init-above", |_| {}), ["b"]);
+    fs::remove_file(v.root("b").join("src/__init__.py")).unwrap();
+    assert_eq!(v.check("init-above-gone", |_| {}), ["b"]);
+
+    // A manifest edit in `b` moves its import root. The resolver global changes for each file of
+    // `b`, so `a` misses too, though no file of `b` changed.
+    put(
+        &v,
+        "b",
+        "pyproject.toml",
+        "[project]\nname = \"pkgb\"\n[tool.hatch.build.targets.wheel]\npackages = [\"src\"]\n",
+    );
+    assert_eq!(v.check("globals", |_| {}), ["a", "b"]);
+    put(&v, "b", "pyproject.toml", "[project]\nname = \"pkgb\"\n");
+    assert_eq!(v.check("globals-gone", |_| {}), ["a", "b"]);
+
+    // A manifest edit that adds a dependency edge from `c` to `b`: `c` misses.
+    put(
+        &v,
+        "c",
+        "pyproject.toml",
+        "[project]\nname = \"pkgc\"\ndependencies = [\"pkgb\"]\n",
+    );
+    assert_eq!(v.check("edge-added", |_| {}), ["c"]);
+
+    // An edit in `b` now misses `a` and `c`.
+    put(
+        &v,
+        "b",
+        "src/pkgb/core.py",
+        "class Base:\n    def stop(self):\n        return None\n\ndef helper():\n    return 2\n",
+    );
+    assert_eq!(v.check("edge-edit", |_| {}), ["a", "b", "c"]);
+
+    // The edge goes away again: `c` misses, the others hit.
+    put(&v, "c", "pyproject.toml", "[project]\nname = \"pkgc\"\n");
+    assert_eq!(v.check("edge-removed", |_| {}), ["c"]);
+}
+
+#[test]
+fn a_name_collision_or_an_alias_misses_the_roots_that_depend_on_the_name() {
+    let v = vault();
+    v.check("cold", |_| {});
+
+    // A new root `d` names itself `pkgb`. The dependency `pkgb` of `a` now names two roots, so
+    // `a` loses the link and misses. `b` and `c` hit. `d` is new.
+    put(&v, "d", "pyproject.toml", "[project]\nname = \"pkgb\"\n");
+    put(&v, "d", "src/pkgb/mod.py", "def d():\n    return 5\n");
+    set_vault(&v, &["a", "b", "c", "d"], "");
+    assert_eq!(v.check("collision", |_| {}), ["a", "d"]);
+
+    // An alias settles the name for `b`. `a` loads `b` again. Nothing else changes.
+    set_vault(
+        &v,
+        &["a", "b", "c", "d"],
+        "[dependency_aliases]\npkgb = \"b\"\n",
+    );
+    assert_eq!(v.check("alias-b", |_| {}), ["a"]);
+
+    // The same alias again: every root hits.
+    assert_eq!(v.check("alias-same", |_| {}), unchanged());
+
+    // The alias moves to `d`. `a` loads `d`, not `b`.
+    set_vault(
+        &v,
+        &["a", "b", "c", "d"],
+        "[dependency_aliases]\npkgb = \"d\"\n",
+    );
+    assert_eq!(v.check("alias-d", |_| {}), ["a"]);
+
+    // An alias for a name that no root declares changes no closure: every root hits.
+    set_vault(
+        &v,
+        &["a", "b", "c", "d"],
+        "[dependency_aliases]\npkgb = \"d\"\nunused = \"c\"\n",
+    );
+    assert_eq!(v.check("alias-unused", |_| {}), unchanged());
+
+    // The alias goes away: the collision returns, and `a` loses the link.
+    set_vault(&v, &["a", "b", "c", "d"], "");
+    assert_eq!(v.check("alias-removed", |_| {}), ["a"]);
+
+    // The root `d` goes away: `a` loads `b` again.
+    set_vault(&v, &["a", "b", "c"], "");
+    assert_eq!(v.check("collision-gone", |_| {}), ["a"]);
+}
+
+#[test]
+fn new_resolve_limits_miss_every_root() {
     let v = vault();
     v.reuse("cold", |_| {});
-
-    // A root added.
-    write(
-        &v.root("d"),
-        "pyproject.toml",
-        "[project]\nname = \"pkgd\"\n",
-    );
-    write(&v.root("d"), "src/pkgd/mod.py", "def d():\n    return 5\n");
-    write(
-        &v.vault,
-        ".loci/vault.toml",
-        &vault_toml(&v.base, &["a", "b", "c", "d"]),
-    );
-    let with_d = [".", "a", "b", "c", "d"];
-    assert_eq!(v.check("root-added", |_| {}), with_d);
 
     // A change of the resolve limits changes what a search finds, so every root misses. A run
     // with the same limits then reuses all of them.
     let limited = |r: &mut IndexRequest| r.resolve_limits.max_work = 5;
-    assert_eq!(v.check("limits", limited), with_d);
+    assert_eq!(v.check("limits", limited), ALL);
     assert_eq!(v.check("limits-same", limited), unchanged());
 }
 

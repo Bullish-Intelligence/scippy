@@ -98,7 +98,6 @@ pub(super) fn index_pack(
                 root,
                 shards,
                 extra_files,
-                &manifests,
                 &paths,
                 cache.root(),
                 cache.exe(),

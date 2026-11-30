@@ -196,16 +196,23 @@ over every document: identities, aliases, reconcile, inheritance, and overrides.
 same with the flag on or off. The flag needs the graph cache. Without it, the run indexes every
 root and prints a warning.
 
-The fingerprint is wide. A wrong reuse is worse than a miss. It covers the executable, the pack,
-the binding rules and queries, the input and resolve limits, the package name and version, the
-root mode, the project root, the list of shards, every manifest in full, the support inputs, and
-the path of every file of the pack. For the shard and for each shard of its dependency closure,
-it covers the virtual and real path, the dialect, the resolver globals, the shadowing file, and
-the content hash of each file that the shard loads. So an edit in a root that a shard depends on,
-through `pyproject.toml`, is a miss for the shard. An edit in a leaf root is a miss for that root
-only. A manifest change, a file added or deleted in any root, or a root added is a miss for every
-shard, because the project model of the Python pack reads all paths and all manifests. A hit
-shard is still a dependency of other shards: those shards load its files through the graph cache.
+A wrong reuse is worse than a miss, so the fingerprint covers every value that can change the
+output of the shard. It covers the executable, the pack, the binding rules and queries, the input
+and resolve limits, the package name and version, the root mode, the project root, and the
+support inputs of the pack. It does not hash the manifests or the list of paths. The project
+model of the Python pack reads them, and a shard sees them only through the values of the model.
+The fingerprint hashes those values: the name of the shard, its dependency closure (the shards
+with files that it loads, after the model settled aliases and name collisions), and, for each file
+of the shard and each file that it loads from the closure, the virtual and real path, the
+dialect, the resolver globals, the shadowing file, and the content hash. A file of a dependency
+that the dependency does not provide has no entry, because the shard does not load it. So an edit
+in a root that a shard depends on is a miss for the shard. An edit in a leaf root is a miss for
+that root only. A file added or deleted in an unrelated root, a manifest change that leaves the
+model values equal, and a new root that no dependency names are hits for the other roots. A new
+root with a name that a dependency of the shard declares, an alias change, a new file that
+shadows a file of the shard, and a change of an import root are misses for the affected shards.
+A hit shard is still a dependency of other shards: those shards load its files through the graph
+cache.
 The saved row follows the rules of the graph cache: one row for each shard (a new fingerprint
 replaces it), rows of other executables are deleted, and the byte cap applies. The text report
 and `--json` (the key `root_reuse`, present only with the flag) name each root as `reused` or

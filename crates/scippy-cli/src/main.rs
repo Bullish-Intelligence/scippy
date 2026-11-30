@@ -107,9 +107,10 @@ struct IndexArgs {
     /// Reuse the saved output of each root that no input changed since the last run. A saved
     /// output holds the facts and the raw bindings of one root. The graph cache file keeps it,
     /// so this flag needs the graph cache. The run takes a saved output only when the executable,
-    /// the options, the limits, every manifest, the paths of all files, and the content of the
-    /// root and of the roots that it depends on are the same. The output is the same with the
-    /// flag on or off. The report names each root as reused or indexed. Off by default.
+    /// the options, the limits, the files of the root, the files that it loads from the roots
+    /// that it depends on, and the project model values for those files (import roots, shadowing
+    /// files, dependency edges) are the same. The output is the same with the flag on or off.
+    /// The report names each root as reused or indexed. Off by default.
     #[arg(long)]
     reuse_unchanged_roots: bool,
     /// Publish the analysis to this metalayer SQLite database.
