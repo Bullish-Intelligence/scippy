@@ -224,6 +224,7 @@ impl World {
             },
             support_inputs: Vec::new(),
             project_root_only: false,
+            roots_links_only: false,
         }
     }
 

@@ -42,6 +42,19 @@ Use the flag when a consumer needs the notes only. A vault that adds many code r
 roots indexes in seconds with the flag, and in many minutes without it. This is an interim
 measure until an incremental index exists.
 
+`scippy index --roots-links-only` keeps the extra roots as link targets. The run finds the roots
+as a full run does: it reads `[[root]]` and `roots_file`, and it lists the files of each root.
+The Loci pack resolves links against these file lists. The Python and TypeScript packs index the
+project root only. They parse and resolve no file of a root, and they read no manifest of a root.
+A link from a note to a file of a root resolves. The target file is a stub document with no
+language and no hash, in the `file` table as `indexed`. A root file that no note links to has no
+row. An anchor into a code file stays unresolved, as in a full run. A Markdown note of a root is
+a note as usual, so its links and anchors resolve. A root file that the mode never reads cannot be
+lost, so the mode does not make `input_complete` false. A note over a size cap in a root is lost
+as in a full run. The mode keeps no shard, so `root_member` lists none. The flag excludes
+`--project-root-only`. Use it when a consumer needs the links from notes into code, and not the
+code facts of the roots. It does not change the default.
+
 ## Support matrix (v0.1)
 
 This table says only what the tests cover.
@@ -141,11 +154,11 @@ rebuilds it.
 - One database holds one root set. The key of the root set is the canonical path of the project
   root. The shards of a run are recorded in `root_member` and rewritten on each publish.
   A run on another project root fails and keeps the database. Add `--replace-root-set` to
-  replace the root set. `--project-root-only` does not change the key, so a run with the flag and
+  replace the root set. `--project-root-only` and `--roots-links-only` do not change the key, so a run with a flag and
   a run without it share one database. The next run rewrites `root_member` and all facts.
 - Each publish replaces all facts and commits one revision. The database keeps the latest
   revision only. The revision holds the input digest, the tool version, the SHA-256 of the SCIP
-  bytes, and the flags `input_complete`, `analysis_exact`, `strict`, and `project_root_only`.
+  bytes, and the flags `input_complete`, `analysis_exact`, `strict`, `project_root_only`, and `roots_links_only`.
 - The tables are `file`, `symbol`, `occurrence`, `reference`, `reference_candidate`, `edge`,
   `diagnostic`, and the relation `file_reference`. A reference row exists for every outcome:
   resolved, ambiguous, unresolved, and bounded. Spans are UTF-8 byte offsets. The store holds no
@@ -234,8 +247,12 @@ The revision records `strict`.
 `--project-root-only` limits the run to the project root (see the Loci pack above). The revision
 records it as `project_root_only`, and the options of the run (so the input digest) carry it.
 `index --json` prints it as `value.project_root_only`, and `metalayer show --json` prints it as
-`value.project_root_only`. The storage format version is 12 (it was 11): it adds the column
-`revision.project_root_only`. A run with an older database rebuilds it.
+`value.project_root_only`. The storage format version is 13 (it was 12): it adds the column
+`revision.roots_links_only`. A run with an older database rebuilds it.
+
+`--roots-links-only` works the same way: the revision records it as `roots_links_only`, the
+options of the run (so the input digest) carry it, and `index --json` and `metalayer show --json`
+print `value.roots_links_only`. The flags exclude each other.
 
 The identity store keeps entity IDs across edits, moves, and renames. v0.1 makes no stability
 promise for these IDs or for the schema. The metalayer has no history, watcher, or query language.
@@ -253,7 +270,7 @@ Keep both databases outside the project and its roots.
 `format_version`, `tool`, `command` (`index`), `ok`, `input_complete`, `analysis_exact`, and
 `value`. It has no `revision` block. A run with `--metalayer` reports its revision in
 `value.metalayer`. The value holds `output`, `files`, `declarations`, `occurrences`,
-`references`, `graph_cache`, `lost_files` (path, status, reason), `project_root_only`,
+`references`, `graph_cache`, `lost_files` (path, status, reason), `project_root_only`, `roots_links_only`,
 `stale_files`, `diagnostics`, and `metalayer`. A failed run prints an error envelope (`incomplete` for `--strict`). The
 diagnostics also go to stderr. The text summary comes from the `Display` of `IndexReport`.
 

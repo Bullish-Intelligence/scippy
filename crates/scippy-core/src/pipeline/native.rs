@@ -11,7 +11,7 @@ use crate::extract::{DeclarationFact, Facts, SourceAnchor};
 use crate::identity::{IdentityBuilder, SymbolId};
 use crate::language::{
     DeclKind, NativeAnalysis, NativeDocument, NativeInput, NativeLink, NativeSource, NativeTarget,
-    ProjectFile, ReferenceRole, RootMode, Scope, VirtualSymbol,
+    ProjectFile, ReferenceRole, Scope, VirtualSymbol,
 };
 use crate::project::ProjectRelativePath;
 use crate::reconcile::{
@@ -57,7 +57,7 @@ pub(super) fn index_native_pack(
         files: all_files,
         sources: &sources,
         extra,
-        root_mode: RootMode::of(request.project_root_only),
+        root_mode: request.root_mode()?,
     });
     run.report.diagnostics.extend(output.diagnostics);
     if let Some(capture) = run.capture.as_deref_mut() {

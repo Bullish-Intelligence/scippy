@@ -148,6 +148,8 @@ pub struct RevisionInfo {
     pub strict: bool,
     /// The run read the project root only and ignored every extra root.
     pub project_root_only: bool,
+    /// The run kept the extra roots as link targets and parsed no file of a root.
+    pub roots_links_only: bool,
     pub scip_sha256: String,
     pub created_at: String,
     /// The size of the SCIP file in bytes.

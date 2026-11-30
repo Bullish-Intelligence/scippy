@@ -5,10 +5,11 @@
   "type": "object",
   "required": [
     "output", "files", "declarations", "occurrences", "references", "graph_cache",
-    "lost_files", "project_root_only", "stale_files", "diagnostics", "metalayer"
+    "lost_files", "project_root_only", "roots_links_only", "stale_files", "diagnostics", "metalayer"
   ],
   "properties": {
     "project_root_only": {"type": "boolean", "description": "The run read the project root only (`--project-root-only`) and ignored every extra root."},
+    "roots_links_only": {"type": "boolean", "description": "The run kept the extra roots as link targets (`--roots-links-only`) and parsed no file of a root."},
     "output": {
       "type": "object",
       "required": ["scip"],

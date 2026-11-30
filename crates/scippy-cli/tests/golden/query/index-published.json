@@ -78,6 +78,7 @@
       }
     ],
     "project_root_only": false,
+    "roots_links_only": false,
     "stale_files": [],
     "diagnostics": [
       {

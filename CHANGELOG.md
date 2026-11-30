@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Add `scippy index --roots-links-only`. The run finds the extra roots as a full run does, and the Loci pack resolves links against the file lists of the roots. The Python and TypeScript packs index the project root only: no file of a root is parsed or resolved, no root manifest is read, and the run has no shard. A link from a note to a file of a root resolves, and the file is a stub document. A Markdown note of a root is a note as usual. The mode does not make `input_complete` false. The flag excludes `--project-root-only`, and the default does not change. The new library items are `RootMode::LinksOnly`, `RootMode::from_flags`, `IndexRequest::roots_links_only`, `IndexRequest::root_mode`, and `ScippyError::InvalidRequest`.
+- `index --json` has `value.roots_links_only`. `metalayer show --json` has `value.roots_links_only`, and the text form has the line `roots_links_only`. The schemas `index.value.json` and `show.value.json` require it.
+
+### Changed
+
+- The storage format version of the facts database is 13 (it was 12). It adds the column `revision.roots_links_only`. A database with version 12 is rebuilt by the next `scippy index`. The read commands refuse it with `schema-mismatch` until then. The golden files hold `schema_version` 13.
+
 ## [0.3.3] - 2026-11-29
 
 ### Added

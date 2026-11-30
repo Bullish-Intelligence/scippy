@@ -34,6 +34,8 @@ pub enum ScippyError {
     Storage(String),
     /// The input is incomplete, and a strict run refuses to go on.
     Incomplete,
+    /// The request has options that exclude each other.
+    InvalidRequest(String),
     /// The metalayer database holds another root set. Use `--replace-root-set` to replace it.
     RootSetMismatch { stored: String, requested: String },
 }
@@ -68,6 +70,7 @@ impl fmt::Display for ScippyError {
             Self::Serialize(message) => write!(f, "serialization failed: {message}"),
             Self::Storage(message) => write!(f, "storage failed: {message}"),
             Self::Incomplete => write!(f, "the analysis is incomplete: it lost input"),
+            Self::InvalidRequest(message) => write!(f, "invalid request: {message}"),
             Self::RootSetMismatch { stored, requested } => write!(
                 f,
                 "the metalayer database holds the root set {stored}, not {requested}"

@@ -220,6 +220,7 @@ pub(crate) fn publish(
             analysis_exact,
             strict: o.strict,
             project_root_only: s.project_root_only,
+            roots_links_only: s.roots_links_only,
             scip_sha256: &scip_sha256,
             scip_size: s.scip.len() as i64,
         },
@@ -788,6 +789,7 @@ struct RevisionRow<'a> {
     analysis_exact: bool,
     strict: bool,
     project_root_only: bool,
+    roots_links_only: bool,
     scip_sha256: &'a str,
     scip_size: i64,
 }
@@ -797,8 +799,8 @@ fn insert_revision(tx: &Transaction<'_>, row: &RevisionRow<'_>) -> Result<(), Sc
     tx.execute(
         "INSERT INTO revision (id, input_digest, tool_version, position_encoding,
                                input_complete, analysis_exact, strict, project_root_only,
-                               scip_sha256, scip_size)
-         VALUES (?1, ?2, ?3, 'utf8-byte', ?4, ?5, ?6, ?7, ?8, ?9)",
+                               roots_links_only, scip_sha256, scip_size)
+         VALUES (?1, ?2, ?3, 'utf8-byte', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             row.revision,
             row.digest,
@@ -807,6 +809,7 @@ fn insert_revision(tx: &Transaction<'_>, row: &RevisionRow<'_>) -> Result<(), Sc
             row.analysis_exact,
             row.strict,
             row.project_root_only,
+            row.roots_links_only,
             row.scip_sha256,
             row.scip_size,
         ],

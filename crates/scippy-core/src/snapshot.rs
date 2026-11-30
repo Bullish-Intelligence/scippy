@@ -379,6 +379,10 @@ pub struct AnalysisSnapshot {
     /// The run read the project root only: it ignored every extra root. The revision records it.
     #[serde(default)]
     pub project_root_only: bool,
+    /// The run kept the extra roots as link targets: no pack with a binding engine parsed a file
+    /// of a root. The revision records it.
+    #[serde(default)]
+    pub roots_links_only: bool,
     /// The support files that the run read, sorted by path. Each one is part of the input.
     #[serde(default)]
     pub support_inputs: Vec<AnalysisInput>,
@@ -390,6 +394,7 @@ pub(crate) struct RunContext {
     pub shards: Vec<String>,
     pub options: String,
     pub project_root_only: bool,
+    pub roots_links_only: bool,
     pub support_inputs: Vec<AnalysisInput>,
     /// For each document path: the pack id and the real path of a file outside the root.
     pub files: HashMap<String, (String, Option<String>)>,
@@ -510,6 +515,7 @@ impl AnalysisSnapshot {
             shards: context.shards,
             options: context.options,
             project_root_only: context.project_root_only,
+            roots_links_only: context.roots_links_only,
             support_inputs: context.support_inputs,
         })
     }

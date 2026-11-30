@@ -69,6 +69,10 @@ pub struct IndexRequest {
     /// Read the project root only. The run ignores every extra root that a pack names, such as
     /// the `[[root]]` tables and the `roots_file` of a Loci vault.
     pub project_root_only: bool,
+    /// Keep the extra roots as link targets. The packs still name the roots, and the Loci pack
+    /// resolves links against their file lists. No pack with a binding engine parses a file of
+    /// a root. Exclusive with `project_root_only`.
+    pub roots_links_only: bool,
     pub limits: InputLimits,
     /// Replace the package name that the language pack chooses for a project without a manifest.
     pub package_name: Option<String>,
@@ -107,12 +111,22 @@ pub struct IndexRequest {
 }
 
 impl IndexRequest {
+    /// Which roots the run reads. Both flags set is an invalid request.
+    pub fn root_mode(&self) -> Result<RootMode, ScippyError> {
+        RootMode::from_flags(self.project_root_only, self.roots_links_only).ok_or_else(|| {
+            ScippyError::InvalidRequest(
+                "project_root_only and roots_links_only exclude each other".to_string(),
+            )
+        })
+    }
+
     pub fn new(root: impl Into<PathBuf>, output: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
             output: output.into(),
             strict: false,
             project_root_only: false,
+            roots_links_only: false,
             limits: InputLimits::default(),
             package_name: None,
             package_version: None,

@@ -12,6 +12,7 @@ The Loci pack reads `.loci/vault.toml`, including `[[root]]`, `roots_file`, and 
 
 Each code root resolves its own code. A root can see another root through its manifest.
 `scippy index --project-root-only` ignores every extra root. A link that would reach a root is then missing.
+`scippy index --roots-links-only` reads the roots but parses none of their code. Links from notes into a root resolve, and the linked files are stub documents.
 An ignore rule or `discovery.exclude` hides a path from every pack.
 
 ## Input and search limits

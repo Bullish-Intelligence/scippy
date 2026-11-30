@@ -117,8 +117,17 @@ struct IndexArgs {
     /// apply to the project root. A link that would reach an extra root is missing. The
     /// revision and the `--json` value record the flag. The root set key stays the project
     /// root, so a later run without the flag needs no `--replace-root-set`.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "roots_links_only")]
     project_root_only: bool,
+    /// Index the project root and keep the extra roots as link targets. The run finds the roots
+    /// as a full run does, and the Loci pack resolves links against the file lists of the roots.
+    /// No Python or TypeScript file of a root is parsed or resolved. A link to a file of a root
+    /// resolves, and the file is a stub document. An anchor into such a file stays unresolved.
+    /// A Markdown note of a root is a note as usual. The revision and the `--json` value record
+    /// the flag. The root set key stays the project root. The flag excludes
+    /// `--project-root-only`.
+    #[arg(long, conflicts_with = "project_root_only")]
+    roots_links_only: bool,
     /// Print one JSON envelope to the standard output stream, in place of the text summary. A
     /// failed run prints an error envelope. The diagnostics also go to the standard error
     /// stream.
@@ -290,6 +299,7 @@ fn main() -> ExitCode {
                 metalayer,
                 strict,
                 project_root_only,
+                roots_links_only,
                 json,
                 replace_root_set,
                 identity: _,
@@ -299,13 +309,17 @@ fn main() -> ExitCode {
                 max_arena_cells,
             } = *args;
             // A pack that is active for the project can suggest limits. A flag wins over it.
+            // The clap rules keep the two root flags apart.
+            let limits_mode =
+                RootMode::from_flags(project_root_only, roots_links_only).unwrap_or_default();
             let suggested = registry()
                 .iter()
                 .filter(|p| p.enabled(&project_root))
-                .find_map(|p| p.input_limits(&project_root, RootMode::of(project_root_only)))
+                .find_map(|p| p.input_limits(&project_root, limits_mode))
                 .unwrap_or_default();
             let mut request = IndexRequest::new(project_root, output);
             request.project_root_only = project_root_only;
+            request.roots_links_only = roots_links_only;
             request.limits = InputLimits {
                 max_file_bytes: max_file_bytes.unwrap_or(suggested.max_file_bytes),
                 max_total_bytes: max_total_bytes.unwrap_or(suggested.max_total_bytes),

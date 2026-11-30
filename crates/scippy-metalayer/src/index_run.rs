@@ -33,6 +33,8 @@ pub struct SnapshotFacts {
     pub lost_files: Vec<AnalysisFile>,
     /// The snapshot flag `project_root_only`: the run ignored every extra root.
     pub project_root_only: bool,
+    /// The snapshot flag `roots_links_only`: the run kept the extra roots as link targets.
+    pub roots_links_only: bool,
 }
 
 /// What a run published to the metalayer database.
@@ -99,6 +101,7 @@ pub fn index_and_publish(
         analysis_exact: snapshot.analysis_exact,
         lost_files: snapshot.lost_files,
         project_root_only: snapshot.project_root_only,
+        roots_links_only: snapshot.roots_links_only,
     };
     Ok(IndexRun {
         report,

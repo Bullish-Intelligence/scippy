@@ -151,6 +151,7 @@ impl RunOutput {
             },
             "lost_files": lost,
             "project_root_only": facts.project_root_only,
+            "roots_links_only": facts.roots_links_only,
             "stale_files": r.stale_files,
             "diagnostics": r.diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
             "metalayer": metalayer,

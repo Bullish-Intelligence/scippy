@@ -22,7 +22,7 @@
   "input_complete": false,
   "analysis_exact": true,
   "position_encoding": "utf8-byte",
-  "schema_version": 12,
+  "schema_version": 13,
   "value": {
     "fresh": false,
     "counts": {

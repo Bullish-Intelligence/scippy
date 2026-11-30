@@ -123,6 +123,7 @@ impl From<ScippyError> for CliError {
         let kind = match error {
             ScippyError::Io { .. } => "io",
             ScippyError::Incomplete => "incomplete",
+            ScippyError::InvalidRequest(_) => "invalid-request",
             ScippyError::RootSetMismatch { .. } => "root-set-mismatch",
             _ => "storage",
         };

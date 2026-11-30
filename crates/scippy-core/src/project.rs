@@ -11,6 +11,10 @@ use crate::report::{Diagnostic, LostFile, Severity, Stage};
 pub(crate) trait Router {
     fn id(&self) -> &'static str;
     fn accepts(&self, path: &Path) -> bool;
+    /// Say whether the pack takes a file of an extra root. The default follows `accepts`.
+    fn accepts_extra(&self, path: &Path) -> bool {
+        self.accepts(path)
+    }
     /// Say whether the pack wants to enter a directory that the walker ignores by default.
     fn enter_ignored(&self, relative_dir: &str) -> bool {
         let _ = relative_dir;
@@ -345,7 +349,13 @@ impl Walk<'_> {
     ) {
         let accepting: Vec<usize> = (0..self.languages.len())
             .filter(|&i| only.is_none_or(|o| o == i))
-            .filter(|&i| self.languages[i].accepts(name))
+            .filter(|&i| {
+                if real.is_some() {
+                    self.languages[i].accepts_extra(name)
+                } else {
+                    self.languages[i].accepts(name)
+                }
+            })
             .collect();
         if accepting.is_empty() {
             return;

@@ -24,7 +24,7 @@ use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
 use crate::identity::SymbolId;
-use crate::language::{ExtraFile, LanguagePack, RootMode, Scope, WalkRules};
+use crate::language::{Engine, ExtraFile, LanguagePack, RootMode, Scope, WalkRules};
 use crate::project::{self, FoundFile, ProjectRelativePath, Router};
 use crate::report::IndexReport;
 use crate::snapshot::{Capture, DeclRecord};
@@ -40,6 +40,7 @@ pub(crate) const SCHEME: &str = "scippy";
 struct PackRoute<'a> {
     pack: &'a dyn LanguagePack,
     rules: WalkRules,
+    mode: RootMode,
 }
 
 impl Router for PackRoute<'_> {
@@ -47,6 +48,13 @@ impl Router for PackRoute<'_> {
         self.pack.id()
     }
     fn accepts(&self, path: &Path) -> bool {
+        self.pack.accepts(path)
+    }
+    /// In `LinksOnly` mode, a pack with a binding engine takes no file of an extra root.
+    fn accepts_extra(&self, path: &Path) -> bool {
+        if self.mode.is_links_only() && matches!(self.pack.engine(), Some(Engine::StackGraphs(_))) {
+            return false;
+        }
         self.pack.accepts(path)
     }
     fn enter_ignored(&self, relative_dir: &str) -> bool {
@@ -115,6 +123,7 @@ pub fn discover_files(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
 ) -> Result<Vec<ProjectRelativePath>, ScippyError> {
+    let mode = request.root_mode()?;
     let languages: Vec<&dyn LanguagePack> = languages
         .iter()
         .copied()
@@ -124,12 +133,13 @@ pub fn discover_files(
         .iter()
         .map(|p| PackRoute {
             pack: *p,
-            rules: p.walk_rules(&request.root, RootMode::of(request.project_root_only)),
+            rules: p.walk_rules(&request.root, mode),
+            mode,
         })
         .collect();
     let routers: Vec<&dyn Router> = routes.iter().map(|r| r as &dyn Router).collect();
     // A project-root-only run reads no extra root, so it asks no pack for one.
-    let extra: Vec<ExtraFile> = if request.project_root_only {
+    let extra: Vec<ExtraFile> = if mode.is_project_only() {
         Vec::new()
     } else {
         languages
