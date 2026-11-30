@@ -425,6 +425,9 @@ fn build_shard(
 ) -> Result<ShardOutput, ScippyError> {
     let mut report = IndexReport::default();
     let mut engine = BindingEngine::new(cx.pack.id(), cx.analysis, compiled, cx.cache)?;
+    if cx.request.memo.is_some() {
+        engine.record_for_memo(cx.analysis);
+    }
     // The files of the shard come first, then the code that the shard imports from other shards.
     // The engine reads that code to resolve the references of the shard. The shard that owns
     // the code indexes it.
@@ -468,7 +471,16 @@ fn build_shard(
     }
     report.graph_cache_hits = engine.cache_hits;
     report.graph_cache_misses = engine.cache_misses;
-    let (bindings, search_work) = engine.resolve(cx.request.resolve_limits, cx.resolve_threads);
+    let (bindings, search_work) = match &cx.request.memo {
+        Some(memo) => engine.resolve_memo(
+            cx.request.resolve_limits,
+            cx.resolve_threads,
+            memo,
+            cx.root,
+            shard,
+        ),
+        None => engine.resolve(cx.request.resolve_limits, cx.resolve_threads),
+    };
     report.search_work = search_work;
     Ok(ShardOutput {
         docs,

@@ -20,6 +20,7 @@ serde_json.workspace = true
 rusqlite = { version = "0.28", features = ["bundled"] }
 sha2 = "0.10"
 bincode = "2"
+controlled-option = "0.4"
 zstd = "0.13"
 
 [dev-dependencies]

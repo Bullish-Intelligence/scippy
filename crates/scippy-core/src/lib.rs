@@ -5,11 +5,13 @@
 //! reconciles the engine results with the declarations by source span, assigns symbol
 //! identities, and writes a SCIP index.
 //!
-//! The public surface has three parts:
+//! The public surface has four parts:
 //! - the operation and its request and report: [`index`], [`IndexRequest`], [`IndexMode`],
 //!   [`IndexReport`], with the shorthands [`index_project`], [`index_project_with_snapshot`],
 //!   and [`index_project_for_publish`];
 //! - the language-pack contract: [`LanguagePack`] and the types that a pack returns;
+//! - [`Session`], an opt-in object that keeps resolution results between calls of `index` in one
+//!   process (see the module `session` docs for the limits);
 //! - the error and diagnostic types.
 //!
 //! The binding engine, the parse trees, and the SCIP protobuf types stay private.
@@ -28,6 +30,7 @@ mod project;
 mod reconcile;
 mod report;
 mod schedule;
+mod session;
 mod snapshot;
 mod source;
 
@@ -37,7 +40,8 @@ pub use snapshot::{
     DeclRecord, INCOMPLETE_CODES, OutlineKind, OutlineRecord, ReferenceOutcome, file_status,
 };
 
-pub use bindings::{Bound, ResolveLimits, prebuild_assets};
+use bindings::ResolveMemo;
+pub use bindings::{Bound, ResolveLimits, ShardRun, prebuild_assets};
 pub use emit::{SymbolKind, write_scip};
 pub use error::ScippyError;
 pub use identity::{Descriptor, Package};
@@ -54,6 +58,7 @@ pub use report::{
     BoundedCounts, Diagnostic, IndexReport, LostFile, MultiTargetStats, RootReuse, SearchWork,
     Severity, Stage,
 };
+pub use session::Session;
 #[doc(hidden)]
 pub use source::ReadHook;
 
@@ -113,6 +118,8 @@ pub struct IndexRequest {
     /// Limits for the work of the search for each reference. A bounded search has no target.
     /// They do not change the graph cache.
     pub resolve_limits: ResolveLimits,
+    /// The memo of a [`Session`]. A plain request has none.
+    pub(crate) memo: Option<ResolveMemo>,
     /// A test hook. The run calls it after it reads a project source file. See [`ReadHook`].
     #[doc(hidden)]
     pub read_hook: Option<ReadHook>,
@@ -148,6 +155,7 @@ impl IndexRequest {
             graph_cache_timeout: std::time::Duration::from_secs(30),
             reuse_unchanged_roots: false,
             resolve_limits: ResolveLimits::default(),
+            memo: None,
             read_hook: None,
         }
     }

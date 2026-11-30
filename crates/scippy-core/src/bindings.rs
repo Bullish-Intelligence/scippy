@@ -28,6 +28,10 @@ use crate::language::{Analysis, BindingRules, SupportFile};
 use crate::project::ProjectRelativePath;
 use crate::report::SearchWork;
 
+mod memo;
+pub(crate) use memo::ResolveMemo;
+pub use memo::ShardRun;
+
 /// The name that the rules use for the builtins file.
 pub(crate) const BUILTINS_NAME: &str = "<builtins>";
 
@@ -442,9 +446,17 @@ pub(crate) struct BindingEngine {
     gate: Arc<CacheGate>,
     pub cache_hits: usize,
     pub cache_misses: usize,
+    /// The inputs that the resolution memo needs. `None` when the run has no memo.
+    memo_inputs: Option<memo::Inputs>,
 }
 
 impl BindingEngine {
+    /// Record the inputs of the engine for the resolution memo. Call it before the files load.
+    pub(crate) fn record_for_memo(&mut self, analysis: &dyn Analysis) {
+        let key = assets_key(&analysis.binding_rules());
+        self.memo_inputs = Some(memo::Inputs::new(&key));
+    }
+
     /// Start an engine with the compiled rules of a pack and load its builtins.
     pub fn new(
         pack: &'static str,
@@ -488,6 +500,7 @@ impl BindingEngine {
             gate: Arc::clone(gate),
             cache_hits: 0,
             cache_misses: 0,
+            memo_inputs: None,
         };
         if use_prebuilt && let Some(blob) = rules.prebuilt_assets {
             // A blob that does not match the rules, or that fails to load, never serves. The
@@ -583,6 +596,9 @@ impl BindingEngine {
         source: &str,
         globals: &[(String, String)],
     ) -> Lookup {
+        if let Some(inputs) = &mut self.memo_inputs {
+            inputs.add_file(dialect, path.as_str(), source, globals);
+        }
         // Another shard may have turned the cache off.
         if !self.gate.is_on() {
             self.cache = None;
@@ -715,6 +731,9 @@ impl BindingEngine {
         all_paths: &[ProjectRelativePath],
     ) -> Result<(), BuildFailure> {
         let fail = |message: String| BuildFailure { message };
+        if let Some(inputs) = &mut self.memo_inputs {
+            inputs.add_support_file(support.path.as_str(), &support.source, all_paths);
+        }
         let file = self.graph.get_or_create_file(support.path.as_str());
         let path = PathBuf::from(support.path.as_str());
         let paths: Vec<PathBuf> = all_paths
@@ -1131,6 +1150,7 @@ global ROOT_NODE
             )),
             cache_hits: 0,
             cache_misses: 0,
+            memo_inputs: None,
         }
     }
 

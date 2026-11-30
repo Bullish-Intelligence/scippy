@@ -746,6 +746,45 @@ memory of each shard. A sampling thread reads `VmRSS` every 10 ms, so the log do
 high-water mark that `time -v` reports. The figures are for the whole process: they are exact for
 one shard only with `--jobs 1`. With more jobs, they include the other running shards. `scripts/oracle/RESULTS.md` has the measurements.
 
+## Session
+
+A library caller that indexes the same project many times in one process can use a `Session`
+(`scippy_core::Session`). `scippy index` does not use one. It has no memo, and its output does
+not change.
+
+```rust
+let mut session = Session::new();
+session.index(&request, &packs, IndexMode::Write)?; // searches every reference
+// ... edit files ...
+session.index(&request, &packs, IndexMode::Write)?; // reuses results that the edit left valid
+```
+
+The first call records the search of each reference, with the lookups that the search made. A
+later call asks the same lookups of the new database. A reference whose lookups give the same
+answers keeps its result. Other references search again. The output equals the output of a clean
+index, byte for byte. The tests check this against a clean index for about 25 kinds of edit, for the
+resolve limits, for several resolve threads, for two packages in one workspace, and for random
+edits of rich and mypy (the slow set). An audit mode searches every reference again and compares
+it with the decision of the memo. The tests run it and require zero wrong reuses.
+
+Limits:
+
+- The memo lives in one process. It has no persistence. A new process starts cold.
+- It replaces the search stage only. Parsing, extraction, the graph build (the graph cache
+  spares it), reconcile, identities, and output run in full on every call. The gain is the share
+  of the search stage in the whole run.
+- It costs memory. `Session::retained_bytes` gives an estimate. All references share one table of
+  lookups, with one signature for each lookup.
+- One call at a time: `Session::index` takes `&mut self`.
+
+The memo has one entry for each project root, pack, and shard. Python and TypeScript in one
+project keep separate entries. An entry is valid while its fingerprint matches. The fingerprint
+covers the resolve limits, the rules, the grammars and dialects, the external assets (the
+builtins), the support files with the file list that they read, and the pack. A change of any of
+them drops the whole entry (the whole-shard fallback). Every reference of the shard then searches
+again. `Session::take_runs` returns one `ShardRun` for each shard: `cold`, `fallback`,
+`refs_total`, `reused`, and the counts of the references that searched again and why.
+
 ## Accuracy oracle
 
 `scripts/oracle` compares a Scippy index with a `scip-python` index of the same corpus.
