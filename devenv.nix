@@ -116,7 +116,8 @@ in
       timeoutFormat = 60;
       timeoutCompile = 600;
       timeoutFull = 800;
-      timeoutSlow = 600;
+      # The memo tests of the slow set add about 15 min on a quiet host: rich 150 s, mypy 10 min.
+      timeoutSlow = 1800;
       timeoutBench = 600;
       # The tests call the scip CLI. Make them fail, not skip, when it is missing.
       scipEnv = ''
@@ -176,7 +177,7 @@ in
 
       # The slow set: end-to-end tests that call the scip CLI, and the cache tests.
       # It also holds the performance and load-sensitive tests. Nextest runs every ignored test.
-      # `--run-ignored only` runs the 28 tests that carry `#[ignore]`. Doctests have none.
+      # `--run-ignored only` runs the 31 tests that carry `#[ignore]`. Doctests have none.
       # It runs only on explicit request. No lane verify step runs it.
       "opt:slow" = {
         exec = ''
