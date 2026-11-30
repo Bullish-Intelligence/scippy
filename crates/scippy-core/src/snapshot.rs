@@ -293,6 +293,14 @@ pub(crate) struct Capture {
     pub edges: Vec<AnalysisEdge>,
 }
 
+impl Capture {
+    /// Add the facts that a later part of the run captured.
+    pub(crate) fn absorb(&mut self, other: Capture) {
+        self.references.extend(other.references);
+        self.edges.extend(other.edges);
+    }
+}
+
 /// A file that the run accepted and did not index.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisFile {

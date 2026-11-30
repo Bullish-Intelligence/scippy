@@ -224,6 +224,85 @@ pub struct IndexReport {
 }
 
 impl IndexReport {
+    /// Add the counts and the lists of a report that a later part of the run made. The lists
+    /// of `other` come after the lists of `self`.
+    pub(crate) fn absorb(&mut self, other: IndexReport) {
+        // The pattern names every field, so a new field fails to compile until it is merged.
+        let IndexReport {
+            graph_cache_enabled,
+            graph_cache_hits,
+            graph_cache_misses,
+            graph_cache_failures,
+            root_reuse_enabled,
+            root_reuse,
+            files_discovered,
+            files_indexed,
+            files_skipped,
+            files_shadowed,
+            discovery_skipped,
+            declarations,
+            occurrences,
+            references_resolved,
+            references_external,
+            references_unresolved,
+            references_ambiguous,
+            references_union,
+            references_bounded,
+            bounded_by_kind,
+            search_work,
+            unresolved_reasons,
+            unjoined_end_kinds,
+            multi_target,
+            diagnostics,
+            lost_files,
+            stale_files,
+        } = other;
+        self.graph_cache_enabled |= graph_cache_enabled;
+        self.graph_cache_hits += graph_cache_hits;
+        self.graph_cache_misses += graph_cache_misses;
+        self.graph_cache_failures += graph_cache_failures;
+        self.root_reuse_enabled |= root_reuse_enabled;
+        self.root_reuse.extend(root_reuse);
+        self.files_discovered += files_discovered;
+        self.files_indexed += files_indexed;
+        self.files_skipped += files_skipped;
+        self.files_shadowed += files_shadowed;
+        self.discovery_skipped += discovery_skipped;
+        self.declarations += declarations;
+        self.occurrences += occurrences;
+        self.references_resolved += references_resolved;
+        self.references_external += references_external;
+        self.references_unresolved += references_unresolved;
+        self.references_ambiguous += references_ambiguous;
+        self.references_union += references_union;
+        self.references_bounded += references_bounded;
+        self.bounded_by_kind.work += bounded_by_kind.work;
+        self.bounded_by_kind.queue_length += bounded_by_kind.queue_length;
+        self.bounded_by_kind.arena_cells += bounded_by_kind.arena_cells;
+        self.bounded_by_kind.failed += bounded_by_kind.failed;
+        self.search_work.merge(&search_work);
+        for (reason, n) in unresolved_reasons {
+            *self.unresolved_reasons.entry(reason).or_default() += n;
+        }
+        for (kind, n) in unjoined_end_kinds {
+            *self.unjoined_end_kinds.entry(kind).or_default() += n;
+        }
+        let m = &mut self.multi_target;
+        m.raw += multi_target.raw;
+        m.shadow_filtered += multi_target.shadow_filtered;
+        m.alias_collapsed += multi_target.alias_collapsed;
+        m.builtin_shadow += multi_target.builtin_shadow;
+        m.pack_refused += multi_target.pack_refused;
+        m.nearest_binding += multi_target.nearest_binding;
+        m.same_symbol += multi_target.same_symbol;
+        m.ambiguous += multi_target.ambiguous;
+        m.unresolved += multi_target.unresolved;
+        m.bounded += multi_target.bounded;
+        self.diagnostics.extend(diagnostics);
+        self.lost_files.extend(lost_files);
+        self.stale_files.extend(stale_files);
+    }
+
     /// The number of shards that the run took from the saved output.
     pub fn root_reuse_hits(&self) -> usize {
         self.root_reuse.iter().filter(|r| r.reused).count()

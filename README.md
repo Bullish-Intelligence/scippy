@@ -779,6 +779,12 @@ depend on the number of workers.
 
 - `--jobs N` sets the number of workers. The default is the number of logical cores. `--jobs 1` runs the
   shards one at a time, as before.
+- With `--jobs 2` or more, a native pack (Loci) runs on one extra thread, beside the stack-graphs packs
+  (Python, TypeScript). The pack reads only the project files and the file lists of the discovery, never
+  the output of another pack. It adds its report, trace, and capture to the run after the other packs, so
+  the `.scip` file, the trace, and the report equal those of a run with `--jobs 1`. The extra thread
+  works while the shards run, and it uses little memory, so the memory budget does not count it. With
+  `--jobs 1`, the packs run one after another.
 - `--memory-budget SIZE` (for example `8G`) sets the memory that the running shards may use
   together. The default is 50G.
 - The core estimates the peak of a shard from the source bytes that its engine loads: the shard
@@ -819,7 +825,7 @@ The same variable prints the time of each step of the stages that run over all d
 
 The same variable prints the time of the other parts of a run. The label shows the part, in the order of the run.
 
-- `stage run NAME`: the steps of the run. They are `extra_files` (the listing of the extra roots), `discover`, `support_inputs`, one step for each pack (named by the pack id), `merge_stubs`, `stale_files`, and `lost_files`.
+- `stage run NAME`: the steps of the run. They are `extra_files` (the listing of the extra roots), `discover`, `support_inputs`, `packs` (the wall time of all packs), `native_wait` (the time that the run waits for the native pack after the other packs end), one step for each pack (named by the pack id), `merge_stubs`, `stale_files`, and `lost_files`.
 - `stage native-PACK NAME`: the steps of a native pack inside its step: `read_sources`, `analyze`, `identities`, and `reconcile_build`.
 - `stage loci-extra-files listing` and `stage loci-analyze NAME`: the steps of the Loci pack: `settings`, `classify`, `analyze_notes`, `vault_new`, and `build_output`. The step `resolve` is the time of the link resolution. It is part of `build_output`.
 - `stage snapshot NAME`: `documents`, `sort_and_flags`, and `encode_scip`.

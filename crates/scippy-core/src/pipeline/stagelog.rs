@@ -56,6 +56,20 @@ impl StageLog {
         }
     }
 
+    /// Add the rows of another log. A stage that both logs have adds up.
+    pub fn merge(&mut self, other: StageLog) {
+        for (name, wall, cpu, calls) in other.rows {
+            match self.rows.iter_mut().find(|r| r.0 == name) {
+                Some(row) => {
+                    row.1 += wall;
+                    row.2 += cpu;
+                    row.3 += calls;
+                }
+                None => self.rows.push((name, wall, cpu, calls)),
+            }
+        }
+    }
+
     /// Print one line for each stage, in the order of the first call.
     pub fn print(&self, label: &str) {
         for (name, wall, cpu, calls) in &self.rows {

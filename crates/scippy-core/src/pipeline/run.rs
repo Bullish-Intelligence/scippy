@@ -5,7 +5,7 @@ use super::inputs::read_support_inputs;
 use super::native::index_native_pack;
 use super::stack::index_pack;
 use super::stagelog::StageLog;
-use super::{PackRoute, PackRun};
+use super::{PackIndex, PackRoute, PackRun};
 use crate::IndexRequest;
 use crate::cache::CacheGate;
 use crate::emit::{self, Document, IndexData, SymbolInfo};
@@ -173,42 +173,105 @@ fn collect(
     let mut external_symbols: BTreeMap<SymbolId, SymbolInfo> = BTreeMap::new();
     let mut trace = Vec::new();
 
-    for (index, pack) in languages.iter().enumerate() {
-        let files: Vec<&FoundFile> = found.files.iter().filter(|f| f.pack == index).collect();
-        if files.is_empty() {
-            continue;
-        }
-        let Some(engine) = pack.engine() else {
-            skip_unsupported(&mut report, pack.id(), &files);
-            continue;
-        };
-        let mut run = PackRun {
-            pack: *pack,
-            root: &found.root,
-            files: &files,
-            store: &store,
+    // A native pack that no other kind of pack follows has no input from the packs before it. It
+    // runs on one extra thread, beside the stack-graphs packs, when the run has two jobs or
+    // more. It adds to its own report, trace, and capture. The run merges them after the other
+    // packs, which is the order of a sequential run.
+    let beside = packs_beside(languages, &found.files, request.jobs);
+    let want_capture = capture.is_some();
+    let native_work = || {
+        index_beside(
+            languages,
+            &beside,
+            &found.root,
+            &found.files,
+            &found.all_files,
+            &store,
             request,
-            report: &mut report,
-            trace: &mut trace,
-            capture: capture.as_deref_mut(),
+            &extra_states,
+            want_capture,
+        )
+    };
+    let packs_mark = stages.start();
+    let (sequential, beside_out) = std::thread::scope(|scope| {
+        let handle = if beside.is_empty() {
+            None
+        } else {
+            std::thread::Builder::new()
+                .name("scippy-native-pack".to_owned())
+                .stack_size(crate::schedule::WORKER_STACK_BYTES)
+                .spawn_scoped(scope, native_work)
+                .ok()
         };
-        let mark = stages.start();
-        let indexed = match engine {
-            Engine::StackGraphs(analysis) => {
-                index_pack(&mut run, analysis, &shards, &extra_files, &aliases, &cache)?
+        let sequential = (|| -> Result<(), ScippyError> {
+            for (index, pack) in languages.iter().enumerate() {
+                if beside.contains(&index) && handle.is_some() {
+                    continue;
+                }
+                let files: Vec<&FoundFile> =
+                    found.files.iter().filter(|f| f.pack == index).collect();
+                if files.is_empty() {
+                    continue;
+                }
+                let Some(engine) = pack.engine() else {
+                    skip_unsupported(&mut report, pack.id(), &files);
+                    continue;
+                };
+                let mut run = PackRun {
+                    pack: *pack,
+                    root: &found.root,
+                    files: &files,
+                    store: &store,
+                    request,
+                    report: &mut report,
+                    trace: &mut trace,
+                    capture: capture.as_deref_mut(),
+                };
+                let mark = stages.start();
+                let indexed = match engine {
+                    Engine::StackGraphs(analysis) => {
+                        index_pack(&mut run, analysis, &shards, &extra_files, &aliases, &cache)?
+                    }
+                    Engine::Native(native) => index_native_pack(
+                        &mut run,
+                        native,
+                        &found.all_files,
+                        extra_states[index].as_deref(),
+                    )?,
+                };
+                stages.add(pack.id(), mark);
+                documents.extend(indexed.documents);
+                stubs.extend(indexed.stubs);
+                external_symbols.extend(indexed.external_symbols);
             }
-            Engine::Native(native) => index_native_pack(
-                &mut run,
-                native,
-                &found.all_files,
-                extra_states[index].as_deref(),
-            )?,
+            Ok(())
+        })();
+        let wait = stages.start();
+        let beside_out = match handle {
+            Some(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            // No thread started: the loop above ran these packs.
+            None => Ok(BesideOut::default()),
         };
-        stages.add(pack.id(), mark);
+        stages.add("native_wait", wait);
+        (sequential, beside_out)
+    });
+    stages.add("packs", packs_mark);
+    // The first error in the order of the packs wins, as in a sequential run.
+    sequential?;
+    let beside_out = beside_out?;
+    for (indexed, _) in beside_out.packs {
         documents.extend(indexed.documents);
         stubs.extend(indexed.stubs);
         external_symbols.extend(indexed.external_symbols);
     }
+    report.absorb(beside_out.report);
+    trace.extend(beside_out.trace);
+    if let (Some(capture), Some(other)) = (capture, beside_out.capture) {
+        capture.absorb(other);
+    }
+    stages.merge(beside_out.stages);
     report.graph_cache_failures = cache.failures();
     let mark = stages.start();
     merge_stubs(&mut documents, stubs);
@@ -284,6 +347,81 @@ fn collect(
         context,
         trace,
     })
+}
+
+/// What the native packs that run beside the others give back.
+#[derive(Default)]
+struct BesideOut {
+    /// The index of each pack, with its position, in pack order.
+    packs: Vec<(PackIndex, usize)>,
+    report: IndexReport,
+    trace: Vec<String>,
+    capture: Option<Capture>,
+    stages: StageLog,
+}
+
+/// The positions of the native packs that can run beside the stack-graphs packs.
+///
+/// A pack qualifies when it has files, it is native, and no pack with files and another kind of
+/// engine follows it. Then no pack that adds to the shared report after it exists, so a merge
+/// of its report after the others equals the order of a sequential run. A native pack reads
+/// the project files and the file lists of the discovery. It reads nothing that another pack
+/// makes. The list is empty with fewer than two jobs: that run stays sequential.
+fn packs_beside(languages: &[&dyn LanguagePack], files: &[FoundFile], jobs: usize) -> Vec<usize> {
+    if jobs < 2 {
+        return Vec::new();
+    }
+    let has_files = |index: usize| files.iter().any(|f| f.pack == index);
+    let is_native = |pack: &dyn LanguagePack| matches!(pack.engine(), Some(Engine::Native(_)));
+    let last_other = (0..languages.len())
+        .filter(|&i| has_files(i) && !is_native(languages[i]))
+        .max();
+    (0..languages.len())
+        .filter(|&i| has_files(i) && is_native(languages[i]))
+        .filter(|&i| last_other.is_none_or(|last| i > last))
+        .collect()
+}
+
+/// Index the native packs of `beside`, one after the other, with a report of their own.
+#[allow(clippy::too_many_arguments)]
+fn index_beside(
+    languages: &[&dyn LanguagePack],
+    beside: &[usize],
+    root: &std::path::Path,
+    found_files: &[FoundFile],
+    all_files: &[crate::language::ProjectFile],
+    store: &SourceStore,
+    request: &IndexRequest,
+    extra_states: &[Option<Box<dyn std::any::Any + Send + Sync>>],
+    want_capture: bool,
+) -> Result<BesideOut, ScippyError> {
+    let mut out = BesideOut {
+        capture: want_capture.then(Capture::default),
+        ..Default::default()
+    };
+    for &index in beside {
+        let pack = languages[index];
+        let Some(Engine::Native(native)) = pack.engine() else {
+            continue;
+        };
+        let files: Vec<&FoundFile> = found_files.iter().filter(|f| f.pack == index).collect();
+        let mut run = PackRun {
+            pack,
+            root,
+            files: &files,
+            store,
+            request,
+            report: &mut out.report,
+            trace: &mut out.trace,
+            capture: out.capture.as_mut(),
+        };
+        let mark = out.stages.start();
+        let indexed =
+            index_native_pack(&mut run, native, all_files, extra_states[index].as_deref())?;
+        out.stages.add(pack.id(), mark);
+        out.packs.push((indexed, index));
+    }
+    Ok(out)
 }
 
 /// Skip the files of a pack that has no engine, and say so.

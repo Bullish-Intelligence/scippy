@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- A native pack (Loci) now runs on one extra thread, beside the stack-graphs packs, when `--jobs` is 2 or more. The Loci pack read nothing that the Python and TypeScript packs make, so the run no longer adds its time to the wall time. The pack keeps its own report, trace, and capture, and the run merges them after the other packs. The `.scip` file, the trace, the report, and the facts are unchanged. `--jobs 1` runs the packs one by one, as before. `SCIPPY_SHARD_LOG=1` prints two new `stage run` steps: `packs` and `native_wait`.
 - The storage format version of the facts database is 13 (it was 12). It adds the column `revision.roots_links_only`. A database with version 12 is rebuilt by the next `scippy index`. The read commands refuse it with `schema-mismatch` until then. The golden files hold `schema_version` 13.
 - The diagnostic `root-name-collision` now has the path of the `pyproject.toml` of the root that declares the dependency. It had no path.
 - `index_and_publish` takes a `&Strictness` in place of the `strict` flag.
