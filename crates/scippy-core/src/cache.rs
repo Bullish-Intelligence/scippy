@@ -26,6 +26,10 @@ const ZSTD_LEVEL: i32 = 1;
 /// it ends.
 const FLUSH_BYTES: usize = 32 << 20;
 
+/// The capacity of the buffer between bincode and zstd. Without it, bincode sends many small
+/// reads and writes to zstd.
+const CODEC_BUFFER_SIZE: usize = 64 << 10;
+
 /// A versioned row starts with its generation: 8 bytes, little endian.
 const GENERATION_BYTES: usize = 8;
 
@@ -334,15 +338,21 @@ fn checksum(key: &str, value: &[u8]) -> String {
 
 /// Encode and compress in one pass. The raw encoding never sits in memory as a whole.
 pub(crate) fn encode_value<T: bincode::Encode>(value: &T) -> Result<Vec<u8>, String> {
-    let mut writer =
-        zstd::stream::Encoder::new(Vec::new(), ZSTD_LEVEL).map_err(|e| e.to_string())?;
+    let writer = zstd::stream::Encoder::new(Vec::new(), ZSTD_LEVEL).map_err(|e| e.to_string())?;
+    let mut writer = std::io::BufWriter::with_capacity(CODEC_BUFFER_SIZE, writer);
     bincode::encode_into_std_write(value, &mut writer, bincode::config::standard())
         .map_err(|e| e.to_string())?;
-    writer.finish().map_err(|e| e.to_string())
+    // Flush bincode bytes before zstd writes the frame footer.
+    writer
+        .into_inner()
+        .map_err(|e| e.to_string())?
+        .finish()
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn decode_value<T: bincode::Decode<()>>(bytes: &[u8]) -> Result<T, String> {
-    let mut reader = zstd::stream::Decoder::new(bytes).map_err(|e| e.to_string())?;
+    let reader = zstd::stream::Decoder::new(bytes).map_err(|e| e.to_string())?;
+    let mut reader = std::io::BufReader::with_capacity(CODEC_BUFFER_SIZE, reader);
     bincode::decode_from_std_read(&mut reader, bincode::config::standard())
         .map_err(|e| e.to_string())
 }

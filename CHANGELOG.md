@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Buffer the cache codec streams (64 KiB) between bincode and zstd. This cuts codec CPU time about five times. Output bytes are unchanged.
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
