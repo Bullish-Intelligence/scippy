@@ -180,6 +180,8 @@ fn run(
     request.resolve_threads = Some(1);
     request.build_threads = build_threads;
     request.graph_cache = cache.cloned();
+    // These tests count the file graph cache. Root reuse would skip the file graphs.
+    request.reuse_unchanged_roots = false;
     let report = index_project(&request, &[&Pack]).unwrap();
     let outcome = Outcome {
         scip: fs::read(&output).unwrap(),

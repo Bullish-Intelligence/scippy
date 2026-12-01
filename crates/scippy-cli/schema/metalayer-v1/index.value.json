@@ -124,7 +124,7 @@
       }
     },
     "root_reuse": {
-      "description": "Present only when the run used `--reuse-unchanged-roots`. The outcome of each root shard.",
+      "description": "Present only when the run reused unchanged roots, which needs the graph cache. `--no-reuse-unchanged-roots` turns it off. The outcome of each root shard.",
       "type": "object",
       "required": ["reused", "indexed", "roots"],
       "properties": {

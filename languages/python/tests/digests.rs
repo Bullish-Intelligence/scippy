@@ -168,6 +168,8 @@ fn a_warm_graph_cache_run_reports_the_same_records() {
     let run = |output: &str| {
         let mut request = IndexRequest::new(&root, scratch.path().join(output));
         request.graph_cache = Some(scratch.path().join("graphs.sqlite"));
+        // This test counts the file graph cache. Root reuse would skip the file graphs.
+        request.reuse_unchanged_roots = false;
         let (report, snapshot) = index_project_with_snapshot(&request, &[&PythonPack]).unwrap();
         let decls: Vec<_> = snapshot.documents[0]
             .symbols

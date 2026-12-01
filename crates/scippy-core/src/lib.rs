@@ -118,7 +118,9 @@ pub struct IndexRequest {
     /// cache. A shard is reused only when a fingerprint of the whole index context matches:
     /// the executable, the pack, the options, the limits, the manifests, the paths of every
     /// file, and the content of the shard and of its dependency shards. The output is the same
-    /// with the option on or off. It is off by default.
+    /// with the option on or off. It is on by default, and it takes effect only when
+    /// `graph_cache` is set and the run has no `Session` memo. Other runs index every root and
+    /// report no reuse.
     pub reuse_unchanged_roots: bool,
     /// Limits for the work of the search for each reference. A bounded search has no target.
     /// They do not change the graph cache.
@@ -158,7 +160,7 @@ impl IndexRequest {
             graph_cache: None,
             graph_cache_max_bytes: cache::DEFAULT_MAX_BYTES,
             graph_cache_timeout: std::time::Duration::from_secs(30),
-            reuse_unchanged_roots: false,
+            reuse_unchanged_roots: true,
             resolve_limits: ResolveLimits::default(),
             memo: None,
             read_hook: None,

@@ -190,7 +190,7 @@ pub struct ExternalIdentity {
 /// The model is the only channel from the manifests and from the list of paths into the output
 /// of a shard. A shard reads the model through [`ProjectModel::dependencies`],
 /// [`ProjectModel::provides`], [`ProjectModel::resolver_globals`], and
-/// [`ProjectModel::shadowed_by`]. Root reuse (`--reuse-unchanged-roots`) fingerprints those
+/// [`ProjectModel::shadowed_by`]. Root reuse (`IndexRequest::reuse_unchanged_roots`) fingerprints those
 /// values for the shard and its dependency closure, and it does not hash the manifests or the
 /// paths. A pack that lets a shard read a manifest or a path in another way breaks that rule.
 /// It must then add the value to one of these methods.

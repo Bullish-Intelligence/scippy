@@ -262,6 +262,41 @@ fn a_change_in_the_closure_or_a_shadow_misses_the_affected_roots() {
 }
 
 #[test]
+fn a_shadow_in_a_transitive_dependency_misses_every_root_that_loads_the_shadowed_file() {
+    let v = vault();
+    // `a` depends on `b`, and `b` now depends on `c`. So `a` loads files of `b` and of `c`.
+    put(
+        &v,
+        "b",
+        "pyproject.toml",
+        "[project]\nname = \"pkgb\"\ndependencies = [\"pkgc\"]\n",
+    );
+    put(
+        &v,
+        "b",
+        "src/pkgb/core.py",
+        "from pkgc.util import util\n\nclass Base:\n    def stop(self):\n        return None\n\ndef helper():\n    return util()\n",
+    );
+    v.check("cold", |_| {});
+    assert_eq!(v.check("same", |_| {}), unchanged());
+
+    // A package `util/` in `c` shadows `util.py`. `a` and `b` load `util.py` from `c`, so all
+    // three roots miss, and the output equals a clean run.
+    put(
+        &v,
+        "c",
+        "src/pkgc/util/__init__.py",
+        "def util():\n    return 9\n",
+    );
+    assert_eq!(v.check("shadow", |_| {}), ["a", "b", "c"]);
+
+    // A shadow of a file that `c` does not provide, a test file. Only `c` misses.
+    put(&v, "c", "tests/helper.py", "def helper():\n    return 1\n");
+    put(&v, "c", "tests/helper/__init__.py", "");
+    assert_eq!(v.check("test-shadow", |_| {}), ["c"]);
+}
+
+#[test]
 fn a_change_of_a_resolver_global_or_a_dependency_edge_misses_the_affected_roots() {
     let v = vault();
     v.check("cold", |_| {});
@@ -369,21 +404,81 @@ fn new_resolve_limits_miss_every_root() {
 }
 
 #[test]
-fn reuse_is_off_by_default_and_without_a_cache() {
+fn reuse_is_on_with_a_cache_and_off_with_no_cache_or_the_opt_out() {
     let v = vault();
-    let (report, snapshot, bytes) = v.run("off", |r| r.graph_cache = Some(v.cache.clone()));
+    // The default request has reuse on. With no cache file, no root is saved or reused.
+    let (report, clean, clean_bytes) = v.run("no-cache", |_| {});
     assert!(!report.root_reuse_enabled);
     assert!(report.root_reuse.is_empty());
-    // The option with no cache file indexes every root and gives the same output.
-    let (report, with, with_bytes) = v.run("no-cache", |r| r.reuse_unchanged_roots = true);
+    assert!(!report.to_string().contains("roots:"));
+    // The option set on, with no cache file, gives the same.
+    let (report, with, with_bytes) = v.run("no-cache-on", |r| r.reuse_unchanged_roots = true);
+    assert!(!report.root_reuse_enabled);
+    assert!(report.root_reuse.is_empty());
+    assert_eq!(clean, with);
+    assert!(clean_bytes == with_bytes);
+
+    // The opt-out with a cache file: every run indexes every root.
+    for step in ["opt-out", "opt-out-again"] {
+        let (report, snapshot, bytes) = v.run(step, |r| {
+            r.graph_cache = Some(v.cache.clone());
+            r.reuse_unchanged_roots = false;
+        });
+        assert!(!report.root_reuse_enabled);
+        assert!(report.root_reuse.is_empty());
+        assert_eq!(clean, snapshot);
+        assert!(clean_bytes == bytes);
+    }
+
+    // The default with a cache file: the first run indexes every root, and the next run reuses
+    // them all. Nothing sets the option.
+    let (report, snapshot, bytes) = v.run("default", |r| r.graph_cache = Some(v.cache.clone()));
     assert!(report.root_reuse_enabled);
     assert_eq!(report.root_reuse_hits(), 0);
     assert_eq!(report.root_reuse_misses(), 4);
-    assert_eq!(snapshot, with);
-    assert!(bytes == with_bytes);
     assert!(
         report
             .to_string()
             .contains("roots: 0 reused, 4 indexed\nroot .: indexed")
     );
+    assert_eq!(clean, snapshot);
+    assert!(clean_bytes == bytes);
+    let (report, snapshot, bytes) = v.run("default-warm", |r| {
+        r.graph_cache = Some(v.cache.clone());
+    });
+    assert_eq!(report.root_reuse_hits(), 4);
+    assert_eq!(report.root_reuse_misses(), 0);
+    assert_eq!(clean, snapshot);
+    assert!(clean_bytes == bytes);
+}
+
+#[test]
+fn the_default_output_equals_the_output_of_a_run_with_reuse_off() {
+    let v = vault();
+    let off = |r: &mut IndexRequest| {
+        r.graph_cache = Some(v.cache.clone());
+        r.reuse_unchanged_roots = false;
+    };
+    let on = |r: &mut IndexRequest| r.graph_cache = Some(v.cache.clone());
+    let (_, off_snapshot, off_bytes) = v.run("off", off);
+    // A cold run, a warm run with every root reused, and a warm run after an edit.
+    let (cold, snapshot, bytes) = v.run("on-cold", on);
+    assert_eq!(cold.root_reuse_hits(), 0);
+    assert_eq!(snapshot, off_snapshot);
+    assert!(bytes == off_bytes, "SCIP bytes differ in the cold run");
+    let (warm, snapshot, bytes) = v.run("on-warm", on);
+    assert_eq!(warm.root_reuse_hits(), 4);
+    assert_eq!(snapshot, off_snapshot);
+    assert!(bytes == off_bytes, "SCIP bytes differ in the warm run");
+
+    write(
+        &v.root("b"),
+        "src/pkgb/core.py",
+        "class Base:\n    def halt(self):\n        return None\n\ndef helper():\n    return 1\n",
+    );
+    let (_, off_snapshot, off_bytes) = v.run("off-edit", off);
+    let (edit, snapshot, bytes) = v.run("on-edit", on);
+    assert_eq!(edit.root_reuse_misses(), 2);
+    assert_eq!(snapshot, off_snapshot);
+    assert!(bytes == off_bytes, "SCIP bytes differ after an edit");
 }

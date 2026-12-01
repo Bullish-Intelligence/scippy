@@ -77,6 +77,10 @@ pub(super) fn index_pack(
         .iter()
         .filter_map(|(shard, group)| shard.map(|s| (s, &group[..])))
         .collect();
+    // Reuse needs the graph cache file, which holds the saved outputs. A hit would skip the
+    // resolution that fills the memo of a `Session`, so a run with a memo indexes every root.
+    let reuse_roots =
+        request.reuse_unchanged_roots && request.graph_cache.is_some() && request.memo.is_none();
     let context = ShardContext {
         pack,
         analysis,
@@ -90,7 +94,7 @@ pub(super) fn index_pack(
         members: &members,
         request,
         cache,
-        reuse: request.reuse_unchanged_roots.then(|| {
+        reuse: reuse_roots.then(|| {
             reuse::Plan::new(
                 pack,
                 analysis,
@@ -150,7 +154,7 @@ pub(super) fn index_pack(
         },
     );
     run.report.graph_cache_enabled = request.graph_cache.is_some();
-    run.report.root_reuse_enabled = request.reuse_unchanged_roots;
+    run.report.root_reuse_enabled = reuse_roots;
     let mut stages = StageLog::new();
     let mark = stages.start();
     let (mut docs, mut by_document) = merge_shard_outputs(results, run.report)?;

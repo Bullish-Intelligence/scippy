@@ -608,6 +608,7 @@ fn a_locked_cache_turns_the_cache_off_after_one_timeout() {
     lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let mut request = IndexRequest::new(&root, scratch.path().join("locked.scip"));
     request.graph_cache = Some(cache.clone());
+    request.reuse_unchanged_roots = false;
     request.graph_cache_timeout = std::time::Duration::from_secs(1);
     let (report, locked) =
         index_project_with_snapshot(&request, &[&PythonPack, &TypeScriptPack, &LociPack]).unwrap();

@@ -104,15 +104,20 @@ struct IndexArgs {
     /// deletes its least recently used rows to fit. Zero means no cap. The default is 1G.
     #[arg(long, value_parser = parse_size)]
     graph_cache_max_bytes: Option<u64>,
-    /// Reuse the saved output of each root that no input changed since the last run. A saved
-    /// output holds the facts and the raw bindings of one root. The graph cache file keeps it,
-    /// so this flag needs the graph cache. The run takes a saved output only when the executable,
-    /// the options, the limits, the files of the root, the files that it loads from the roots
-    /// that it depends on, and the project model values for those files (import roots, shadowing
-    /// files, dependency edges) are the same. The output is the same with the flag on or off.
-    /// The report names each root as reused or indexed. Off by default.
-    #[arg(long)]
+    /// Reuse the saved output of each root that no input changed since the last run. This is the
+    /// default when the graph cache is on. A saved output holds the facts and the raw bindings of
+    /// one root. The graph cache file keeps it. The run takes a saved output only when the
+    /// executable, the options, the limits, the files of the root, the files that it loads from
+    /// the roots that it depends on, and the project model values for those files (import roots,
+    /// shadowing files, dependency edges) are the same. The output is the same with reuse on or
+    /// off. The report names each root as reused or indexed. This flag changes nothing. It stays
+    /// for old scripts.
+    #[arg(long, hide = true, conflicts_with = "no_reuse_unchanged_roots")]
     reuse_unchanged_roots: bool,
+    /// Index every root again, and do not take the saved output of an unchanged root. Reuse is
+    /// otherwise on when the graph cache is on.
+    #[arg(long)]
+    no_reuse_unchanged_roots: bool,
     /// Publish the analysis to this metalayer SQLite database.
     #[arg(long)]
     metalayer: Option<PathBuf>,
@@ -316,6 +321,7 @@ fn main() -> ExitCode {
                 no_graph_cache: _,
                 graph_cache_max_bytes,
                 reuse_unchanged_roots,
+                no_reuse_unchanged_roots,
                 metalayer,
                 strict,
                 strict_scope,
@@ -352,7 +358,7 @@ fn main() -> ExitCode {
             if let Some(bytes) = graph_cache_max_bytes {
                 request.graph_cache_max_bytes = bytes;
             }
-            request.reuse_unchanged_roots = reuse_unchanged_roots;
+            request.reuse_unchanged_roots = !no_reuse_unchanged_roots;
             if reuse_unchanged_roots && request.graph_cache.is_none() {
                 eprintln!(
                     "warning: --reuse-unchanged-roots needs the graph cache. The run indexes every root"

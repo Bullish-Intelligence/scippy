@@ -79,11 +79,54 @@ fn the_default_file_is_created_and_reused_and_the_output_is_the_same() {
     let cold = ok(command(scratch, &root, "cold.scip").output().unwrap());
     assert!(default.is_file());
     assert!(stdout(&cold).contains("file graphs: 0 cached, 2 built"));
-    let warm = ok(command(scratch, &root, "warm.scip").output().unwrap());
+    // Root reuse takes the saved output of the root, so it loads no file graph. The opt-out
+    // shows the file graph cache.
+    let warm = ok(command(scratch, &root, "warm.scip")
+        .arg("--no-reuse-unchanged-roots")
+        .output()
+        .unwrap());
     assert!(stdout(&warm).contains("file graphs: 2 cached, 0 built"));
     assert_eq!(warnings(&warm), 0);
     same(scratch, "clean.scip", "cold.scip");
     same(scratch, "clean.scip", "warm.scip");
+}
+
+#[test]
+fn roots_are_reused_by_default_and_the_opt_out_keeps_the_output() {
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = scratch.path();
+    let root = project(scratch);
+    let clean = ok(command(scratch, &root, "clean.scip")
+        .arg("--no-graph-cache")
+        .output()
+        .unwrap());
+    assert!(!stdout(&clean).contains("roots:"));
+    let cold = ok(command(scratch, &root, "cold.scip").output().unwrap());
+    assert!(stdout(&cold).contains("roots: 0 reused, 1 indexed"));
+    let warm = ok(command(scratch, &root, "warm.scip").output().unwrap());
+    assert!(stdout(&warm).contains("roots: 1 reused, 0 indexed"));
+    assert_eq!(warnings(&warm), 0);
+    // The opt-out indexes every root. The old flag is accepted and gives the default.
+    let off = ok(command(scratch, &root, "off.scip")
+        .arg("--no-reuse-unchanged-roots")
+        .output()
+        .unwrap());
+    assert!(!stdout(&off).contains("roots:"));
+    let old = ok(command(scratch, &root, "old.scip")
+        .arg("--reuse-unchanged-roots")
+        .output()
+        .unwrap());
+    assert!(stdout(&old).contains("roots: 1 reused, 0 indexed"));
+    for name in ["cold", "warm", "off", "old"] {
+        same(scratch, "clean.scip", &format!("{name}.scip"));
+    }
+    // The two flags exclude each other.
+    let both = command(scratch, &root, "both.scip")
+        .arg("--reuse-unchanged-roots")
+        .arg("--no-reuse-unchanged-roots")
+        .output()
+        .unwrap();
+    assert!(!both.status.success());
 }
 
 #[test]

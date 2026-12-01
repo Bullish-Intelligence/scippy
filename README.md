@@ -186,15 +186,18 @@ Every run still parses the files and resolves the references of every root. It a
 packs over the project. A file graph cache hit saves graph construction, not resolution.
 The program prints the cache hit and build counts.
 
-`scippy index --reuse-unchanged-roots` also skips the root. It is off by default. A root is a
+`scippy index` also skips the root, by default, when the graph cache is on. A root is a
 shard: the files of one `[[root]]`, or the files outside every root. The output of a shard is its
-facts and its raw bindings, before the stages that run over all documents. With the flag, the run
-saves that output in the graph cache file, in the same table as the file graphs. The next run
-takes the saved output of a shard when a fingerprint (SHA-256) matches. A hit skips the load, the
-parse, the graph build, and the resolution of that shard. The stages after the merge still run
-over every document: identities, aliases, reconcile, inheritance, and overrides. The output is the
-same with the flag on or off. The flag needs the graph cache. Without it, the run indexes every
-root and prints a warning.
+facts and its raw bindings, before the stages that run over all documents. The run saves that
+output in the graph cache file, in the same table as the file graphs. The next run takes the
+saved output of a shard when a fingerprint (SHA-256) matches. A hit skips the load, the parse,
+the graph build, and the resolution of that shard. The stages after the merge still run over
+every document: identities, aliases, reconcile, inheritance, and overrides. The output is the
+same with reuse on or off. Reuse needs the graph cache. With `--no-graph-cache`, the run indexes
+every root and prints no reuse line. Add `--no-reuse-unchanged-roots` to index every root with
+the graph cache on. The old flag `--reuse-unchanged-roots` is still accepted and changes nothing.
+In the library, `IndexRequest::reuse_unchanged_roots` is `true` by default. It has an effect only
+with `graph_cache`, and not in a `Session` run.
 
 A wrong reuse is worse than a miss, so the fingerprint covers every value that can change the
 output of the shard. It covers the executable, the pack, the binding rules and queries, the input
@@ -215,7 +218,7 @@ A hit shard is still a dependency of other shards: those shards load its files t
 cache.
 The saved row follows the rules of the graph cache: one row for each shard (a new fingerprint
 replaces it), rows of other executables are deleted, and the byte cap applies. The text report
-and `--json` (the key `root_reuse`, present only with the flag) name each root as `reused` or
+and `--json` (the key `root_reuse`, present only when the run reuses roots) name each root as `reused` or
 `indexed`.
 
 The metalayer is a set of typed SQLite tables of the facts of the latest run. The crate

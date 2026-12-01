@@ -172,7 +172,7 @@ impl RunOutput {
             "diagnostics": r.diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
             "metalayer": metalayer,
         });
-        // The key appears only when the run asks for root reuse, so other envelopes stay as they were.
+        // The key appears only when the run reuses roots, so other envelopes stay as they were.
         if r.root_reuse_enabled {
             value["root_reuse"] = json!({
                 "reused": r.root_reuse_hits(),
