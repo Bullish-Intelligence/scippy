@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
 ### Added
 
 - `scippy index` keeps the resolve memo in the graph cache file and reuses it in the next run. Before, only a library `Session` had a memo, and it lived in one process. A run with a graph cache now loads the memo of each root, pack, and shard, and it searches again only the references whose lookups changed. On pydantic, a run after a one-file edit took 12.1 s of CPU, down from 73.6 s. The output equals a cold index, byte for byte. The memo needs no flag: it is on whenever the graph cache is on. `SCIPPY_RESOLVE_MEMO=off` turns it off. The memo works with root reuse: a root that the fingerprint matches is reused and keeps its memo row, and a root that misses loads the row. A `Session` run still indexes every root. The row follows the rules of the cache (the executable, the byte cap, the least recently used rows). It has a generation number, and a write replaces the row in one transaction and skips when another run wrote a later generation. A row that fails a check is a cold start, never a wrong result. The text report prints `resolve memo: N references reused, M searched`, and `index --json` has `value.resolve_memo`. The new report items are `IndexReport::memo_runs`, `IndexReport::memo_reused`, `IndexReport::memo_searched`, `ShardRun::loaded_generation`, and `ShardRun::saved`. See the README, "The stored memo".
