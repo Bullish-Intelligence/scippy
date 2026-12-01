@@ -17,7 +17,16 @@
       "properties": {
         "prefixes": {"type": "array", "items": {"type": "string"}},
         "complete": {"type": "boolean"},
-        "lost_files": {
+        "resolve_memo": {
+      "description": "Present only when the stored resolve memo resolved a shard. The references that kept their earlier result, and the references that searched again.",
+      "type": "object",
+      "required": ["reused", "searched"],
+      "properties": {
+        "reused": {"type": "integer", "minimum": 0},
+        "searched": {"type": "integer", "minimum": 0}
+      }
+    },
+    "lost_files": {
           "type": "array",
           "items": {
             "type": "object",

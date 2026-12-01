@@ -865,8 +865,8 @@ A step of a part that holds a loop adds the time of its calls. The timers cost o
 ## Session
 
 A library caller that indexes the same project many times in one process can use a `Session`
-(`scippy_core::Session`). `scippy index` does not use one. It has no memo, and its output does
-not change.
+(`scippy_core::Session`). `scippy index` has no session, but it keeps the same memo in the graph
+cache file. See "The stored memo" below. The output does not change.
 
 ```rust
 let mut session = Session::new();
@@ -885,7 +885,8 @@ it with the decision of the memo. The tests run it and require zero wrong reuses
 
 Limits:
 
-- The memo lives in one process. It has no persistence. A new process starts cold.
+- The memo of a session lives in one process. A new process starts cold. A run with a graph
+  cache stores its memo in the cache file instead.
 - It replaces the search stage only. Parsing, extraction, the graph build (the graph cache
   spares it), reconcile, identities, and output run in full on every call. The gain is the share
   of the search stage in the whole run.
@@ -900,6 +901,35 @@ builtins), the support files with the file list that they read, and the pack. A 
 them drops the whole entry (the whole-shard fallback). Every reference of the shard then searches
 again. `Session::take_runs` returns one `ShardRun` for each shard: `cold`, `fallback`,
 `refs_total`, `reused`, and the counts of the references that searched again and why.
+
+### The stored memo
+
+A run of `scippy index` with a graph cache keeps the memo in the cache file. The graph cache is
+on by default, so `scippy index` uses the memo with no flag. The first run searches every
+reference and stores the memo. A later run loads it, asks the stored lookups of the new database,
+and searches again only the references whose lookups changed. Python has one shard for the whole
+root, so this saves most of the search stage of a run after a small edit. The output equals the
+output of a run with no cache, byte for byte. The tests check this for edits of several kinds.
+
+The memo is one row for each project root, pack, and shard, in the table of the file graphs. It
+follows the rules of the cache: the file keeps rows of the running executable only, the byte cap
+(`--graph-cache-max-bytes`) deletes the least recently used rows first, and a new row of a shard
+replaces the old one. A row holds a generation number. A run writes the row in one transaction,
+and only when no other run wrote a later generation. Any failure to read the row is a cold
+start of that shard: a bad checksum, an unknown format, a row for another shard, or a table
+that does not fit. The run then searches every reference and writes a new row. A run with no
+graph cache keeps no memo. `SCIPPY_RESOLVE_MEMO=off` turns the stored memo off. The report has
+`IndexReport::memo_runs`, one `ShardRun` for each shard. `ShardRun::loaded_generation` is the
+generation of the row that the run read, and `ShardRun::saved` tells whether the run wrote one.
+
+The stored memo works with root reuse. A root whose fingerprint matches is reused, and its
+memo row stays as it is: it needs no change. A root whose fingerprint misses loads its memo
+row. A run that reuses all roots has no `memo_runs`. The text report prints one line,
+`resolve memo: N references reused, M searched`, and `index --json` has `value.resolve_memo`
+with `reused` and `searched`. Both appear only when a stored memo resolved a shard.
+
+Measured on pydantic: a run after a one-file edit took 12.1 s of CPU with the stored memo and
+73.6 s without it. The output equals a cold index, byte for byte.
 
 ## Accuracy oracle
 

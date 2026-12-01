@@ -26,6 +26,9 @@ const ZSTD_LEVEL: i32 = 1;
 /// it ends.
 const FLUSH_BYTES: usize = 32 << 20;
 
+/// A versioned row starts with its generation: 8 bytes, little endian.
+const GENERATION_BYTES: usize = 8;
+
 #[derive(bincode::Encode, bincode::Decode)]
 pub(crate) struct CachedGraph {
     pub graph: stack_graphs::serde::StackGraph,
@@ -418,28 +421,7 @@ impl GraphCache {
         let write = || -> rusqlite::Result<()> {
             let tx = self.db.unchecked_transaction()?;
             for (key, owner, bytes, sum) in &pending.rows {
-                // Delete the superseded row first. It belongs to the same owner and executable.
-                tx.prepare_cached(
-                    "DELETE FROM file_graph_v4 WHERE key IN (SELECT key FROM file_graph_use_v4 \
-                     WHERE owner = ?1 AND exe = ?2 AND key <> ?3)",
-                )?
-                .execute(params![owner, self.exe, key])?;
-                tx.prepare_cached(
-                    "DELETE FROM file_graph_use_v4 WHERE owner = ?1 AND exe = ?2 AND key <> ?3",
-                )?
-                .execute(params![owner, self.exe, key])?;
-                tx.prepare_cached("INSERT OR REPLACE INTO file_graph_v4 VALUES (?1, ?2, ?3)")?
-                    .execute(params![key, bytes, sum])?;
-                tx.prepare_cached(
-                    "INSERT OR REPLACE INTO file_graph_use_v4 VALUES (?1, ?2, ?3, ?4, ?5)",
-                )?
-                .execute(params![
-                    key,
-                    self.exe,
-                    self.run,
-                    bytes.len() as i64,
-                    owner
-                ])?;
+                self.write_row(&tx, key, owner, bytes, sum)?;
             }
             for key in &pending.touched {
                 tx.prepare_cached("UPDATE file_graph_use_v4 SET last_used = ?1 WHERE key = ?2")?
@@ -448,6 +430,107 @@ impl GraphCache {
             tx.commit()
         };
         write().map_err(|e| e.to_string())
+    }
+
+    /// Write one row in a transaction. The write deletes the superseded row of the same owner
+    /// and executable first.
+    fn write_row(
+        &self,
+        tx: &rusqlite::Transaction,
+        key: &str,
+        owner: &str,
+        bytes: &[u8],
+        sum: &str,
+    ) -> rusqlite::Result<()> {
+        tx.prepare_cached(
+            "DELETE FROM file_graph_v4 WHERE key IN (SELECT key FROM file_graph_use_v4 \
+             WHERE owner = ?1 AND exe = ?2 AND key <> ?3)",
+        )?
+        .execute(params![owner, self.exe, key])?;
+        tx.prepare_cached(
+            "DELETE FROM file_graph_use_v4 WHERE owner = ?1 AND exe = ?2 AND key <> ?3",
+        )?
+        .execute(params![owner, self.exe, key])?;
+        tx.prepare_cached("INSERT OR REPLACE INTO file_graph_v4 VALUES (?1, ?2, ?3)")?
+            .execute(params![key, bytes, sum])?;
+        tx.prepare_cached("INSERT OR REPLACE INTO file_graph_use_v4 VALUES (?1, ?2, ?3, ?4, ?5)")?
+            .execute(params![key, self.exe, self.run, bytes.len() as i64, owner])?;
+        Ok(())
+    }
+
+    /// Return the generation and the bytes of a versioned row, as `put_versioned` took them.
+    /// The rules of `get_raw` apply. A row that is too short for a generation is a miss.
+    pub fn get_versioned(&self, key: &str) -> Result<Option<(u64, Vec<u8>)>, String> {
+        let Some(mut bytes) = self.get_raw(key)? else {
+            return Ok(None);
+        };
+        if bytes.len() < GENERATION_BYTES {
+            return Ok(None);
+        }
+        let mut head = [0; GENERATION_BYTES];
+        head.copy_from_slice(&bytes[..GENERATION_BYTES]);
+        bytes.drain(..GENERATION_BYTES);
+        Ok(Some((u64::from_le_bytes(head), bytes)))
+    }
+
+    /// Replace a versioned row at once, in one transaction. The old row stays until the commit,
+    /// so a reader sees the old row or the new row, never a mix. The write is skipped when the
+    /// stored row has the generation `generation` or a later one: another run wrote it first.
+    /// Return whether the write happened.
+    pub fn put_versioned(
+        &self,
+        key: &str,
+        owner: &str,
+        generation: u64,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        let mut value = Vec::with_capacity(GENERATION_BYTES + bytes.len());
+        value.extend_from_slice(&generation.to_le_bytes());
+        value.extend_from_slice(bytes);
+        let sum = checksum(key, &value);
+        let write = || -> rusqlite::Result<bool> {
+            // An immediate transaction takes the write lock before the read of the old row.
+            let tx = rusqlite::Transaction::new_unchecked(
+                &self.db,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let stored: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT substr(value, 1, 8) FROM file_graph_v4 WHERE key = ?1",
+                    [key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(head) = stored
+                && let Ok(head) = <[u8; GENERATION_BYTES]>::try_from(head.as_slice())
+                && u64::from_le_bytes(head) >= generation
+            {
+                return Ok(false);
+            }
+            self.write_row(&tx, key, owner, &value, &sum)?;
+            tx.commit()?;
+            Ok(true)
+        };
+        write().map_err(|e| e.to_string())
+    }
+
+    /// Return the key of the memo row of a shard, and its owner. The key holds the executable,
+    /// so a new executable never reads the row. The key does not hold the content of the shard:
+    /// the row names its own inputs, and the reader checks them.
+    pub fn memo_key(&self, root: &str, pack: &str, shard: Option<&str>) -> (String, String) {
+        let shard = shard.unwrap_or(".");
+        let key = format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "resolve-memo-v1\0{}\0{}\0{}\0{}",
+                self.exe, root, pack, shard
+            ))
+        );
+        let owner = format!(
+            "{:x}",
+            Sha256::digest(format!("resolve-memo-owner\0{}\0{}\0{}", root, pack, shard))
+        );
+        (key, owner)
     }
 
     /// Return the key of a row and its owner.
@@ -748,6 +831,67 @@ mod tests {
         }
         assert_eq!(last_used("old"), 2);
         assert_eq!(last_used("other"), 1);
+    }
+
+    #[test]
+    fn a_versioned_row_keeps_its_generation_and_a_later_generation_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graphs.sqlite");
+        let gate = gate(&path, "exe-a", 0);
+        let cache = gate.open().unwrap();
+        let (key, owner) = cache.memo_key("/project-a", "python", None);
+        assert!(cache.get_versioned(&key).unwrap().is_none());
+        assert!(cache.put_versioned(&key, &owner, 1, b"one").unwrap());
+        assert_eq!(
+            cache.get_versioned(&key).unwrap(),
+            Some((1, b"one".to_vec()))
+        );
+        // Two runs that read generation 1 both write generation 2. The first write stays.
+        assert!(cache.put_versioned(&key, &owner, 2, b"first").unwrap());
+        assert!(!cache.put_versioned(&key, &owner, 2, b"second").unwrap());
+        assert!(!cache.put_versioned(&key, &owner, 1, b"older").unwrap());
+        assert_eq!(
+            cache.get_versioned(&key).unwrap(),
+            Some((2, b"first".to_vec()))
+        );
+        assert!(cache.put_versioned(&key, &owner, 3, b"third").unwrap());
+        assert_eq!(count(&path, "file_graph_v4"), 1);
+        assert_eq!(count(&path, "file_graph_use_v4"), 1);
+    }
+
+    #[test]
+    fn a_damaged_versioned_row_is_a_miss_and_another_executable_never_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graphs.sqlite");
+        let (key, owner) = {
+            let cache = gate(&path, "exe-a", 0).open().unwrap();
+            let (key, owner) = cache.memo_key("/project-a", "python", Some("pkg"));
+            assert!(cache.put_versioned(&key, &owner, 1, b"memo").unwrap());
+            (key, owner)
+        };
+        // A shard and a root have rows of their own.
+        let cache = gate(&path, "exe-a", 0).open().unwrap();
+        assert_ne!(key, cache.memo_key("/project-a", "python", None).0);
+        assert_ne!(key, cache.memo_key("/project-b", "python", Some("pkg")).0);
+        assert_ne!(owner, cache.memo_key("/project-b", "python", Some("pkg")).1);
+        drop(cache);
+        // A row with a bad checksum is deleted and read as a miss.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE file_graph_v4 SET value = x'0102' WHERE key = ?1",
+                [&key],
+            )
+            .unwrap();
+        let cache = gate(&path, "exe-a", 0).open().unwrap();
+        assert!(cache.get_versioned(&key).unwrap().is_none());
+        assert_eq!(count(&path, "file_graph_v4"), 0);
+        assert!(cache.put_versioned(&key, &owner, 1, b"memo").unwrap());
+        drop(cache);
+        // Another executable drops the row, and its key differs.
+        let other = gate(&path, "exe-b", 0).open().unwrap();
+        assert_ne!(key, other.memo_key("/project-a", "python", Some("pkg")).0);
+        assert_eq!(count(&path, "file_graph_v4"), 0);
     }
 
     #[test]

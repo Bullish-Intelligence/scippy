@@ -221,6 +221,9 @@ pub struct IndexReport {
     /// The indexed files whose content on disk differs, at the end of the run, from the content
     /// that the run read once and indexed. The facts of such a file stay. Sorted by path.
     pub stale_files: Vec<String>,
+    /// What the resolve memo did for each shard that a run with a graph cache resolved. The
+    /// list is empty when the run has no graph cache, or when it did not resolve a shard.
+    pub memo_runs: Vec<crate::bindings::ShardRun>,
 }
 
 impl IndexReport {
@@ -256,6 +259,7 @@ impl IndexReport {
             diagnostics,
             lost_files,
             stale_files,
+            memo_runs,
         } = other;
         self.graph_cache_enabled |= graph_cache_enabled;
         self.graph_cache_hits += graph_cache_hits;
@@ -301,6 +305,20 @@ impl IndexReport {
         self.diagnostics.extend(diagnostics);
         self.lost_files.extend(lost_files);
         self.stale_files.extend(stale_files);
+        self.memo_runs.extend(memo_runs);
+    }
+
+    /// The number of references that kept their earlier result, over all memo runs.
+    pub fn memo_reused(&self) -> usize {
+        self.memo_runs.iter().map(|r| r.reused).sum()
+    }
+
+    /// The number of references that the memo runs searched again.
+    pub fn memo_searched(&self) -> usize {
+        self.memo_runs
+            .iter()
+            .map(|r| r.refs_total.saturating_sub(r.reused))
+            .sum()
     }
 
     /// The number of shards that the run took from the saved output.
@@ -362,6 +380,14 @@ impl fmt::Display for IndexReport {
                 f,
                 "\nfile graphs: {} cached, {} built",
                 self.graph_cache_hits, self.graph_cache_misses
+            )?;
+        }
+        if !self.memo_runs.is_empty() {
+            write!(
+                f,
+                "\nresolve memo: {} references reused, {} searched",
+                self.memo_reused(),
+                self.memo_searched()
             )?;
         }
         if self.root_reuse_enabled {

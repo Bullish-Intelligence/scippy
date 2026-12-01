@@ -183,6 +183,13 @@ impl RunOutput {
                 })).collect::<Vec<_>>(),
             });
         }
+        // The key appears only when a stored memo resolved a shard.
+        if !r.memo_runs.is_empty() {
+            value["resolve_memo"] = json!({
+                "reused": r.memo_reused(),
+                "searched": r.memo_searched(),
+            });
+        }
         // The key exists only for a run with `--strict-scope`, so the contract of a plain run
         // does not change.
         if let (Some(scope), Some(object)) = (&facts.strict_scope, value.as_object_mut()) {

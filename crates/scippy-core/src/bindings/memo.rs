@@ -5,7 +5,9 @@
 //! probes of the new database. A reference whose probes give the same signatures keeps its
 //! result. Other references search again.
 //!
-//! The memo lives in one process. It has no persistence.
+//! A [`Session`](crate::Session) keeps the memo in memory. A run with a graph cache keeps it in
+//! the cache file, one row for each root, pack, and shard (see `store`). A later process loads
+//! the row, and it reuses what the edits left valid.
 //!
 //! # Probes
 //!
@@ -26,6 +28,18 @@
 //! rules, the grammars, the dialects, the external assets, the support files, and the pack. When
 //! the fingerprint of a shard changes, the memo drops the whole shard and searches every
 //! reference again.
+//!
+//! # Persistence
+//!
+//! A stored row decodes to the same state as the memory of a session. The row names the root,
+//! the pack, and the shard that it belongs to, and it carries a generation number. A row that
+//! fails any check is a cold start for its shard, and the run replaces it. The checks are the
+//! checksum of the cache, the format, the name of the shard, and the sizes of the tables. A
+//! write replaces the row in one transaction, and only when no other run wrote a later
+//! generation. The cache keeps rows for the running executable only, because the node
+//! descriptions hash with the standard hasher, which no release promises to keep.
+
+mod store;
 
 use super::*;
 use controlled_option::ControlledOption;
@@ -89,10 +103,15 @@ pub struct ShardRun {
     pub audit_needed: usize,
     /// Audit mode: a few reused results that differ from a new search.
     pub audit_samples: Vec<String>,
+    /// The generation of the stored memo that the run loaded. Zero when it loaded none, or when
+    /// the memo is not stored.
+    pub loaded_generation: u64,
+    /// The run wrote the memo of this shard to the cache file.
+    pub saved: bool,
 }
 
 /// The kind of a probe. Two probes with equal parts are one probe.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, bincode::Encode, bincode::Decode)]
 enum Probe {
     /// The lookup of the paths that start at the root node with these symbols.
     Root { symbols: Vec<String>, var: bool },
@@ -148,14 +167,14 @@ impl Interner {
 }
 
 /// The ends of a path: the node where the path ends, and the definitions on the way.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, bincode::Encode, bincode::Decode)]
 struct EndIds {
     end: NodeKey,
     definitions: Box<[NodeKey]>,
 }
 
 /// The result of one search, and the probes that the search made.
-#[derive(Debug)]
+#[derive(Debug, bincode::Encode, bincode::Decode)]
 struct RefMemo {
     /// The numbers of the probes in the table of the shard, sorted.
     probes: Box<[u32]>,
@@ -244,6 +263,8 @@ pub(crate) struct ResolveMemo {
     inner: Arc<Mutex<MemoInner>>,
     /// Search every reference again and compare it with the decision of the memo.
     audit: bool,
+    /// Keep the state of each shard in the graph cache file, not in memory.
+    persist: bool,
 }
 
 impl std::fmt::Debug for ResolveMemo {
@@ -257,7 +278,31 @@ impl ResolveMemo {
         Self {
             inner: Arc::default(),
             audit,
+            persist: false,
         }
+    }
+
+    /// A memo that lives in the graph cache file. The state of a shard is not kept in memory
+    /// between the shards of the run. A shard without a cache gets a plain search.
+    pub(crate) fn persistent() -> Self {
+        Self {
+            persist: true,
+            ..Self::default()
+        }
+    }
+
+    /// The memo of a run with a graph cache, or `None` when the run has no cache or the user
+    /// turned the memo off with `SCIPPY_RESOLVE_MEMO=off`.
+    pub(crate) fn persistent_for(request: &crate::IndexRequest) -> Option<Self> {
+        request.graph_cache.as_ref()?;
+        let off = std::env::var("SCIPPY_RESOLVE_MEMO")
+            .is_ok_and(|v| v.eq_ignore_ascii_case("off") || v == "0");
+        (!off).then(Self::persistent)
+    }
+
+    /// Whether the memo keeps its state in the graph cache file.
+    pub(crate) fn is_persistent(&self) -> bool {
+        self.persist
     }
 
     /// Start a run. The memo of a shard that no later run of the session touches is dropped by
@@ -1174,7 +1219,10 @@ impl BindingEngine {
         shard: Option<&str>,
     ) -> (Vec<RawBinding>, SearchWork) {
         let audit = memo.audit;
-        let Some(inputs) = self.memo_inputs.take() else {
+        let persist = memo.persist;
+        let inputs = self.memo_inputs.take();
+        // A stored memo needs the cache file. Without it, search the plain way.
+        let (Some(inputs), false) = (inputs, persist && self.cache.is_none()) else {
             return self.resolve(limits, threads);
         };
         let config = StitcherConfig::default()
@@ -1196,11 +1244,16 @@ impl BindingEngine {
             shard: shard.unwrap_or(".").to_string(),
             ..Default::default()
         };
-        // Take the old state of this shard.
-        let taken: Option<ShardMemo> = memo.inner.lock().unwrap().shards.remove(&shard_key);
+        // Take the old state of this shard: from the cache file for a stored memo, else from the
+        // memory of the session.
+        let mut stored = persist.then(|| store::Slot::of(self, root, shard));
+        let taken: Option<ShardMemo> = match &mut stored {
+            Some(slot) => slot.load(self, &mut run),
+            None => memo.inner.lock().unwrap().shards.remove(&shard_key),
+        };
         let mut old = match taken {
             None => {
-                run.cold = true;
+                run.cold = run.fallback.is_none();
                 None
             }
             Some(old) if old.fingerprint != fingerprint => {
@@ -1471,23 +1524,26 @@ impl BindingEngine {
         stables.extend(built.into_inner().unwrap());
         // Drop the tables of the files that left the shard. The assets stay: the graph has them.
         stables.retain(|name, _| self.graph.get_file(name).is_some());
-        let mut inner = memo.inner.lock().unwrap();
-        let epoch = inner.epoch;
-        inner.shards.insert(
-            shard_key,
-            ShardMemo {
-                fingerprint,
-                file_keys: inputs.files,
-                refs,
-                probes: interner.table,
-                stables,
-                numbers: numbers.into_inner().unwrap(),
-                next_seq: next_seq.load(std::sync::atomic::Ordering::Relaxed),
-                path_sigs,
-                epoch,
-            },
-        );
-        inner.runs.push(run);
+        let mut state = ShardMemo {
+            fingerprint,
+            file_keys: inputs.files,
+            refs,
+            probes: interner.table,
+            stables,
+            numbers: numbers.into_inner().unwrap(),
+            next_seq: next_seq.load(std::sync::atomic::Ordering::Relaxed),
+            path_sigs,
+            epoch: 0,
+        };
+        match &stored {
+            Some(slot) => slot.save(self, state, &mut run),
+            None => {
+                let mut inner = memo.inner.lock().unwrap();
+                state.epoch = inner.epoch;
+                inner.shards.insert(shard_key, state);
+            }
+        }
+        memo.inner.lock().unwrap().runs.push(run);
         (out, cost)
     }
 

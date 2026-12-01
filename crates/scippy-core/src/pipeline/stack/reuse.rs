@@ -382,6 +382,7 @@ impl Saved {
             diagnostics,
             lost_files,
             stale_files: _,
+            memo_runs: _,
         } = &out.report;
         Some(Self {
             docs,

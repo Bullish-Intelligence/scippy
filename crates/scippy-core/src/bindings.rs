@@ -451,6 +451,11 @@ pub(crate) struct BindingEngine {
 }
 
 impl BindingEngine {
+    /// Whether the engine has a graph cache that is on.
+    pub(crate) fn cache_is_on(&self) -> bool {
+        self.cache.is_some()
+    }
+
     /// Record the inputs of the engine for the resolution memo. Call it before the files load.
     pub(crate) fn record_for_memo(&mut self, analysis: &dyn Analysis) {
         let key = assets_key(&analysis.binding_rules());

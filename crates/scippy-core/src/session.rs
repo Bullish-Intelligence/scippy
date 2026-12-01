@@ -8,8 +8,10 @@
 //!
 //! # Limits
 //!
-//! - The memo lives in the memory of one process. It has no persistence. A new process starts
-//!   cold. Dropping the session frees the memo.
+//! - The memo lives in the memory of one process. A new process starts cold. Dropping the
+//!   session frees the memo. A run of `scippy index` with a graph cache has no session. It keeps
+//!   the same memo in the cache file, and a later process loads it (see the README, "The stored
+//!   memo").
 //! - The memo replaces the search stage only. Parsing, extraction, the graph build, reconcile,
 //!   identities, and the output run in full on every call. The graph cache (see
 //!   [`IndexRequest::graph_cache`]) spares the graph build.
@@ -66,7 +68,7 @@ use crate::{IndexMode, IndexOutput, IndexRequest};
 
 /// A long-lived indexer that reuses resolution results between calls. See the module docs.
 ///
-/// `scippy index` does not use a session. It has no memo.
+/// `scippy index` does not use a session. It stores its memo in the graph cache file.
 #[derive(Debug, Default)]
 pub struct Session {
     memo: ResolveMemo,

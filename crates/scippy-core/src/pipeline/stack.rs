@@ -11,7 +11,7 @@ use super::stagelog::StageLog;
 use super::{Doc, PackIndex, PackRun};
 mod reuse;
 use crate::IndexRequest;
-use crate::bindings::{BindingEngine, CompiledRules, RawBinding};
+use crate::bindings::{BindingEngine, CompiledRules, RawBinding, ResolveMemo};
 use crate::cache::CacheGate;
 use crate::error::ScippyError;
 use crate::extract::{Extractor, SourceAnchor};
@@ -45,6 +45,24 @@ pub(super) fn index_pack(
         request,
         ..
     } = *run;
+    // A run with a graph cache keeps the resolve memo in the cache file. It is the same memo
+    // as the memo of a session, so the output does not change.
+    let stored_memo = request
+        .memo
+        .is_none()
+        .then(|| ResolveMemo::persistent_for(request))
+        .flatten();
+    let with_memo;
+    let request = match &stored_memo {
+        Some(memo) => {
+            with_memo = IndexRequest {
+                memo: Some(memo.clone()),
+                ..request.clone()
+            };
+            &with_memo
+        }
+        None => request,
+    };
     let paths: Vec<ProjectRelativePath> = files.iter().map(|f| f.path.clone()).collect();
     let (manifests, problems) = analysis
         .manifest_name()
@@ -78,9 +96,14 @@ pub(super) fn index_pack(
         .filter_map(|(shard, group)| shard.map(|s| (s, &group[..])))
         .collect();
     // Reuse needs the graph cache file, which holds the saved outputs. A hit would skip the
-    // resolution that fills the memo of a `Session`, so a run with a memo indexes every root.
-    let reuse_roots =
-        request.reuse_unchanged_roots && request.graph_cache.is_some() && request.memo.is_none();
+    // resolution that fills the memo of a `Session`, so a run with a session memo indexes every
+    // root. A stored memo needs no fill on a hit: its row stays valid, and a later miss checks it.
+    let reuse_roots = request.reuse_unchanged_roots
+        && request.graph_cache.is_some()
+        && request
+            .memo
+            .as_ref()
+            .is_none_or(|memo| memo.is_persistent());
     let context = ShardContext {
         pack,
         analysis,
@@ -153,6 +176,9 @@ pub(super) fn index_pack(
             out
         },
     );
+    if let Some(memo) = &stored_memo {
+        run.report.memo_runs.extend(memo.take_runs());
+    }
     run.report.graph_cache_enabled = request.graph_cache.is_some();
     run.report.root_reuse_enabled = reuse_roots;
     let mut stages = StageLog::new();
@@ -458,7 +484,9 @@ fn build_shard(
 ) -> Result<ShardOutput, ScippyError> {
     let mut report = IndexReport::default();
     let mut engine = BindingEngine::new(cx.pack.id(), cx.analysis, compiled, cx.cache)?;
-    if cx.request.memo.is_some() {
+    if let Some(memo) = &cx.request.memo
+        && (!memo.is_persistent() || engine.cache_is_on())
+    {
         engine.record_for_memo(cx.analysis);
     }
     // The files of the shard come first, then the code that the shard imports from other shards.
