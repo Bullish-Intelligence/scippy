@@ -7,12 +7,13 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use scippy_core::{
-    AnalysisDocument, AnalysisSnapshot, Bound, INCOMPLETE_CODES, ReferenceKind, ReferenceOutcome,
-    ScippyError,
+    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisSnapshot, Bound, INCOMPLETE_CODES,
+    ReferenceKind, ReferenceOutcome, ScippyError,
 };
 use sha2::{Digest, Sha256};
 
 use crate::identity::{Family, IdSource, IdentityOptions, IdentityStore};
+use crate::publish_incremental::{apply_incremental, file_digests, group_facts, plan_incremental};
 use crate::publish_key::{KeyContext, publish_key};
 use crate::rebind::{
     RebindInput, RebindReport, items_meta_key, orphan_children_of_orphans, rebind, rebind_not_last,
@@ -55,16 +56,16 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// One row of the `file` table.
-struct FileRow<'a> {
-    pack: Option<&'a str>,
-    language: Option<&'a str>,
-    status: &'a str,
-    reason: Option<&'a str>,
-    sha256: Option<&'a str>,
-    size: Option<i64>,
-    real_path: Option<&'a str>,
+pub(crate) struct FileRow<'a> {
+    pub(crate) pack: Option<&'a str>,
+    pub(crate) language: Option<&'a str>,
+    pub(crate) status: &'a str,
+    pub(crate) reason: Option<&'a str>,
+    pub(crate) sha256: Option<&'a str>,
+    pub(crate) size: Option<i64>,
+    pub(crate) real_path: Option<&'a str>,
     /// The file on disk differs from the content that the run indexed.
-    stale: bool,
+    pub(crate) stale: bool,
 }
 
 /// One row of the input manifest, as the digest sees it.
@@ -106,13 +107,13 @@ fn input_digest(s: &AnalysisSnapshot, key: &str, manifest: &[ManifestRow<'_>]) -
 }
 
 /// The symbols of one publish, by the key that the database enforces.
-struct Symbols {
-    ids: HashMap<(Option<i64>, String), i64>,
+pub(crate) struct Symbols {
+    pub(crate) ids: HashMap<(Option<i64>, String), i64>,
 }
 
 impl Symbols {
     /// Add a symbol with its data. The first record of a symbol wins.
-    fn insert(
+    pub(crate) fn insert(
         &mut self,
         tx: &Transaction<'_>,
         file: Option<i64>,
@@ -144,7 +145,7 @@ impl Symbols {
     /// The id of a symbol that a fact names. A symbol that no record declares gets a row with
     /// the kind `Unspecified`, so every fact keeps its target. `file` is the document of the
     /// fact. A global symbol that no document defines is external.
-    fn of_fact(
+    pub(crate) fn of_fact(
         &mut self,
         tx: &Transaction<'_>,
         file: i64,
@@ -159,7 +160,7 @@ impl Symbols {
     }
 }
 
-fn scip_local(symbol: &str) -> bool {
+pub(crate) fn scip_local(symbol: &str) -> bool {
     symbol.starts_with("local ")
 }
 
@@ -170,7 +171,7 @@ type PreviousFiles = (String, BTreeMap<String, String>);
 type Location = (i64, u32, u32);
 
 /// A reference row and its target, by location.
-type Located = HashMap<Location, (i64, Option<i64>)>;
+pub(crate) type Located = HashMap<Location, (i64, Option<i64>)>;
 
 /// Publish with foreign key enforcement off, then turn it on again.
 ///
@@ -188,7 +189,14 @@ pub(crate) fn publish(
     db.execute_batch("PRAGMA foreign_keys=OFF;")
         .map_err(storage)?;
     // The transaction of `publish_facts` ends before this line, with a commit or a rollback.
-    let result = publish_facts(db, s, o, identity);
+    let mut fell_back = false;
+    let mut result = publish_facts(db, s, o, identity, true, &mut fell_back);
+    if fell_back && result.is_err() {
+        // The incremental publish failed on its own rows, before the identity store bound
+        // anything. The full publish writes every row again, so it either succeeds or reports
+        // the real cause. The failed transaction has rolled back.
+        result = publish_facts(db, s, o, identity, false, &mut fell_back);
+    }
     let restored = db.execute_batch("PRAGMA foreign_keys=ON;").map_err(storage);
     let published = result?;
     restored?;
@@ -244,11 +252,16 @@ fn create_indexes(tx: &Transaction<'_>, statements: &[String]) -> Result<(), Sci
     Ok(())
 }
 
+/// Publish one snapshot in one transaction. With `incremental`, the publish rewrites only the
+/// files whose digest differs from the stored one, when the stored revision allows it. A
+/// failure inside the incremental part sets `fell_back`, so the caller can publish in full.
 fn publish_facts(
     db: &mut Connection,
     s: &AnalysisSnapshot,
     o: &PublishOptions,
     identity: Option<(&Path, &dyn IdSource)>,
+    incremental: bool,
+    fell_back: &mut bool,
 ) -> Result<Published, ScippyError> {
     // A strict run rejects incomplete input before it opens a transaction.
     if o.strict && !s.input_complete {
@@ -261,6 +274,8 @@ fn publish_facts(
     let mut documents: Vec<&AnalysisDocument> = s.documents.iter().collect();
     documents.sort_by(|a, b| a.path.cmp(&b.path));
     let rows = collect_file_rows(s, &documents);
+    let grouped = group_facts(s, &rows)?;
+    let digests = file_digests(&rows, &documents, &grouped);
     let manifest = manifest_of(&rows);
     let digest = input_digest(s, &key, &manifest);
     let facts_key = publish_key(
@@ -311,50 +326,89 @@ fn publish_facts(
     }
     let revision = next_revision(&tx)?;
     let mark = stages.start();
-    clear_facts(&tx, s)?;
-    stages.add("clear", mark);
+    let plan = if incremental {
+        plan_incremental(&tx, s, &rows, &digests)?
+    } else {
+        None
+    };
+    stages.add("plan", mark);
+    let applied = plan.is_some();
+    #[cfg(test)]
+    crate::publish_incremental::LAST_INCREMENTAL.with(|m| m.set(Some(applied)));
+    if let Some(plan) = plan {
+        // Any failure from here to the check falls back to a full publish.
+        if let Err(error) = apply_incremental(
+            &tx,
+            s,
+            &rows,
+            &documents,
+            &digests,
+            &grouped,
+            &plan,
+            &mut stages,
+        ) {
+            *fell_back = true;
+            return Err(error);
+        }
+    }
+    if !applied {
+        let mark = stages.start();
+        clear_facts(&tx, s)?;
+        stages.add("clear", mark);
+        let mark = stages.start();
+        let dropped = drop_secondary_indexes(&tx)?;
+        insert_support_inputs(&tx, s)?;
+        let files = insert_files(&tx, &rows, &digests)?;
+        let mut symbols = insert_symbols(&tx, s, &documents, &files)?;
+        insert_sites(&tx, &documents, &files, &mut symbols)?;
+        let imports = insert_occurrences_and_edges(&tx, &documents, &files, &mut symbols)?;
+        let located = insert_references(
+            &tx,
+            s.references.iter(),
+            &files,
+            &mut symbols,
+            &imports,
+            s.references.len(),
+        )?;
+        insert_edges(&tx, s.edges.iter(), &files, &mut symbols, &located)?;
+        insert_diagnostics(&tx, s)?;
+        stages.add("inserts", mark);
+        let mark = stages.start();
+        create_indexes(&tx, &dropped)?;
+        stages.add("indexes", mark);
+        let mark = stages.start();
+        derive_file_reference(&tx, false)?;
+        stages.add("derive", mark);
+    }
     let mark = stages.start();
-    let dropped = drop_secondary_indexes(&tx)?;
-    insert_support_inputs(&tx, s)?;
-    let files = insert_files(&tx, &rows)?;
-    let mut symbols = insert_symbols(&tx, s, &documents, &files)?;
-    insert_sites(&tx, &documents, &files, &mut symbols)?;
-    let imports = insert_occurrences_and_edges(&tx, &documents, &files, &mut symbols)?;
-    let located = insert_references(&tx, s, &files, &mut symbols, &imports)?;
-    insert_edges(&tx, s, &files, &mut symbols, &located)?;
-    insert_diagnostics(&tx, s)?;
-    stages.add("inserts", mark);
-    let mark = stages.start();
-    create_indexes(&tx, &dropped)?;
-    stages.add("indexes", mark);
-    let mark = stages.start();
-    derive_file_reference(&tx)?;
-    stages.add("derive", mark);
-    let mark = stages.start();
-    let (input_complete, analysis_exact) = check_flags(&tx, s)?;
-
-    // The revision row. Older revisions go.
-    insert_revision(
-        &tx,
-        &RevisionRow {
-            revision,
-            digest: &digest,
-            publish_key: &facts_key,
-            tool_version: &s.tool_version,
-            input_complete,
-            analysis_exact,
-            strict: o.strict,
-            project_root_only: s.project_root_only,
-            roots_links_only: s.roots_links_only,
-            scip_sha256: &scip_sha256,
-            scip_size: s.scip.len() as i64,
-        },
-    )?;
-
-    // The identity store locks after the facts store. It commits first. When the facts commit
-    // fails, the next publish finds the store bound to this input and binds nothing again.
-    check_foreign_keys(&tx)?;
+    let checked = check_flags(&tx, s).and_then(|flags| {
+        insert_revision(
+            &tx,
+            &RevisionRow {
+                revision,
+                digest: &digest,
+                publish_key: &facts_key,
+                tool_version: &s.tool_version,
+                input_complete: flags.0,
+                analysis_exact: flags.1,
+                strict: o.strict,
+                project_root_only: s.project_root_only,
+                roots_links_only: s.roots_links_only,
+                scip_sha256: &scip_sha256,
+                scip_size: s.scip.len() as i64,
+            },
+        )?;
+        // The identity store locks after the facts store. It commits first. When the facts
+        // commit fails, the next publish finds the store bound to this input and binds nothing
+        // again.
+        check_foreign_keys(&tx)
+    });
+    if let Err(error) = checked {
+        *fell_back |= applied;
+        return Err(error);
+    }
     stages.add("check", mark);
+
     let mark = stages.start();
     let rebinding = match identity {
         Some((path, ids)) => Some(rebind_identity(s, o, &key, &digest, previous, path, ids)?),
@@ -486,6 +540,14 @@ fn clear_facts(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), ScippyE
         tx.execute(&format!("DELETE FROM {table}"), [])
             .map_err(storage)?;
     }
+    insert_root_members(tx, s)
+}
+
+/// The roots of the run. The project root has the empty path.
+pub(crate) fn insert_root_members(
+    tx: &Transaction<'_>,
+    s: &AnalysisSnapshot,
+) -> Result<(), ScippyError> {
     for member in std::iter::once("").chain(s.shards.iter().map(String::as_str)) {
         tx.execute(
             "INSERT OR IGNORE INTO root_member (path) VALUES (?1)",
@@ -498,7 +560,7 @@ fn clear_facts(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), ScippyE
 
 /// The file rows. A lost file has a row with its status. A document without a lost record is
 /// indexed. A document that has a lost record keeps its facts under the row of the lost file.
-fn collect_file_rows<'a>(
+pub(crate) fn collect_file_rows<'a>(
     s: &'a AnalysisSnapshot,
     documents: &[&'a AnalysisDocument],
 ) -> BTreeMap<&'a str, FileRow<'a>> {
@@ -545,7 +607,10 @@ fn collect_file_rows<'a>(
     rows
 }
 
-fn insert_support_inputs(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), ScippyError> {
+pub(crate) fn insert_support_inputs(
+    tx: &Transaction<'_>,
+    s: &AnalysisSnapshot,
+) -> Result<(), ScippyError> {
     for input in &s.support_inputs {
         tx.prepare_cached(
             "INSERT INTO support_input (path, real_path, sha256) VALUES (?1, ?2, ?3)",
@@ -560,12 +625,27 @@ fn insert_support_inputs(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(
 fn insert_files<'a>(
     tx: &Transaction<'_>,
     rows: &BTreeMap<&'a str, FileRow<'a>>,
+    digests: &HashMap<&'a str, String>,
 ) -> Result<HashMap<&'a str, i64>, ScippyError> {
     let mut files: HashMap<&str, i64> = HashMap::with_capacity(rows.len());
     for (path, row) in rows {
+        insert_file(tx, path, row, &digests[path])?;
+        files.insert(path, tx.last_insert_rowid());
+    }
+    Ok(files)
+}
+
+/// Insert one file row.
+pub(crate) fn insert_file(
+    tx: &Transaction<'_>,
+    path: &str,
+    row: &FileRow<'_>,
+    digest: &str,
+) -> Result<(), ScippyError> {
+    {
         tx.prepare_cached(
-            "INSERT INTO file (path, pack, language, status, reason, sha256, size, real_path, stale)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO file (path, pack, language, status, reason, sha256, size, real_path, stale, digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .and_then(|mut st| {
             st.execute(params![
@@ -578,12 +658,12 @@ fn insert_files<'a>(
                 row.size,
                 row.real_path,
                 row.stale,
+                digest,
             ])
         })
         .map_err(storage)?;
-        files.insert(path, tx.last_insert_rowid());
     }
-    Ok(files)
+    Ok(())
 }
 
 /// The input manifest for the digest, in the order of the file rows.
@@ -598,6 +678,22 @@ fn manifest_of<'a>(rows: &BTreeMap<&'a str, FileRow<'a>>) -> Vec<ManifestRow<'a>
         .collect()
 }
 
+/// The symbols that the documents declare.
+pub(crate) fn insert_declared_symbols(
+    tx: &Transaction<'_>,
+    documents: &[&AnalysisDocument],
+    files: &HashMap<&str, i64>,
+    symbols: &mut Symbols,
+) -> Result<(), ScippyError> {
+    for d in documents {
+        let file = files[d.path.as_str()];
+        for info in &d.symbols {
+            symbols.insert(tx, Some(file), &info.symbol, &info.kind, &info.display_name)?;
+        }
+    }
+    Ok(())
+}
+
 /// Symbols that the documents declare, then the external symbols.
 fn insert_symbols(
     tx: &Transaction<'_>,
@@ -608,12 +704,7 @@ fn insert_symbols(
     let mut symbols = Symbols {
         ids: HashMap::new(),
     };
-    for d in documents {
-        let file = files[d.path.as_str()];
-        for info in &d.symbols {
-            symbols.insert(tx, Some(file), &info.symbol, &info.kind, &info.display_name)?;
-        }
-    }
+    insert_declared_symbols(tx, documents, files, &mut symbols)?;
     for info in &s.external_symbols {
         if scip_local(&info.symbol) {
             return Err(ScippyError::Storage(format!(
@@ -628,7 +719,7 @@ fn insert_symbols(
 
 /// The definition sites of each document. A site names its container by index in the sites of
 /// its document. The insert runs in two passes, so a container row exists before a site names it.
-fn insert_sites(
+pub(crate) fn insert_sites(
     tx: &Transaction<'_>,
     documents: &[&AnalysisDocument],
     files: &HashMap<&str, i64>,
@@ -681,7 +772,7 @@ fn insert_sites(
 
 /// Occurrences and the edges that the declarations carry. An import occurrence marks the
 /// reference at the same span as an import reference. Return the import occurrences.
-fn insert_occurrences_and_edges(
+pub(crate) fn insert_occurrences_and_edges(
     tx: &Transaction<'_>,
     documents: &[&AnalysisDocument],
     files: &HashMap<&str, i64>,
@@ -733,15 +824,16 @@ fn insert_occurrences_and_edges(
 
 /// References, the candidates of the ambiguous ones, and the import edges. Return a map from
 /// a reference location to its row and its target.
-fn insert_references(
+pub(crate) fn insert_references<'r>(
     tx: &Transaction<'_>,
-    s: &AnalysisSnapshot,
+    references: impl Iterator<Item = &'r AnalysisReference>,
     files: &HashMap<&str, i64>,
     symbols: &mut Symbols,
     imports: &HashSet<(i64, u32, u32, i64)>,
+    count: usize,
 ) -> Result<Located, ScippyError> {
-    let mut located: Located = HashMap::with_capacity(s.references.len());
-    for r in &s.references {
+    let mut located: Located = HashMap::with_capacity(count);
+    for r in references {
         let file = *files.get(r.path.as_str()).ok_or_else(|| {
             ScippyError::Storage(format!(
                 "a reference lies in {:?}, which is not a document",
@@ -807,14 +899,14 @@ fn insert_references(
 
 /// The edges that the run gave: inheritance, links, and embeds. An edge names its references
 /// by location.
-fn insert_edges(
+pub(crate) fn insert_edges<'e>(
     tx: &Transaction<'_>,
-    s: &AnalysisSnapshot,
+    edges: impl Iterator<Item = &'e AnalysisEdge>,
     files: &HashMap<&str, i64>,
     symbols: &mut Symbols,
     located: &Located,
 ) -> Result<(), ScippyError> {
-    for e in &s.edges {
+    for e in edges {
         let file = *files.get(e.path.as_str()).ok_or_else(|| {
             ScippyError::Storage(format!("an edge lies in {:?}, which is not a file", e.path))
         })?;
@@ -862,7 +954,10 @@ fn insert_edges(
     Ok(())
 }
 
-fn insert_diagnostics(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), ScippyError> {
+pub(crate) fn insert_diagnostics(
+    tx: &Transaction<'_>,
+    s: &AnalysisSnapshot,
+) -> Result<(), ScippyError> {
     for d in &s.diagnostics {
         tx.prepare_cached(
             "INSERT INTO diagnostic (severity, stage, code, message, path, start, end)
@@ -884,25 +979,37 @@ fn insert_diagnostics(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), 
     Ok(())
 }
 
-/// The relation. It follows from the facts in the same transaction.
-fn derive_file_reference(tx: &Transaction<'_>) -> Result<(), ScippyError> {
+/// The relation. It follows from the facts in the same transaction. With `scope`, it derives
+/// the rows of the files in the temporary table `changed_file` only. The rows of one file
+/// follow from the rows of that file and from the `local` flag of the symbols that they name,
+/// and the flag follows from the name of a symbol.
+pub(crate) fn derive_file_reference(tx: &Transaction<'_>, scope: bool) -> Result<(), ScippyError> {
+    let (edge_scope, reference_scope) = if scope {
+        (
+            "AND file_id IN (SELECT id FROM temp.changed_file)",
+            "AND r.file_id IN (SELECT id FROM temp.changed_file)",
+        )
+    } else {
+        ("", "")
+    };
     // The query reads the same facts as the view `support`, and it gives the same rows. The view
     // asks for each reference whether an edge of a kind names it. That costs four index lookups
     // for each of the references. This query finds the link and embed edges once, in a small
     // temporary table. A test compares the rows with the rows that the view gives.
-    tx.execute_batch(
+    tx.execute_batch(&format!(
         "CREATE TEMP TABLE support_edge (rid INTEGER PRIMARY KEY, kind TEXT NOT NULL) WITHOUT ROWID;
          INSERT INTO support_edge
            SELECT rid, max(kind) FROM (
              SELECT reference_id AS rid, kind FROM edge
-               WHERE kind IN ('link','embed') AND reference_id IS NOT NULL
+               WHERE kind IN ('link','embed') AND reference_id IS NOT NULL {edge_scope}
              UNION ALL
              SELECT anchor_reference_id, kind FROM edge
-               WHERE kind IN ('link','embed') AND anchor_reference_id IS NOT NULL)
-           GROUP BY rid;",
-    )
+               WHERE kind IN ('link','embed') AND anchor_reference_id IS NOT NULL {edge_scope})
+           GROUP BY rid;"
+    ))
     .map_err(storage)?;
     tx.execute(
+        &format!(
         "INSERT INTO file_reference (file_id, target_id, kind, supports, limited)
          SELECT r.file_id, r.target_id,
            CASE WHEN e.kind IS NOT NULL THEN e.kind
@@ -912,10 +1019,11 @@ fn derive_file_reference(tx: &Transaction<'_>) -> Result<(), ScippyError> {
            count(*), count(r.limited)
          FROM reference r JOIN symbol t ON t.id = r.target_id
          LEFT JOIN support_edge e ON e.rid = r.id
-         WHERE r.outcome = 'resolved' AND t.local = 0
+         WHERE r.outcome = 'resolved' AND t.local = 0 {reference_scope}
            AND NOT EXISTS (SELECT 1 FROM occurrence o WHERE o.file_id = r.file_id AND o.start = r.start
                            AND o.end = r.end AND o.symbol_id = r.target_id AND o.role = 'definition')
-         GROUP BY r.file_id, r.target_id, support_kind",
+         GROUP BY r.file_id, r.target_id, support_kind"
+        ),
         [],
     )
     .map_err(storage)?;

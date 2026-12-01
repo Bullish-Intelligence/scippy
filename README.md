@@ -230,9 +230,9 @@ rebuilds it.
   root. The shards of a run are recorded in `root_member` and rewritten on each publish.
   A run on another project root fails and keeps the database. Add `--replace-root-set` to
   replace the root set. `--project-root-only` and `--roots-links-only` do not change the key, so a run with a flag and
-  a run without it share one database. The next run rewrites `root_member` and all facts.
-- A publish replaces all facts and commits one revision. The database keeps the latest
-  revision only. The revision holds the input digest, the tool version, the SHA-256 of the SCIP
+  a run without it share one database. The next run rewrites `root_member`.
+- A publish commits one revision, in one transaction. The database keeps the latest
+  revision only. A publish rewrites only the rows of the files that changed (see below). The revision holds the input digest, the tool version, the SHA-256 of the SCIP
   bytes, the publish key, and the flags `input_complete`, `analysis_exact`, `strict`, `project_root_only`, and `roots_links_only`.
 - A run with no change keeps the previous revision. The publish key is a SHA-256 of everything that
   a publish writes: the facts of the snapshot (documents, occurrences, symbols, sites, references,
@@ -283,6 +283,19 @@ rebuilds it.
 - A database with an older format version is dropped and rebuilt. A database with a newer
   version is refused.
 - `index_project_with_snapshot` returns the structured snapshot to a Rust caller.
+- A publish rewrites only the files that changed. Each `file` row holds a digest: a SHA-256 over all
+  that the snapshot says about the file (its file row with the content hash, its document, its
+  references with their resolved targets, and its edges). The publish compares the new digests
+  with the stored ones. It deletes and inserts the rows of the changed, added, and removed files
+  only, and it derives `file_reference` for those files only. It rewrites the global symbols by
+  name, so a symbol keeps its row when a file that names it stays. It rewrites the diagnostics,
+  the support files, and `root_member` in full, because they are small. The result equals the
+  result of a full publish of the same snapshot, apart from the row ids. The publish runs in full
+  when the database is new, when the tool version differs from the stored revision, or when more
+  than 16 files and more than a third of all files change (a full publish builds the secondary
+  indexes once, which costs less for a large change). An error inside the incremental part rolls
+  it back and runs the full publish. The digest of a file covers its references, so a change of
+  file B that moves a reference in file A shows in A: the publish needs no dependency tracking.
 
 Every run publishes, with a status for each file. The `file` table is the input manifest:
 
@@ -356,8 +369,8 @@ and exits with code 3 when there is any.
 `--project-root-only` limits the run to the project root (see the Loci pack above). The revision
 records it as `project_root_only`, and the options of the run (so the input digest) carry it.
 `index --json` prints it as `value.project_root_only`, and `metalayer show --json` prints it as
-`value.project_root_only`. The storage format version is 14 (it was 13): it adds the column
-`revision.publish_key`. A run with an older database rebuilds it.
+`value.project_root_only`. The storage format version is 15 (it was 14): it adds the column
+`file.digest`. A run with an older database rebuilds it.
 
 `--roots-links-only` works the same way: the revision records it as `roots_links_only`, the
 options of the run (so the input digest) carry it, and `index --json` and `metalayer show --json`
@@ -844,7 +857,7 @@ The same variable prints the time of the other parts of a run. The label shows t
 - `stage native-PACK NAME`: the steps of a native pack inside its step: `read_sources`, `analyze`, `identities`, and `reconcile_build`.
 - `stage loci-extra-files listing` and `stage loci-analyze NAME`: the steps of the Loci pack: `settings`, `classify`, `analyze_notes`, `vault_new`, and `build_output`. The step `resolve` is the time of the link resolution. It is part of `build_output`.
 - `stage snapshot NAME`: `documents`, `sort_and_flags`, and `encode_scip`.
-- `stage publish NAME`: `open`, then `key` (the publish key), `begin`, `prepare`, `clear`, `inserts`, `indexes` (the build of the secondary indexes), `derive` (the relation `file_reference`), `check`, `rebind`, and `commit`. A skipped publish has `key`, `begin`, `prepare`, `rebind`, and `commit` only.
+- `stage publish NAME`: `open`, then `key` (the publish key and the digest of each file), `begin`, `prepare`, `plan` (the choice between an incremental and a full publish), then either `clear`, `inserts`, `indexes` (the build of the secondary indexes), and `derive` (the relation `file_reference`), or, for an incremental publish, `delta_delete`, `delta_symbols`, `delta_insert`, and `derive`. Then `check`, `rebind`, and `commit`. A skipped publish has `key`, `begin`, `prepare`, `rebind`, and `commit` only.
 - `stage index NAME`: the steps of `scippy index` with a database: `index_project`, `strict_check`, `publish`, and `write_scip`.
 
 A step of a part that holds a loop adds the time of its calls. The timers cost one branch when the variable is not set.

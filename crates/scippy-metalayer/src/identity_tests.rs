@@ -76,7 +76,7 @@ fn open_creates_the_tables_and_stamps_the_file() {
 
 #[test]
 fn the_schema_versions_are_known() {
-    assert_eq!(SCHEMA_VERSION, 14);
+    assert_eq!(SCHEMA_VERSION, 15);
     assert_eq!(IDENTITY_VERSION, 1);
 }
 

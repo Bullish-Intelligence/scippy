@@ -17,19 +17,19 @@ use crate::schema::SCHEMA_VERSION;
 const KEY_VERSION: u32 = 1;
 
 /// A SHA-256 over typed, length-prefixed fields, so no field value can imitate another.
-struct Fields(Sha256);
+pub(crate) struct Fields(pub(crate) Sha256);
 
 impl Fields {
-    fn bytes(&mut self, value: &[u8]) {
+    pub(crate) fn bytes(&mut self, value: &[u8]) {
         self.0.update((value.len() as u64).to_le_bytes());
         self.0.update(value);
     }
 
-    fn text(&mut self, value: &str) {
+    pub(crate) fn text(&mut self, value: &str) {
         self.bytes(value.as_bytes());
     }
 
-    fn maybe(&mut self, value: Option<&str>) {
+    pub(crate) fn maybe(&mut self, value: Option<&str>) {
         match value {
             Some(value) => {
                 self.0.update([1]);
@@ -39,11 +39,11 @@ impl Fields {
         }
     }
 
-    fn number(&mut self, value: u64) {
+    pub(crate) fn number(&mut self, value: u64) {
         self.0.update(value.to_le_bytes());
     }
 
-    fn span(&mut self, value: Option<(u32, u32)>) {
+    pub(crate) fn span(&mut self, value: Option<(u32, u32)>) {
         match value {
             Some((start, end)) => {
                 self.0.update([1]);
@@ -54,11 +54,11 @@ impl Fields {
         }
     }
 
-    fn flag(&mut self, value: bool) {
+    pub(crate) fn flag(&mut self, value: bool) {
         self.0.update([u8::from(value)]);
     }
 
-    fn list(&mut self, values: &[String]) {
+    pub(crate) fn list(&mut self, values: &[String]) {
         self.number(values.len() as u64);
         for value in values {
             self.text(value);
@@ -67,7 +67,7 @@ impl Fields {
 
     /// A symbol record. The key leaves out `decl`: the identity store reads it, and the
     /// facts do not.
-    fn symbol(&mut self, symbol: &AnalysisSymbol) {
+    pub(crate) fn symbol(&mut self, symbol: &AnalysisSymbol) {
         let AnalysisSymbol {
             symbol,
             kind,
@@ -84,7 +84,7 @@ impl Fields {
     }
 
     /// A document. The key holds the size of the source and its hash, not the text.
-    fn document(&mut self, document: &AnalysisDocument) {
+    pub(crate) fn document(&mut self, document: &AnalysisDocument) {
         let AnalysisDocument {
             path,
             language,
@@ -143,7 +143,7 @@ impl Fields {
         }
     }
 
-    fn lost_file(&mut self, file: &AnalysisFile) {
+    pub(crate) fn lost_file(&mut self, file: &AnalysisFile) {
         let AnalysisFile {
             path,
             pack,
@@ -160,7 +160,7 @@ impl Fields {
         self.maybe(sha256.as_deref());
     }
 
-    fn reference(&mut self, reference: &AnalysisReference) {
+    pub(crate) fn reference(&mut self, reference: &AnalysisReference) {
         let AnalysisReference {
             path,
             start,
@@ -194,7 +194,7 @@ impl Fields {
         self.maybe(kind.map(scippy_core::ReferenceKind::code));
     }
 
-    fn edge(&mut self, edge: &AnalysisEdge) {
+    pub(crate) fn edge(&mut self, edge: &AnalysisEdge) {
         let AnalysisEdge {
             kind,
             path,
@@ -219,7 +219,7 @@ impl Fields {
         self.maybe(anchor_state.as_deref());
     }
 
-    fn diagnostic(&mut self, diagnostic: &AnalysisDiagnostic) {
+    pub(crate) fn diagnostic(&mut self, diagnostic: &AnalysisDiagnostic) {
         let AnalysisDiagnostic {
             severity,
             stage,
@@ -236,7 +236,7 @@ impl Fields {
         self.text(message);
     }
 
-    fn input(&mut self, input: &AnalysisInput) {
+    pub(crate) fn input(&mut self, input: &AnalysisInput) {
         let AnalysisInput {
             path,
             real_path,

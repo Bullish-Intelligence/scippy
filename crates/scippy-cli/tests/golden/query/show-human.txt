@@ -13,7 +13,7 @@ strict  false
 project_root_only  false
 roots_links_only  false
 position_encoding  utf8-byte
-schema_version  14
+schema_version  15
 files  failed=0 indexed=11 shadowed=0 skipped=1
 symbols  27
 references  ambiguous=2 bounded=0 resolved=18 unresolved=5

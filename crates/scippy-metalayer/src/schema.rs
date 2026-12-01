@@ -9,7 +9,7 @@ use scippy_core::ScippyError;
 /// Marks a database file as a Scippy read model. The bytes spell "SCPY".
 pub(crate) const APPLICATION_ID: i32 = 0x5343_5059;
 /// The storage format version that this code reads and writes.
-pub const SCHEMA_VERSION: i32 = 14;
+pub const SCHEMA_VERSION: i32 = 15;
 /// The SHA-256 of `DDL` for each version that shipped, oldest first. The last entry is the
 /// current version. A change of `DDL` needs a new entry with a higher `SCHEMA_VERSION`: the
 /// test `the_ddl_hash_follows_the_version` fails otherwise. Never edit an old entry.
@@ -46,6 +46,10 @@ pub(crate) const DDL_HISTORY: &[(i32, &str)] = &[
     (
         14,
         "5d8d38af025fa59f6fff48971dd6aa274399fdfd7526f639e107e85a5b8102c2",
+    ),
+    (
+        15,
+        "3347b921a0fbe0ff979574b0e87d7ea17d3785627eda69fca643ac9f30a96650",
     ),
 ];
 
@@ -93,6 +97,10 @@ CREATE TABLE file (
   sha256 TEXT, size INTEGER,
   real_path TEXT,
   stale INTEGER NOT NULL DEFAULT 0 CHECK (stale IN (0,1)),
+  -- The digest of all that the snapshot says about this file: this row, its document, its
+  -- references, and its edges. An incremental publish keeps the rows of a file whose digest
+  -- did not change.
+  digest TEXT NOT NULL,
   UNIQUE (path),
   CHECK ((status = 'indexed') = (reason IS NULL))
 );

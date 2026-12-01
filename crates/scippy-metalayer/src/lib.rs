@@ -7,6 +7,7 @@
 mod identity;
 mod index_run;
 mod publish;
+mod publish_incremental;
 mod publish_key;
 mod query;
 mod read;
@@ -128,6 +129,8 @@ impl Metalayer {
 mod identity_ops_tests;
 #[cfg(test)]
 mod identity_tests;
+#[cfg(test)]
+mod publish_incremental_tests;
 #[cfg(test)]
 mod rebind_note_tests;
 #[cfg(test)]
