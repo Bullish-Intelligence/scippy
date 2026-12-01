@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
 ### Changed
 
 - Root reuse is now on by default. Before, it needed `--reuse-unchanged-roots`. A run with the graph cache on saves the output of each root and takes it again when the fingerprint matches. A warm run with no change took 38.8 s with the flag off and 5.4 s with it on. The output is the same with reuse on or off, byte for byte. A run with no graph cache (`--no-graph-cache`) indexes every root, as before, and prints no `roots:` line. Add `--no-reuse-unchanged-roots` to index every root with the graph cache on. The old flag `--reuse-unchanged-roots` is still accepted and changes nothing. In the library, `IndexRequest::reuse_unchanged_roots` is now `true` by default. It has an effect only when `graph_cache` is set. A run with a `Session` memo never reuses a root, because a reused root would skip the resolution that fills the memo. A run that reuses roots now prints `roots: N reused, M indexed` in the text report, and `index --json` has `value.root_reuse`.
