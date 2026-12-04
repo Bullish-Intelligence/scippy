@@ -1,23 +1,18 @@
-//! Strict by selection: which lost input lies inside a selection of paths.
+//! Strict by selection: which lost input overlaps a selection of paths.
 //!
 //! `input_complete` stays one bit for the whole run. A reader that needs only some paths asks a
-//! narrower question: did the run lose input that its selection needs? The answer has two parts.
-//!
-//! - A lost file (status `skipped` or `failed`) lies inside the selection when its path does.
-//! - A diagnostic that makes the run incomplete applies to the selection when its path lies
-//!   inside it. These are the diagnostics with the severity `error` and the codes in
-//!   `INCOMPLETE_CODES`.
-//!
-//! A diagnostic that has no path cannot be placed. It applies to every selection, so the check
-//! refuses. A silent pass would hide a loss that might lie inside the selection.
+//! narrower question: did the run lose input that its selection needs? The core function
+//! `lost_inside` answers it for a list of losses. A loss at a path overlaps the selection when
+//! either path is a prefix of the other, by whole segments. A loss of the whole run overlaps
+//! every selection, so the check refuses. A silent pass would hide a loss that might lie inside
+//! the selection.
 //!
 //! A selection is a list of path prefixes. A prefix matches whole path segments: `1_Projects`
 //! matches `1_Projects/a.md` and does not match `1_Projects2/a.md`.
 
-use scippy_core::{AnalysisSnapshot, INCOMPLETE_CODES, ScippyError};
+use scippy_core::{AnalysisSnapshot, InputLoss, ScippyError, lost_inside};
 
 use crate::View;
-use crate::records::FileStatus;
 
 /// A selection of project-relative path prefixes. It is never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,71 +56,46 @@ impl Scope {
     pub fn prefixes(&self) -> &[String] {
         &self.prefixes
     }
-
-    /// Say whether a project-relative path lies inside the selection.
-    pub fn contains(&self, path: &str) -> bool {
-        self.prefixes.iter().any(|p| {
-            p.is_empty()
-                || path == p
-                || path
-                    .strip_prefix(p.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
-    }
 }
 
-/// A lost file inside the selection.
+/// A loss that overlaps the selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScopeFile {
-    pub path: String,
-    pub status: String,
-    pub reason: String,
-}
-
-/// A diagnostic that makes the run incomplete and applies to the selection.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScopeDiagnostic {
-    pub code: String,
-    /// `None` when the diagnostic has no path. It then applies to every selection.
+pub struct ScopeLoss {
+    /// `None` for a loss of the whole run. It overlaps every selection.
     pub path: Option<String>,
-    pub message: String,
+    pub reason: String,
 }
 
 /// The result of the check for one selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopeResult {
     pub prefixes: Vec<String>,
-    pub lost_files: Vec<ScopeFile>,
-    pub diagnostics: Vec<ScopeDiagnostic>,
+    pub losses: Vec<ScopeLoss>,
 }
 
 impl ScopeResult {
     /// True when the run lost nothing that the selection needs.
     pub fn complete(&self) -> bool {
-        self.lost_files.is_empty() && self.diagnostics.is_empty()
+        self.losses.is_empty()
     }
 
-    /// The count of diagnostics that have no path.
+    /// The count of losses that have no path.
     pub fn pathless(&self) -> usize {
-        self.diagnostics.iter().filter(|d| d.path.is_none()).count()
+        self.losses.iter().filter(|l| l.path.is_none()).count()
     }
 
-    /// The lines of a refusal. Each lost file and each diagnostic has one line.
+    /// The lines of a refusal. Each loss has one line.
     pub fn lines(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for f in &self.lost_files {
-            out.push(format!("lost file {} ({}: {})", f.path, f.status, f.reason));
-        }
-        for d in &self.diagnostics {
-            match &d.path {
-                Some(path) => out.push(format!("{} at {path}: {}", d.code, d.message)),
-                None => out.push(format!(
-                    "{} with no path (it applies to every selection): {}",
-                    d.code, d.message
-                )),
-            }
-        }
-        out
+        self.losses
+            .iter()
+            .map(|l| match &l.path {
+                Some(path) => format!("lost input at {path} ({})", l.reason),
+                None => format!(
+                    "lost input with no path (it applies to every selection) ({})",
+                    l.reason
+                ),
+            })
+            .collect()
     }
 
     /// The JSON value of the result, for `--json`.
@@ -133,96 +103,37 @@ impl ScopeResult {
         serde_json::json!({
             "prefixes": self.prefixes,
             "complete": self.complete(),
-            "lost_files": self.lost_files.iter().map(|f| serde_json::json!({
-                "path": f.path, "status": f.status, "reason": f.reason,
-            })).collect::<Vec<_>>(),
-            "diagnostics": self.diagnostics.iter().map(|d| serde_json::json!({
-                "code": d.code, "path": d.path, "message": d.message,
+            "losses": self.losses.iter().map(|l| serde_json::json!({
+                "path": l.path, "reason": l.reason,
             })).collect::<Vec<_>>(),
         })
     }
 }
 
-/// One diagnostic as the check reads it.
-struct Diag<'a> {
-    severity: &'a str,
-    code: &'a str,
-    path: Option<&'a str>,
-    message: &'a str,
-}
-
-fn evaluate<'a>(
-    scope: &Scope,
-    lost: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-    diagnostics: impl IntoIterator<Item = Diag<'a>>,
-) -> ScopeResult {
-    let mut lost_files: Vec<ScopeFile> = lost
+/// Ask the one completeness function of the core which losses overlap the selection.
+fn evaluate(scope: &Scope, losses: &[InputLoss]) -> ScopeResult {
+    let mut inside: Vec<ScopeLoss> = lost_inside(losses, scope.prefixes())
         .into_iter()
-        .filter(|(path, status, _)| matches!(*status, "skipped" | "failed") && scope.contains(path))
-        .map(|(path, status, reason)| ScopeFile {
-            path: path.to_string(),
-            status: status.to_string(),
-            reason: reason.to_string(),
+        .map(|l| ScopeLoss {
+            path: l.path().map(str::to_owned),
+            reason: l.reason.clone(),
         })
         .collect();
-    lost_files.sort_by(|a, b| a.path.cmp(&b.path));
-    let diagnostics = diagnostics
-        .into_iter()
-        .filter(|d| d.severity.eq_ignore_ascii_case("error") || INCOMPLETE_CODES.contains(&d.code))
-        .filter(|d| d.path.is_none_or(|p| scope.contains(p)))
-        .map(|d| ScopeDiagnostic {
-            code: d.code.to_string(),
-            path: d.path.map(str::to_string),
-            message: d.message.to_string(),
-        })
-        .collect();
+    inside.sort_by(|a, b| (&a.path, &a.reason).cmp(&(&b.path, &b.reason)));
     ScopeResult {
         prefixes: scope.prefixes.clone(),
-        lost_files,
-        diagnostics,
+        losses: inside,
     }
 }
 
 /// Check a snapshot of one run against a selection.
 pub fn check_snapshot(scope: &Scope, snapshot: &AnalysisSnapshot) -> ScopeResult {
-    evaluate(
-        scope,
-        snapshot
-            .lost_files
-            .iter()
-            .map(|f| (f.path.as_str(), f.status.as_str(), f.reason.as_str())),
-        snapshot.diagnostics.iter().map(|d| Diag {
-            severity: &d.severity,
-            code: &d.code,
-            path: d.file.as_deref(),
-            message: &d.message,
-        }),
-    )
+    evaluate(scope, &snapshot.lost_input)
 }
 
 /// Check the published revision that a view reads against a selection.
 pub fn check_view(scope: &Scope, view: &View<'_>) -> Result<ScopeResult, ScippyError> {
-    let files = view.files(None)?;
-    let diagnostics = view.diagnostics()?;
-    Ok(evaluate(
-        scope,
-        files
-            .iter()
-            .filter(|f| matches!(f.status, FileStatus::Skipped | FileStatus::Failed))
-            .map(|f| {
-                (
-                    f.path.as_str(),
-                    f.status.as_str(),
-                    f.reason.as_deref().unwrap_or(""),
-                )
-            }),
-        diagnostics.iter().map(|d| Diag {
-            severity: &d.severity,
-            code: &d.code,
-            path: d.path.as_deref(),
-            message: &d.message,
-        }),
-    ))
+    Ok(evaluate(scope, &view.lost_input()?))
 }
 
 #[cfg(test)]
@@ -232,11 +143,12 @@ mod tests {
     #[test]
     fn a_prefix_matches_whole_segments() {
         let scope = Scope::new(&["1_Projects/", "./notes"]).unwrap();
-        assert!(scope.contains("1_Projects/a.md"));
-        assert!(scope.contains("1_Projects"));
-        assert!(scope.contains("notes/x/y.md"));
-        assert!(!scope.contains("1_Projects2/a.md"));
-        assert!(!scope.contains("other/1_Projects/a.md"));
+        let hit = |path: &str| !evaluate(&scope, &[InputLoss::at_text(path, "x")]).complete();
+        assert!(hit("1_Projects/a.md"));
+        assert!(hit("1_Projects"));
+        assert!(hit("notes/x/y.md"));
+        assert!(!hit("1_Projects2/a.md"));
+        assert!(!hit("other/1_Projects/a.md"));
     }
 
     #[test]
@@ -245,31 +157,37 @@ mod tests {
         assert!(Scope::new(&["/abs"]).is_err());
         assert!(Scope::new(&["a/../b"]).is_err());
         assert!(Scope::new(&["a//b"]).is_err());
-        assert!(Scope::new(&["."]).unwrap().contains("any/path"));
+        let whole = Scope::new(&["."]).unwrap();
+        assert!(!evaluate(&whole, &[InputLoss::at_text("any/path", "x")]).complete());
     }
 
     #[test]
-    fn a_pathless_diagnostic_applies_to_every_selection() {
+    fn a_run_loss_applies_to_every_selection() {
         let scope = Scope::new(&["a"]).unwrap();
-        let diag = |code, path| Diag {
-            severity: "warning",
-            code,
-            path,
-            message: "m",
-        };
         let result = evaluate(
             &scope,
-            [("b/x.py", "skipped", "file-too-large")],
-            [
-                diag("non-utf8-path", None),
-                diag("manifest-error", Some("b/pyproject.toml")),
-                diag("manifest-error", Some("a/pyproject.toml")),
-                diag("root-overlap", None),
+            &[
+                InputLoss::run("non-utf8-path"),
+                InputLoss::at_text("b/pyproject.toml", "manifest-error"),
+                InputLoss::at_text("a/pyproject.toml", "manifest-error"),
+                InputLoss::at_text("b/x.py", "file-too-large"),
             ],
         );
-        assert!(result.lost_files.is_empty());
-        assert_eq!(result.diagnostics.len(), 2);
+        assert_eq!(result.losses.len(), 2);
         assert_eq!(result.pathless(), 1);
         assert!(!result.complete());
+    }
+
+    #[test]
+    fn a_selection_inside_a_lost_root_overlaps_it() {
+        let loss = [InputLoss::at_text("repo", "root-unavailable")];
+        for inside in ["repo", "repo/src", "repo/src/a.py"] {
+            let scope = Scope::new(&[inside]).unwrap();
+            assert!(!evaluate(&scope, &loss).complete(), "{inside}");
+        }
+        for outside in ["repo2", "other"] {
+            let scope = Scope::new(&[outside]).unwrap();
+            assert!(evaluate(&scope, &loss).complete(), "{outside}");
+        }
     }
 }

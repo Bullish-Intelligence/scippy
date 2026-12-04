@@ -33,10 +33,10 @@ pub(super) fn index_native_pack(
     run: &mut PackRun,
     native: &dyn NativeAnalysis,
     all_files: &[ProjectFile],
-    extra: Option<&(dyn std::any::Any + Send + Sync)>,
 ) -> Result<PackIndex, ScippyError> {
     let PackRun {
         pack,
+        prepared,
         root,
         files,
         store,
@@ -57,15 +57,14 @@ pub(super) fn index_native_pack(
     }
     stages.add("read_sources", mark);
     let mark = stages.start();
-    let output = native.analyze(&NativeInput {
+    let output = prepared.analyze(&NativeInput {
         root,
         files: all_files,
         sources: &sources,
-        extra,
-        root_mode: request.root_mode()?,
     });
     stages.add("analyze", mark);
     run.report.diagnostics.extend(output.diagnostics);
+    run.report.losses.extend(output.losses);
     if let Some(capture) = run.capture.as_deref_mut() {
         capture.edges.extend(output.links.iter().map(link_edge));
     }

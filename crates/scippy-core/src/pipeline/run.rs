@@ -5,13 +5,13 @@ use super::inputs::read_support_inputs;
 use super::native::index_native_pack;
 use super::stack::index_pack;
 use super::stagelog::StageLog;
-use super::{PackIndex, PackRoute, PackRun};
+use super::{PackIndex, PackRoute, PackRun, prepare_packs};
 use crate::IndexRequest;
 use crate::cache::CacheGate;
 use crate::emit::{self, Document, IndexData, SymbolInfo};
 use crate::error::ScippyError;
 use crate::identity::SymbolId;
-use crate::language::{Engine, IdentityFamily, LanguagePack};
+use crate::language::{Engine, IdentityFamily, LanguagePack, PreparedPack};
 use crate::project::{self, FoundFile, ProjectRelativePath, Router};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
 use crate::snapshot::{AnalysisSnapshot, Capture, RunContext};
@@ -93,7 +93,7 @@ fn collect(
     mut capture: Option<&mut Capture>,
 ) -> Result<Collected, ScippyError> {
     let mut stages = StageLog::new();
-    let mode = request.root_mode()?;
+    let mode = request.root_mode;
     // A pack that is not enabled for this project takes no part in the run.
     let languages: Vec<&dyn LanguagePack> = languages
         .iter()
@@ -101,41 +101,45 @@ fn collect(
         .filter(|p| p.enabled(&request.root))
         .collect();
     let languages = &languages[..];
+    // Prepare every enabled pack before discovery, also a pack that finds no file. A malformed
+    // configuration fails the run here, before it reads or writes any output.
+    let prepared_boxes = prepare_packs(languages, &request.root, mode)?;
+    let prepared: Vec<&dyn PreparedPack> = prepared_boxes.iter().map(|p| &**p).collect();
     let routes: Vec<PackRoute> = languages
         .iter()
-        .map(|p| PackRoute {
+        .zip(&prepared)
+        .map(|(p, prepared)| PackRoute {
             pack: *p,
-            rules: p.walk_rules(&request.root, mode),
+            rules: prepared.walk_rules(),
             mode,
         })
         .collect();
     let routers: Vec<&dyn Router> = routes.iter().map(|r| r as &dyn Router).collect();
     let mut extra_files = Vec::new();
     let mut extra_diagnostics = Vec::new();
-    let mut extra_states: Vec<Option<Box<dyn std::any::Any + Send + Sync>>> = Vec::new();
+    let mut extra_losses = Vec::new();
     let mut shards = Vec::new();
     // The names of the roots that the packs gave. A links-only run indexes no shard, but it
     // keeps the root names, so each root file has the same root as in a full run.
     let mut roots: Vec<ProjectRelativePath> = Vec::new();
     let mut aliases = Vec::new();
-    for pack in languages {
+    for pack in &prepared {
         // A project-root-only run reads no extra root, so it asks no pack for one.
         if mode.is_project_only() {
-            extra_states.push(None);
             continue;
         }
         let mark = stages.start();
-        let extra = pack.extra_files(&request.root);
+        let extra = pack.extra_files();
         stages.add("extra_files", mark);
         extra_files.extend(extra.files);
         extra_diagnostics.extend(extra.diagnostics);
+        extra_losses.extend(extra.losses);
         aliases.extend(extra.aliases);
         roots.extend(extra.shards.iter().cloned());
         // A links-only run indexes no root, so no pack with a binding engine gets a shard.
         if !mode.is_links_only() {
             shards.extend(extra.shards);
         }
-        extra_states.push(extra.state);
     }
     let mark = stages.start();
     let found = project::discover(
@@ -150,7 +154,8 @@ fn collect(
     // Hash the support files now, before any stage reads them. A file that changes during the
     // run then differs from its stored hash, and `check` reports it.
     let mark = stages.start();
-    let support_inputs = read_support_inputs(&found.root, languages, &shards, &extra_files, mode);
+    let support_inputs =
+        read_support_inputs(&found.root, languages, &prepared, &shards, &extra_files);
     stages.add("support_inputs", mark);
 
     let store = SourceStore::new(
@@ -170,9 +175,11 @@ fn collect(
         discovery_skipped: found.files_skipped,
         diagnostics: found.diagnostics,
         lost_files: found.lost,
+        losses: found.losses,
         ..Default::default()
     };
     report.diagnostics.extend(extra_diagnostics);
+    report.losses.extend(extra_losses);
     let mut documents: Vec<Document> = Vec::new();
     let mut stubs: Vec<Document> = Vec::new();
     let mut external_symbols: BTreeMap<SymbolId, SymbolInfo> = BTreeMap::new();
@@ -193,7 +200,7 @@ fn collect(
             &found.all_files,
             &store,
             request,
-            &extra_states,
+            &prepared,
             want_capture,
         )
     };
@@ -224,6 +231,7 @@ fn collect(
                 };
                 let mut run = PackRun {
                     pack: *pack,
+                    prepared: prepared[index],
                     root: &found.root,
                     files: &files,
                     store: &store,
@@ -237,12 +245,9 @@ fn collect(
                     Engine::StackGraphs(analysis) => {
                         index_pack(&mut run, analysis, &shards, &extra_files, &aliases, &cache)?
                     }
-                    Engine::Native(native) => index_native_pack(
-                        &mut run,
-                        native,
-                        &found.all_files,
-                        extra_states[index].as_deref(),
-                    )?,
+                    Engine::Native(native) => {
+                        index_native_pack(&mut run, native, &found.all_files)?
+                    }
                 };
                 stages.add(pack.id(), mark);
                 documents.extend(indexed.documents);
@@ -353,11 +358,10 @@ fn collect(
             request.resolve_limits,
             request.package_name,
             request.package_version,
-            request.project_root_only,
-            request.roots_links_only
+            mode.is_project_only(),
+            mode.is_links_only()
         ),
-        project_root_only: request.project_root_only,
-        roots_links_only: request.roots_links_only,
+        root_mode: mode,
         support_inputs,
         files: routed,
         link_targets,
@@ -420,7 +424,7 @@ fn index_beside(
     all_files: &[crate::language::ProjectFile],
     store: &SourceStore,
     request: &IndexRequest,
-    extra_states: &[Option<Box<dyn std::any::Any + Send + Sync>>],
+    prepared: &[&dyn PreparedPack],
     want_capture: bool,
 ) -> Result<BesideOut, ScippyError> {
     let mut out = BesideOut {
@@ -435,6 +439,7 @@ fn index_beside(
         let files: Vec<&FoundFile> = found_files.iter().filter(|f| f.pack == index).collect();
         let mut run = PackRun {
             pack,
+            prepared: prepared[index],
             root,
             files: &files,
             store,
@@ -444,8 +449,7 @@ fn index_beside(
             capture: out.capture.as_mut(),
         };
         let mark = out.stages.start();
-        let indexed =
-            index_native_pack(&mut run, native, all_files, extra_states[index].as_deref())?;
+        let indexed = index_native_pack(&mut run, native, all_files)?;
         out.stages.add(pack.id(), mark);
         out.packs.push((indexed, index));
     }

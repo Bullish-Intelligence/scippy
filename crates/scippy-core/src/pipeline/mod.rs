@@ -26,7 +26,7 @@ use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
 use crate::identity::SymbolId;
-use crate::language::{Engine, ExtraFile, LanguagePack, RootMode, Scope, WalkRules};
+use crate::language::{Engine, ExtraFile, LanguagePack, PreparedPack, RootMode, Scope, WalkRules};
 use crate::project::{self, FoundFile, ProjectRelativePath, Router};
 use crate::report::IndexReport;
 use crate::snapshot::{Capture, DeclRecord};
@@ -100,6 +100,8 @@ struct Declared {
 /// that the pack adds to.
 struct PackRun<'a> {
     pack: &'a dyn LanguagePack,
+    /// The configuration of the pack, read once before discovery.
+    prepared: &'a dyn PreparedPack,
     root: &'a Path,
     /// The files that the router gave to the pack.
     files: &'a [&'a FoundFile],
@@ -118,6 +120,21 @@ struct PackIndex {
     external_symbols: BTreeMap<SymbolId, SymbolInfo>,
 }
 
+/// Prepare every enabled pack for the project at `root`, in the order of `languages`.
+///
+/// The preparation runs before discovery, so a malformed configuration fails the run whatever
+/// files the project holds.
+fn prepare_packs(
+    languages: &[&dyn LanguagePack],
+    root: &Path,
+    mode: RootMode,
+) -> Result<Vec<Box<dyn PreparedPack>>, ScippyError> {
+    languages
+        .iter()
+        .map(|pack| pack.prepare(root, mode).map_err(ScippyError::Prepare))
+        .collect()
+}
+
 /// List the files that the walk of [`run`] accepts, in walk order. It reads no file content and
 /// writes nothing. `request.output` and `request.limits` act as in a run. Only the packs that
 /// are enabled for `request.root` take part.
@@ -125,17 +142,19 @@ pub fn discover_files(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
 ) -> Result<Vec<ProjectRelativePath>, ScippyError> {
-    let mode = request.root_mode()?;
+    let mode = request.root_mode;
     let languages: Vec<&dyn LanguagePack> = languages
         .iter()
         .copied()
         .filter(|p| p.enabled(&request.root))
         .collect();
+    let prepared = prepare_packs(&languages, &request.root, mode)?;
     let routes: Vec<PackRoute> = languages
         .iter()
-        .map(|p| PackRoute {
+        .zip(&prepared)
+        .map(|(p, prepared)| PackRoute {
             pack: *p,
-            rules: p.walk_rules(&request.root, mode),
+            rules: prepared.walk_rules(),
             mode,
         })
         .collect();
@@ -144,9 +163,9 @@ pub fn discover_files(
     let extra: Vec<ExtraFile> = if mode.is_project_only() {
         Vec::new()
     } else {
-        languages
+        prepared
             .iter()
-            .flat_map(|p| p.extra_files(&request.root).files)
+            .flat_map(|p| p.extra_files().files)
             .collect()
     };
     let found = project::discover(

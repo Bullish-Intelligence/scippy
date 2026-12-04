@@ -28,6 +28,16 @@ fn snapshot(vault: &Path) -> AnalysisSnapshot {
         .1
 }
 
+/// The text of the error that a run with an invalid vault gives.
+fn prepare_error(vault: &Path) -> String {
+    let out = tempfile::tempdir().unwrap();
+    let request = IndexRequest::new(vault, out.path().join("index.scip"));
+    match index_project_with_snapshot(&request, &[&PythonPack, &LociPack]) {
+        Err(error @ scippy_core::ScippyError::Prepare(_)) => error.to_string(),
+        other => panic!("expected a preparation error: {:?}", other.map(|_| ())),
+    }
+}
+
 fn walk_root(name: &str, path: &Path, extra: &str) -> String {
     format!(
         "[[root]]\nname = \"{name}\"\npath = \"{}\"\nlister = \"walk\"\n{extra}\n",
@@ -159,15 +169,8 @@ fn a_root_alias_settles_the_name_for_that_root_only() {
 #[test]
 fn an_alias_to_a_name_that_is_no_root_refuses_the_vault() {
     let ws = collision("[dependency_aliases]\nlib = \"nowhere\"\n", "");
-    let snapshot = snapshot(&ws.vault);
-    assert!(
-        snapshot
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "vault-manifest-invalid" && d.message.contains("nowhere")),
-        "{:?}",
-        snapshot.diagnostics
-    );
+    let error = prepare_error(&ws.vault);
+    assert!(error.contains("nowhere"), "{error}");
 }
 
 // ---- Part B: overlap ----
@@ -277,15 +280,8 @@ fn two_roots_with_one_folder_refuse_the_vault_even_by_a_symbolic_link() {
         ),
     );
     write(&vault, "Home.md", "# Home\n");
-    let snapshot = snapshot(&vault);
-    assert!(
-        snapshot
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "vault-manifest-invalid" && d.message.contains("same folder")),
-        "{:?}",
-        snapshot.diagnostics
-    );
+    let error = prepare_error(&vault);
+    assert!(error.contains("same folder"), "{error}");
 }
 
 #[test]
@@ -384,13 +380,34 @@ fn a_prefix_matches_whole_segments_and_a_second_prefix_adds_to_the_selection() {
 }
 
 #[test]
-fn a_diagnostic_with_no_path_applies_to_every_selection() {
+fn a_name_that_is_not_utf8_is_a_loss_at_its_folder() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let (dir, root) = lossy_project();
-    // A file with a name that is not UTF-8 has a diagnostic and no path.
+    // A file with a name that is not UTF-8 has no path. Its loss lies at the parent folder.
     let name = OsStr::from_bytes(b"1_Projects/bad\xff.py");
     fs::write(root.join(name), "x = 1\n").unwrap();
+    let db = dir.path().join("layer.sqlite");
+    let (output, _) = json_run(&root, &db, &["1_Projects"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("non-utf8-path") && stderr.contains("lost input at 1_Projects"),
+        "{stderr}"
+    );
+    // A selection outside the folder does not overlap the loss. The lost file in `5_Archive`
+    // is outside it too.
+    let (output, _) = json_run(&root, &dir.path().join("two.sqlite"), &["5_Archive2"]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+}
+
+#[test]
+fn a_loss_with_no_path_applies_to_every_selection() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, root) = lossy_project();
+    // A name at the project root has no valid parent path, so its loss lies in the run.
+    fs::write(root.join(OsStr::from_bytes(b"bad\xff.py")), "x = 1\n").unwrap();
     let db = dir.path().join("layer.sqlite");
     let (output, _) = json_run(&root, &db, &["1_Projects"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -450,7 +467,7 @@ fn the_read_side_check_takes_the_same_selection() {
     let (code, value) = check("5_Archive");
     assert_eq!(code, Some(3), "{value}");
     assert_eq!(
-        value["value"]["strict_scope"]["lost_files"][0]["path"],
+        value["value"]["strict_scope"]["losses"][0]["path"],
         "5_Archive/bad.py"
     );
     // The revision keeps its run-wide flag.

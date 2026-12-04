@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use scippy_core::{
     AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisOccurrence,
-    AnalysisReference, AnalysisSnapshot, AnalysisSymbol, ReferenceOutcome, ScippyError,
+    AnalysisReference, AnalysisSnapshot, AnalysisSymbol, InputLoss, ReferenceOutcome, ScippyError,
 };
 
 use crate::publish::sha256_hex;
@@ -89,8 +89,8 @@ fn empty() -> AnalysisSnapshot {
         shards: Vec::new(),
         options: "options".into(),
         support_inputs: Vec::new(),
-        project_root_only: false,
-        roots_links_only: false,
+        root_mode: scippy_core::RootMode::All,
+        lost_input: Vec::new(),
     }
 }
 
@@ -100,6 +100,18 @@ fn snapshot(target: &str) -> AnalysisSnapshot {
     s.documents = vec![document("a.py", "x = 1\n")];
     s.references = vec![reference("a.py", 0, 1, resolved(target))];
     s
+}
+
+/// Give the snapshot the losses that the result constructor gives: one for each lost file that
+/// is not shadowed. The snapshot is complete when it has none.
+pub(crate) fn derive_losses(s: &mut AnalysisSnapshot) {
+    s.lost_input = s
+        .lost_files
+        .iter()
+        .filter(|f| f.status != "shadowed")
+        .map(|f| InputLoss::at_text(&f.path, &f.reason))
+        .collect();
+    s.input_complete = s.lost_input.is_empty();
 }
 
 pub(crate) fn layer(dir: &Path) -> Metalayer {
@@ -441,7 +453,7 @@ fn a_failed_file_publishes_and_the_input_is_incomplete() {
     let mut layer = layer(dir.path());
     let mut s = snapshot("s");
     s.lost_files = vec![lost("bad.py", "syntax-error")];
-    s.input_complete = false;
+    derive_losses(&mut s);
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
     assert!(!view.revision().input_complete);
@@ -480,7 +492,7 @@ fn a_skipped_file_makes_the_input_incomplete_and_a_shadowed_file_does_not() {
     drop(view);
     let mut skipped = snapshot("s");
     skipped.lost_files = vec![lost("link.py", "symlink-skipped")];
-    skipped.input_complete = false;
+    derive_losses(&mut skipped);
     publish(&mut layer, &skipped);
     let view = layer.view().unwrap().unwrap();
     assert!(!view.revision().input_complete);
@@ -494,7 +506,7 @@ fn a_strict_publish_rejects_incomplete_input_and_keeps_the_database() {
     publish(&mut layer, &snapshot("first"));
     let mut bad = snapshot("second");
     bad.lost_files = vec![lost("bad.py", "syntax-error")];
-    bad.input_complete = false;
+    derive_losses(&mut bad);
     let strict = PublishOptions {
         strict: true,
         replace_root_set: false,
@@ -515,9 +527,10 @@ fn a_strict_publish_rejects_incomplete_input_and_keeps_the_database() {
 fn the_flags_must_agree_with_the_rows() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
-    // The snapshot claims complete input, but a file failed.
+    // The snapshot claims complete input, but it holds a loss.
     let mut liar = snapshot("s");
     liar.lost_files = vec![lost("bad.py", "bind-error")];
+    liar.lost_input = vec![InputLoss::at_text("bad.py", "bind-error")];
     assert!(layer.publish(&liar, &PublishOptions::default()).is_err());
     // The snapshot claims exactness over a bounded reference.
     let mut liar = snapshot("s");
@@ -528,16 +541,9 @@ fn the_flags_must_agree_with_the_rows() {
         ReferenceOutcome::Bounded("work".into()),
     )];
     assert!(layer.publish(&liar, &PublishOptions::default()).is_err());
-    // A diagnostic with a code of lost input makes the input incomplete.
+    // A loss that no file row holds makes the input incomplete.
     let mut liar = snapshot("s");
-    liar.diagnostics = vec![AnalysisDiagnostic {
-        severity: "Warning".into(),
-        stage: "Discover".into(),
-        file: None,
-        range: None,
-        code: "manifest-error".into(),
-        message: "m".into(),
-    }];
+    liar.lost_input = vec![InputLoss::at_text("pyproject.toml", "manifest-error")];
     assert!(layer.publish(&liar, &PublishOptions::default()).is_err());
     liar.input_complete = false;
     publish(&mut layer, &liar);
@@ -557,7 +563,7 @@ fn a_lost_file_keeps_the_facts_of_its_document() {
     let mut row = lost("note.md", "invalid-utf8");
     row.pack = Some("loci".into());
     s.lost_files = vec![row];
-    s.input_complete = false;
+    derive_losses(&mut s);
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
     let files = view.files(None).unwrap();
@@ -574,7 +580,7 @@ fn the_digest_covers_the_status_and_the_reason() {
     let digest = |layer: &mut Metalayer, reason: &str| {
         let mut s = snapshot("a");
         s.lost_files = vec![lost("x.py", reason)];
-        s.input_complete = reason == "shadowed-file";
+        derive_losses(&mut s);
         publish(layer, &s);
         layer
             .view()
@@ -1511,6 +1517,7 @@ pub(crate) fn dump_facts(layer: &Metalayer) -> Vec<String> {
         "reference_candidate",
         "edge",
         "diagnostic",
+        "lost_input",
         "file_reference",
     ];
     let mut out = Vec::new();
@@ -1743,7 +1750,7 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
         }),
         ("lost file", |s| {
             s.lost_files.push(lost("b.py", "file-too-large"));
-            s.input_complete = false;
+            derive_losses(s);
         }),
         ("support input", |s| {
             s.support_inputs = vec![input("pyproject.toml", Some("aa"))]
@@ -1759,8 +1766,12 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
         ("tool version", |s| s.tool_version = "other".into()),
         ("scip bytes", |s| s.scip = b"other scip".to_vec()),
         ("shards", |s| s.shards = vec!["root".into()]),
-        ("project root only", |s| s.project_root_only = true),
-        ("roots links only", |s| s.roots_links_only = true),
+        ("project root only", |s| {
+            s.root_mode = scippy_core::RootMode::ProjectOnly
+        }),
+        ("roots links only", |s| {
+            s.root_mode = scippy_core::RootMode::LinksOnly
+        }),
     ];
     for (name, change) in changes {
         let dir = tempfile::tempdir().unwrap();

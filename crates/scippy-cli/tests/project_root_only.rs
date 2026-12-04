@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisSnapshot, IndexRequest, index_project_with_snapshot};
+use scippy_core::{AnalysisSnapshot, IndexRequest, RootMode, index_project_with_snapshot};
 use scippy_loci::LociPack;
 use scippy_python::PythonPack;
 use serde_json::Value;
@@ -76,7 +76,11 @@ fn workspace() -> Workspace {
 
 fn snapshot(vault: &Path, output: &Path, only: bool) -> AnalysisSnapshot {
     let mut request = IndexRequest::new(vault, output);
-    request.project_root_only = only;
+    request.root_mode = if only {
+        RootMode::ProjectOnly
+    } else {
+        RootMode::All
+    };
     index_project_with_snapshot(&request, &[&PythonPack, &LociPack])
         .unwrap()
         .1
@@ -132,7 +136,7 @@ fn without_the_flag_the_extra_roots_are_indexed_as_before() {
     }
     assert!(!found.contains("secret.md"));
     assert_eq!(all.shards, ["inline", "listed"]);
-    assert!(!all.project_root_only);
+    assert_eq!(all.root_mode, RootMode::All);
     let states = link_states(&all, &ws.vault);
     assert_eq!(state_of(&states, "[[inline/Guide]]"), "resolved");
     assert_eq!(state_of(&states, "[[listed/Plan]]"), "resolved");
@@ -148,7 +152,7 @@ fn without_the_flag_the_extra_roots_are_indexed_as_before() {
 fn the_flag_drops_every_extra_root_and_keeps_the_vault_rules() {
     let ws = workspace();
     let only = snapshot(&ws.vault, &ws.base.join("only.scip"), true);
-    assert!(only.project_root_only);
+    assert_eq!(only.root_mode, RootMode::ProjectOnly);
     assert!(only.shards.is_empty());
     // Only the files of the project root remain. The ignore file still hides `secret.md`.
     let found = paths(&only);

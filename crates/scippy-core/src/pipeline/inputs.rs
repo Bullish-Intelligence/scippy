@@ -1,6 +1,9 @@
 //! The manifests and the support files of a run.
 
-use crate::language::{DependencyAlias, ExtraFile, LanguagePack, Manifest, RootMode};
+use crate::language::{
+    DependencyAlias, ExtraFile, InputProblem, LanguagePack, Manifest, PreparedPack,
+};
+use crate::loss::InputLoss;
 use crate::project::ProjectRelativePath;
 use crate::report::{Diagnostic, Severity, Stage};
 use crate::snapshot::AnalysisInput;
@@ -27,37 +30,37 @@ pub(super) fn manifest_location(
 }
 
 /// Hash the support files of the run: the manifests of the packs in the root and in each shard,
-/// and the files that each pack names with [`LanguagePack::support_inputs`]. A file that does
+/// and the files that each pack names with [`PreparedPack::support_inputs`]. A file that does
 /// not exist gets no hash, so its later appearance counts as a change. The list is sorted.
 pub(super) fn read_support_inputs(
     root: &Path,
     languages: &[&dyn LanguagePack],
+    prepared: &[&dyn PreparedPack],
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
-    mode: RootMode,
 ) -> Vec<AnalysisInput> {
-    hash_inputs(root, languages, shards, extra_files, mode, true)
+    hash_inputs(root, languages, prepared, shards, extra_files, true)
 }
 
-/// Hash the files that each pack names with [`LanguagePack::support_inputs`], and no manifest.
+/// Hash the files that each pack names with [`PreparedPack::support_inputs`], and no manifest.
 /// The fingerprint of a shard uses this list: the project model gives the manifest data that a
 /// shard reads, so a manifest needs no hash of its own there.
 pub(super) fn read_pack_inputs(
     root: &Path,
     languages: &[&dyn LanguagePack],
+    prepared: &[&dyn PreparedPack],
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
-    mode: RootMode,
 ) -> Vec<AnalysisInput> {
-    hash_inputs(root, languages, shards, extra_files, mode, false)
+    hash_inputs(root, languages, prepared, shards, extra_files, false)
 }
 
 fn hash_inputs(
     root: &Path,
     languages: &[&dyn LanguagePack],
+    prepared: &[&dyn PreparedPack],
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
-    mode: RootMode,
     with_manifests: bool,
 ) -> Vec<AnalysisInput> {
     let real: HashMap<&str, &Path> = extra_files
@@ -66,7 +69,7 @@ fn hash_inputs(
         .collect();
     // The path of an input maps to the file that holds it, when that file is not below the root.
     let mut inputs: BTreeMap<String, (Option<String>, std::path::PathBuf)> = BTreeMap::new();
-    for pack in languages {
+    for (pack, prepared) in languages.iter().zip(prepared) {
         let manifest = pack.analysis().and_then(|a| a.manifest_name());
         if let Some(name) = manifest.filter(|_| with_manifests) {
             let folders = std::iter::once("").chain(shards.iter().map(ProjectRelativePath::as_str));
@@ -77,7 +80,7 @@ fn hash_inputs(
                 inputs.insert(path, (outside, disk));
             }
         }
-        for file in pack.support_inputs(root, mode) {
+        for file in prepared.support_inputs() {
             let disk = root.join(file);
             match disk.strip_prefix(root) {
                 Ok(inside) => {
@@ -114,7 +117,7 @@ pub(super) fn read_manifests(
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
     aliases: &[DependencyAlias],
-) -> (Vec<Manifest>, Vec<Diagnostic>) {
+) -> (Vec<Manifest>, Vec<InputProblem>) {
     let real: HashMap<&str, &Path> = extra_files
         .iter()
         .map(|f| (f.path.as_str(), f.real.as_path()))
@@ -136,13 +139,16 @@ pub(super) fn read_manifests(
             }),
             // A folder with no manifest is normal.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => problems.push(Diagnostic {
-                severity: Severity::Warning,
-                stage: Stage::Discover,
-                file: Some(virtual_path),
-                range: None,
-                code: "manifest-error",
-                message: format!("ignored: the manifest cannot be read: {e}"),
+            Err(e) => problems.push(InputProblem {
+                loss: InputLoss::at_text(&virtual_path, "manifest-error"),
+                diagnostic: Diagnostic {
+                    severity: Severity::Warning,
+                    stage: Stage::Discover,
+                    file: Some(virtual_path),
+                    range: None,
+                    code: "manifest-error",
+                    message: format!("ignored: the manifest cannot be read: {e}"),
+                },
             }),
         }
     }

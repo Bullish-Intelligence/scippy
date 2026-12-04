@@ -337,16 +337,17 @@ fn main() -> ExitCode {
             } = *args;
             // A pack that is active for the project can suggest limits. A flag wins over it.
             // The clap rules keep the two root flags apart.
-            let limits_mode =
+            let root_mode =
                 RootMode::from_flags(project_root_only, roots_links_only).unwrap_or_default();
+            // A pack that cannot prepare gives no limits here. The run reports its error.
             let suggested = registry()
                 .iter()
                 .filter(|p| p.enabled(&project_root))
-                .find_map(|p| p.input_limits(&project_root, limits_mode))
+                .filter_map(|p| p.prepare(&project_root, root_mode).ok())
+                .find_map(|prepared| prepared.input_limits())
                 .unwrap_or_default();
             let mut request = IndexRequest::new(project_root, output);
-            request.project_root_only = project_root_only;
-            request.roots_links_only = roots_links_only;
+            request.root_mode = root_mode;
             request.limits = InputLimits {
                 max_file_bytes: max_file_bytes.unwrap_or(suggested.max_file_bytes),
                 max_total_bytes: max_total_bytes.unwrap_or(suggested.max_total_bytes),

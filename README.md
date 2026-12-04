@@ -345,23 +345,27 @@ no database, and `ScippyError::Incomplete` is the error. The CLI prints the diag
 The revision records `strict`.
 
 `--strict-scope PATH_PREFIX` (repeatable) narrows `--strict` to a selection. It implies `--strict`.
-The run fails only when it lost input inside the selection. Input lies inside when:
+The run fails only when it lost input inside the selection. Each loss has a scope: a path (a
+file or a folder prefix) or the whole run. One function decides the overlap. A loss at a path
+overlaps the selection when either path is a prefix of the other, by whole segments. So a loss
+at a root overlaps a selection inside that root. A loss of the whole run overlaps every
+selection. The run records a loss for each lost file (status `skipped` or `failed`), a folder
+that it cannot read, a manifest or support file that it cannot use, a root that a pack cannot
+list (`root-unavailable`, `root-list-failed`), a dependency name that two roots share, a note
+over its size limit, and a name that is not valid (at its parent folder, or in the whole run
+when the parent is the project root). It records a loss of the whole run with the reason
+`unclassified-error` for each error diagnostic that no other record explains. The facts
+database keeps the losses in the table `lost_input`, and `input_complete` is true exactly when
+the table is empty.
 
-- a lost file has the status `skipped` or `failed`, and its path lies inside the selection;
-- a diagnostic with the severity `error` or a code that makes the run incomplete (`manifest-error`,
-  `support-file-error`, `root-name-collision`, `file-too-large`, `non-utf8-path`, `invalid-path`)
-  has a path inside the selection.
-
-A diagnostic with no path cannot be placed, so it applies to every selection and the run fails.
 This is the safe choice: a silent pass could hide a loss inside the selection. A prefix matches
 whole path segments: `1_Projects` matches `1_Projects/a.md` and not `1_Projects2/a.md`. A prefix
 is relative to the project root, with no `..` and no leading `/`. In a vault, a file of a root
 starts with the root name, so `--strict-scope templateer` selects that root. The failure names
-every lost file and diagnostic inside the selection and exits with code 1. It writes no file and
+every loss that overlaps the selection and exits with code 1. It writes no file and
 opens no database, as `--strict` does. A run that passes still reports the whole run: the flag
 `input_complete` stays false when the run lost input elsewhere, and the exit code is then 3. The
-result is in `index --json` as `value.strict_scope` (`prefixes`, `complete`, `lost_files`,
-`diagnostics`), and the text report has one line. The revision records `strict` as false for such
+result is in `index --json` as `value.strict_scope` (`prefixes`, `complete`, `losses`), and the text report has one line. The revision records `strict` as false for such
 a run, because it does not store the prefixes. `scippy metalayer check --db DB --strict-scope
 PREFIX` runs the same check on a stored revision. It prints the lost input inside the selection
 and exits with code 3 when there is any.

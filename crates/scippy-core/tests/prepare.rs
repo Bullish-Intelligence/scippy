@@ -1,0 +1,264 @@
+//! Pack preparation and the explicit record of lost input.
+//!
+//! The core prepares every enabled pack before discovery, also a pack that finds no file. A
+//! malformed required configuration fails the run, whatever files the project holds. A pack that
+//! is not enabled is never prepared. An error diagnostic that no producer explained still makes
+//! the input incomplete, through a loss with no path.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use scippy_core::{
+    DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexRequest, InputLoss, LanguagePack,
+    LossScope, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeOutput,
+    Package, PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach, RootMode,
+    ScippyError, Scope, Severity, Stage, SymbolKind, index_project, index_project_with_snapshot,
+};
+
+/// A native pack. Its preparation fails when `fail` is set. Its analysis reports what `report`
+/// holds: a diagnostic and the losses.
+struct Probe {
+    enabled: bool,
+    fail: bool,
+    prepared: Arc<AtomicUsize>,
+    diagnostic: Option<Diagnostic>,
+    losses: Vec<InputLoss>,
+}
+
+impl Probe {
+    fn new() -> Self {
+        Self {
+            enabled: true,
+            fail: false,
+            prepared: Arc::default(),
+            diagnostic: None,
+            losses: Vec::new(),
+        }
+    }
+}
+
+struct Model;
+
+impl ProjectModel for Model {
+    fn resolver_globals(&self, _: &ProjectRelativePath) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
+        Some(Identity {
+            reach: Reach::Global,
+            descriptors: vec![Descriptor::Namespace(path.as_str().to_string())],
+            kind: SymbolKind::File,
+            display_name: path.as_str().to_string(),
+        })
+    }
+    fn identity(
+        &self,
+        path: &ProjectRelativePath,
+        _: &[Scope],
+        d: &Scope,
+        _: &[Scope],
+    ) -> Identity {
+        Identity {
+            reach: Reach::Global,
+            descriptors: vec![
+                Descriptor::Namespace(path.as_str().to_string()),
+                Descriptor::Term(d.name.clone()),
+            ],
+            kind: SymbolKind::Key,
+            display_name: d.name.clone(),
+        }
+    }
+}
+
+impl LanguagePack for Probe {
+    fn id(&self) -> &'static str {
+        "probe"
+    }
+    fn scip_language(&self) -> &'static str {
+        "Text"
+    }
+    fn accepts(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|e| e == "txt")
+    }
+    fn engine(&self) -> Option<Engine<'_>> {
+        Some(Engine::Native(self))
+    }
+    fn enabled(&self, _: &Path) -> bool {
+        self.enabled
+    }
+    fn prepare(&self, _: &Path, _: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
+        self.prepared.fetch_add(1, Ordering::SeqCst);
+        if self.fail {
+            return Err(PrepareError {
+                pack: "probe",
+                message: "the settings are malformed".to_string(),
+            });
+        }
+        Ok(Box::new(Prepared {
+            diagnostic: self.diagnostic.clone(),
+            losses: self.losses.clone(),
+        }))
+    }
+}
+
+impl NativeAnalysis for Probe {
+    fn default_package(&self) -> Package {
+        Package {
+            manager: "probe".into(),
+            name: "p".into(),
+            version: String::new(),
+        }
+    }
+    fn project_model(&self, _: &Path) -> Box<dyn ProjectModel> {
+        Box::new(Model)
+    }
+}
+
+struct Prepared {
+    diagnostic: Option<Diagnostic>,
+    losses: Vec<InputLoss>,
+}
+
+impl PreparedPack for Prepared {
+    fn analyze(&self, input: &NativeInput) -> NativeOutput {
+        let mut out = NativeOutput::default();
+        for source in input.sources {
+            out.documents.push(NativeDocument {
+                path: source.path.clone(),
+                stub: false,
+                module: true,
+                outline: None,
+                declarations: vec![NativeDeclaration {
+                    span: (0, 4),
+                    name: "head".into(),
+                    kind: DeclKind::Section,
+                    of_module: false,
+                    outline: None,
+                    extent: None,
+                    body: None,
+                }],
+                references: Vec::new(),
+            });
+        }
+        out.diagnostics.extend(self.diagnostic.clone());
+        out.losses.extend(self.losses.clone());
+        out
+    }
+}
+
+fn error(code: &'static str, file: Option<&str>) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Error,
+        stage: Stage::Discover,
+        file: file.map(str::to_owned),
+        range: None,
+        code,
+        message: "the probe reports an error".to_string(),
+    }
+}
+
+fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    dir
+}
+
+fn index_error(pack: &Probe, dir: &Path) -> (String, bool) {
+    let out = dir.join("out").join("index.scip");
+    let result = index_project(&IndexRequest::new(dir, &out), &[pack]);
+    let Err(ScippyError::Prepare(error)) = result else {
+        panic!("expected a preparation error: {:?}", result.map(|_| ()));
+    };
+    (error.to_string(), out.exists())
+}
+
+#[test]
+fn a_failed_preparation_gives_one_error_for_every_set_of_files() {
+    let pack = Probe {
+        fail: true,
+        ..Probe::new()
+    };
+    // No file, a file that no pack accepts, and a file that the pack accepts.
+    let none = project(&[]);
+    let other = project(&[("private.py", "x = 1\n")]);
+    let own = project(&[("private.py", "x = 1\n"), ("n.txt", "head\n")]);
+    let errors: Vec<(String, bool)> = [&none, &other, &own]
+        .iter()
+        .map(|d| index_error(&pack, d.path()))
+        .collect();
+    assert!(
+        errors[0].0.contains("the settings are malformed"),
+        "{errors:?}"
+    );
+    assert_eq!(errors[0], errors[1]);
+    assert_eq!(errors[1], errors[2]);
+    // The run wrote no file.
+    assert!(!errors[2].1);
+    assert_eq!(pack.prepared.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_disabled_pack_is_never_prepared() {
+    let pack = Probe {
+        enabled: false,
+        fail: true,
+        ..Probe::new()
+    };
+    let dir = project(&[("n.txt", "head\n")]);
+    let out = dir.path().join("index.scip");
+    index_project(&IndexRequest::new(dir.path(), &out), &[&pack]).unwrap();
+    assert_eq!(pack.prepared.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_run_prepares_each_enabled_pack_once() {
+    let pack = Probe::new();
+    let dir = project(&[("a.txt", "head\n"), ("b.txt", "head\n")]);
+    let out = dir.path().join("index.scip");
+    index_project(&IndexRequest::new(dir.path(), &out), &[&pack]).unwrap();
+    assert_eq!(pack.prepared.load(Ordering::SeqCst), 1);
+}
+
+fn snapshot_of(pack: &Probe) -> scippy_core::AnalysisSnapshot {
+    let dir = project(&[("n.txt", "head\n")]);
+    let out = dir.path().join("index.scip");
+    index_project_with_snapshot(&IndexRequest::new(dir.path(), &out), &[pack])
+        .unwrap()
+        .1
+}
+
+#[test]
+fn an_error_with_no_producer_record_still_makes_the_input_incomplete() {
+    let pack = Probe {
+        diagnostic: Some(error("probe-failure", None)),
+        ..Probe::new()
+    };
+    let snapshot = snapshot_of(&pack);
+    assert!(!snapshot.input_complete);
+    assert_eq!(snapshot.lost_input, [InputLoss::run("unclassified-error")]);
+}
+
+#[test]
+fn a_producer_record_explains_its_error() {
+    // The record and the diagnostic name the same path and the same code.
+    let pack = Probe {
+        diagnostic: Some(error("probe-failure", Some("n.txt"))),
+        losses: vec![InputLoss::at_text("n.txt", "probe-failure")],
+        ..Probe::new()
+    };
+    let snapshot = snapshot_of(&pack);
+    assert!(!snapshot.input_complete);
+    assert_eq!(snapshot.lost_input.len(), 1);
+    assert_eq!(snapshot.lost_input[0].reason, "probe-failure");
+    assert!(matches!(snapshot.lost_input[0].scope, LossScope::Path(_)));
+}
+
+#[test]
+fn a_run_without_a_loss_is_complete() {
+    let snapshot = snapshot_of(&Probe::new());
+    assert!(snapshot.input_complete);
+    assert!(snapshot.lost_input.is_empty());
+}

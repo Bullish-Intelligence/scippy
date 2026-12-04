@@ -111,6 +111,11 @@ impl<'a> View<'a> {
         })
     }
 
+    /// The input that the run lost, in row order. `input_complete` is true when it is empty.
+    pub fn lost_input(&self) -> Result<Vec<scippy_core::InputLoss>, ScippyError> {
+        crate::publish::read_lost_input(&self.tx)
+    }
+
     /// The support files that the run read, sorted by path. They are part of the input, and no
     /// `file` row holds them.
     pub fn support_inputs(&self) -> Result<Vec<InputRecord>, ScippyError> {

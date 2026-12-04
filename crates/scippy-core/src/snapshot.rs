@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 use crate::bindings::Bound;
 use crate::emit::{self, IndexData, Role, SymbolInfo};
 use crate::error::ScippyError;
-use crate::language::{IdentityFamily, ReferenceKind};
+use crate::language::{IdentityFamily, ReferenceKind, RootMode};
+use crate::loss::{InputLoss, UNCLASSIFIED_ERROR};
 use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
 use crate::report::IndexReport;
 
@@ -330,18 +331,6 @@ pub fn file_status(reason: &str) -> &'static str {
     }
 }
 
-/// The diagnostic codes that make a snapshot incomplete, although their severity is a warning.
-/// Each code names input that the run lost without a file row: a manifest, a support file,
-/// a dependency, a file over a size limit that a pack found, or a path that has no valid name.
-pub const INCOMPLETE_CODES: [&str; 6] = [
-    "support-file-error",
-    "manifest-error",
-    "root-name-collision",
-    "file-too-large",
-    "non-utf8-path",
-    "invalid-path",
-];
-
 /// The facts and diagnostics of one completed indexing run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisSnapshot {
@@ -357,11 +346,16 @@ pub struct AnalysisSnapshot {
     pub edges: Vec<AnalysisEdge>,
     pub external_symbols: Vec<AnalysisSymbol>,
     pub diagnostics: Vec<AnalysisDiagnostic>,
-    /// False when the run lost input. It is true only when no file has the status `skipped` or
-    /// `failed`, no diagnostic has the severity `Error`, and no diagnostic has a code in
-    /// [`INCOMPLETE_CODES`]. A shadowed file does not change it. A bounded search does not
-    /// change it: see `analysis_exact`.
+    /// False when the run lost input: `lost_input` has a record. The function
+    /// [`crate::input_complete`] decides it. A shadowed file does not change it. A bounded search
+    /// does not change it: see `analysis_exact`.
     pub input_complete: bool,
+    /// The input that the run lost, sorted. It holds a record for each file with the status
+    /// `skipped` or `failed`, a record from each producer that lost input without a file row,
+    /// and a `Run` record with the reason `unclassified-error` for each error diagnostic that
+    /// no other record explains.
+    #[serde(default)]
+    pub lost_input: Vec<InputLoss>,
     /// False when a reference search stopped at a limit. A reference with the outcome `Bounded`
     /// has no target. A resolved reference with a `limited` mark keeps the nearest binding.
     /// This field does not depend on `input_complete`.
@@ -385,13 +379,9 @@ pub struct AnalysisSnapshot {
     /// and the package overrides. It is text with a fixed order.
     #[serde(default)]
     pub options: String,
-    /// The run read the project root only: it ignored every extra root. The revision records it.
+    /// Which roots the run read. The revision records it in two columns.
     #[serde(default)]
-    pub project_root_only: bool,
-    /// The run kept the extra roots as link targets: no pack with a binding engine parsed a file
-    /// of a root. The revision records it.
-    #[serde(default)]
-    pub roots_links_only: bool,
+    pub root_mode: RootMode,
     /// The support files that the run read, sorted by path. Each one is part of the input.
     #[serde(default)]
     pub support_inputs: Vec<AnalysisInput>,
@@ -402,8 +392,7 @@ pub(crate) struct RunContext {
     pub project_root: String,
     pub shards: Vec<String>,
     pub options: String,
-    pub project_root_only: bool,
-    pub roots_links_only: bool,
+    pub root_mode: RootMode,
     pub support_inputs: Vec<AnalysisInput>,
     /// For each document path: the pack id and the real path of a file outside the root.
     pub files: HashMap<String, (String, Option<String>)>,
@@ -423,6 +412,35 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
             let _ = write!(out, "{b:02x}");
             out
         })
+}
+
+/// The losses of a run: one for each lost file that is not shadowed, the records of the
+/// producers, and the fallback for an error diagnostic that no record explains.
+///
+/// A record explains a diagnostic when it has the code of the diagnostic as its reason and the
+/// path of the diagnostic as its path. A diagnostic with no path needs a `Run` record.
+fn lost_input(lost_files: &[AnalysisFile], report: &IndexReport) -> Vec<InputLoss> {
+    let mut losses: Vec<InputLoss> = lost_files
+        .iter()
+        .filter(|f| f.status != "shadowed")
+        .map(|f| InputLoss::at_text(&f.path, &f.reason))
+        .chain(report.losses.iter().cloned())
+        .collect();
+    let unexplained: Vec<InputLoss> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == crate::Severity::Error)
+        .filter(|d| {
+            !losses
+                .iter()
+                .any(|l| l.reason == d.code && l.path() == d.file.as_deref())
+        })
+        .map(|_| InputLoss::run(UNCLASSIFIED_ERROR))
+        .collect();
+    losses.extend(unexplained);
+    losses.sort();
+    losses.dedup();
+    losses
 }
 
 impl AnalysisSnapshot {
@@ -502,10 +520,8 @@ impl AnalysisSnapshot {
                 sha256: l.sha256.clone(),
             })
             .collect();
-        let input_complete = !lost_files.iter().any(|f| f.status != "shadowed")
-            && !report.diagnostics.iter().any(|d| {
-                d.severity == crate::Severity::Error || INCOMPLETE_CODES.contains(&d.code)
-            });
+        let lost_input = lost_input(&lost_files, report);
+        let input_complete = crate::loss::input_complete(&lost_input);
         stages.add("sort_and_flags", mark);
         let mark = stages.start();
         let scip = emit::encode(data.clone())?;
@@ -530,6 +546,7 @@ impl AnalysisSnapshot {
                 })
                 .collect(),
             input_complete,
+            lost_input,
             analysis_exact: bounded_references == 0,
             bounded_references,
             scip,
@@ -537,8 +554,7 @@ impl AnalysisSnapshot {
             project_root: context.project_root,
             shards: context.shards,
             options: context.options,
-            project_root_only: context.project_root_only,
-            roots_links_only: context.roots_links_only,
+            root_mode: context.root_mode,
             support_inputs: context.support_inputs,
         })
     }

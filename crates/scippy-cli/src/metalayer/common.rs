@@ -124,6 +124,7 @@ impl From<ScippyError> for CliError {
             ScippyError::Io { .. } => "io",
             ScippyError::Incomplete => "incomplete",
             ScippyError::InvalidRequest(_) => "invalid-request",
+            ScippyError::Prepare(_) => "prepare",
             ScippyError::RootSetMismatch { .. } => "root-set-mismatch",
             _ => "storage",
         };

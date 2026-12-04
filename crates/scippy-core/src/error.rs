@@ -36,6 +36,8 @@ pub enum ScippyError {
     Incomplete,
     /// The request has options that exclude each other.
     InvalidRequest(String),
+    /// A language pack could not read a required configuration. The run reads and writes nothing.
+    Prepare(crate::language::PrepareError),
     /// The metalayer database holds another root set. Use `--replace-root-set` to replace it.
     RootSetMismatch { stored: String, requested: String },
 }
@@ -71,6 +73,7 @@ impl fmt::Display for ScippyError {
             Self::Storage(message) => write!(f, "storage failed: {message}"),
             Self::Incomplete => write!(f, "the analysis is incomplete: it lost input"),
             Self::InvalidRequest(message) => write!(f, "invalid request: {message}"),
+            Self::Prepare(error) => write!(f, "{error}"),
             Self::RootSetMismatch { stored, requested } => write!(
                 f,
                 "the metalayer database holds the root set {stored}, not {requested}"
@@ -83,6 +86,7 @@ impl std::error::Error for ScippyError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
+            Self::Prepare(error) => Some(error),
             _ => None,
         }
     }

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use scippy_core::{
-    AnalysisFile, Diagnostic, IndexReport, IndexRequest, LanguagePack, ScippyError,
+    AnalysisFile, Diagnostic, IndexReport, IndexRequest, LanguagePack, RootMode, ScippyError,
     index_project_for_publish, write_scip,
 };
 
@@ -57,10 +57,8 @@ pub struct SnapshotFacts {
     pub analysis_exact: bool,
     /// Every accepted file that the run did not index, with its status.
     pub lost_files: Vec<AnalysisFile>,
-    /// The snapshot flag `project_root_only`: the run ignored every extra root.
-    pub project_root_only: bool,
-    /// The snapshot flag `roots_links_only`: the run kept the extra roots as link targets.
-    pub roots_links_only: bool,
+    /// Which roots the run read.
+    pub root_mode: RootMode,
     /// The result of the check of the selection, for a run with `--strict-scope`. The run
     /// passed it, or the run would have failed.
     pub strict_scope: Option<ScopeResult>,
@@ -171,9 +169,8 @@ pub fn index_and_publish(
         input_complete: snapshot.input_complete,
         analysis_exact: snapshot.analysis_exact,
         lost_files: snapshot.lost_files,
-        project_root_only: snapshot.project_root_only,
+        root_mode: snapshot.root_mode,
         strict_scope,
-        roots_links_only: snapshot.roots_links_only,
     };
     Ok(IndexRun {
         report,

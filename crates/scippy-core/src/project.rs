@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ScippyError;
 use crate::language::{ExtraFile, ProjectFile};
+use crate::loss::InputLoss;
 use crate::report::{Diagnostic, LostFile, Severity, Stage};
 
 /// What the walker needs from a language pack: the name and the file test.
@@ -70,8 +71,35 @@ const IGNORED_DIRS: &[&str] = &[
 ];
 
 /// A canonical document path: UTF-8, `/` separators, no empty, `.` or `..` segment.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    bincode::Encode,
+    bincode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
 pub struct ProjectRelativePath(String);
+
+impl TryFrom<String> for ProjectRelativePath {
+    type Error = ScippyError;
+
+    fn try_from(path: String) -> Result<Self, ScippyError> {
+        Self::new(&path)
+    }
+}
+
+impl From<ProjectRelativePath> for String {
+    fn from(path: ProjectRelativePath) -> Self {
+        path.0
+    }
+}
 
 impl ProjectRelativePath {
     pub fn new(path: &str) -> Result<Self, ScippyError> {
@@ -135,6 +163,9 @@ pub(crate) struct Discovery {
     pub diagnostics: Vec<Diagnostic>,
     /// The skipped files that have a valid path.
     pub lost: Vec<LostFile>,
+    /// The input that the walker lost and that has no lost file row: a folder that it cannot
+    /// read, and a name that it cannot use.
+    pub losses: Vec<InputLoss>,
 }
 
 /// Walk the project in a deterministic order and route each file to one pack.
@@ -172,6 +203,7 @@ pub(crate) fn discover(
             files_skipped: 0,
             diagnostics: Vec::new(),
             lost: Vec::new(),
+            losses: Vec::new(),
         },
     };
     walk.directory(&root, "", None);
@@ -226,6 +258,7 @@ impl Walk<'_> {
             Ok(entries) => entries,
             Err(e) => {
                 let file = (!prefix.is_empty()).then(|| prefix.trim_end_matches('/').to_string());
+                self.lose_folder(prefix, "unreadable-directory");
                 self.warn(Severity::Error, "unreadable-directory", file, e.to_string());
                 return;
             }
@@ -264,6 +297,7 @@ impl Walk<'_> {
                     Some(n) => self.directory(&path, &format!("{prefix}{n}/"), owner),
                     None => {
                         self.found.files_skipped += 1;
+                        self.lose_folder(prefix, "non-utf8-path");
                         self.warn(
                             Severity::Warning,
                             "non-utf8-path",
@@ -315,6 +349,7 @@ impl Walk<'_> {
             }
             let Some(n) = utf8 else {
                 self.found.files_skipped += 1;
+                self.lose_folder(prefix, "non-utf8-path");
                 self.warn(
                     Severity::Warning,
                     "non-utf8-path",
@@ -328,6 +363,7 @@ impl Walk<'_> {
                 Ok(relative) => relative,
                 Err(e) => {
                     self.found.files_skipped += 1;
+                    self.lose_folder(prefix, "invalid-path");
                     self.warn(Severity::Warning, "invalid-path", None, e.to_string());
                     continue;
                 }
@@ -450,6 +486,15 @@ impl Walk<'_> {
             reason,
             sha256: None,
         });
+    }
+
+    /// Record input that the walker lost below the folder `prefix` (`""` for the project root,
+    /// else a path that ends in `/`). The loss lies at the folder. It lies in the run when the
+    /// folder is not a valid project path.
+    fn lose_folder(&mut self, prefix: &str, reason: &str) {
+        self.found
+            .losses
+            .push(InputLoss::at_text(prefix.trim_end_matches('/'), reason));
     }
 
     fn warn(

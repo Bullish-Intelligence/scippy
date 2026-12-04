@@ -34,7 +34,8 @@ use crate::IndexRequest;
 use crate::bindings::RawBinding;
 use crate::cache::{decode_value, encode_value};
 use crate::extract::Facts;
-use crate::language::{Analysis, ExtraFile, LanguagePack, RootMode};
+use crate::language::{Analysis, ExtraFile, LanguagePack, PreparedPack};
+use crate::loss::{InputLoss, LossScope};
 use crate::pipeline::Doc;
 use crate::pipeline::inputs::read_pack_inputs;
 use crate::pipeline::shard::{dependency_closure, shard_of};
@@ -67,6 +68,7 @@ impl Plan {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         pack: &dyn LanguagePack,
+        prepared: &dyn PreparedPack,
         analysis: &dyn Analysis,
         request: &IndexRequest,
         root: &Path,
@@ -88,7 +90,7 @@ impl Plan {
         let common = match (exe, analysis.graph_cache_key()) {
             (Ok(exe), Some(pack_key)) => {
                 let mut h = Sha256::new();
-                put(&mut h, "tag", "scippy-shard-output-v1");
+                put(&mut h, "tag", "scippy-shard-output-v2");
                 put(&mut h, "exe", exe);
                 put(&mut h, "pack", pack.id());
                 put(&mut h, "pack-key", pack_key);
@@ -123,11 +125,10 @@ impl Plan {
                 put(
                     &mut h,
                     "project-root-only",
-                    [u8::from(request.project_root_only)],
+                    [u8::from(request.root_mode.is_project_only())],
                 );
                 put(&mut h, "root", cache_root);
-                let mode = RootMode::of(request.project_root_only);
-                for input in read_pack_inputs(root, &[pack], shards, extra_files, mode) {
+                for input in read_pack_inputs(root, &[pack], &[prepared], shards, extra_files) {
                     put(&mut h, "input-path", &input.path);
                     put(&mut h, "input-real", format!("{:?}", input.real_path));
                     put(&mut h, "input-sha", format!("{:?}", input.sha256));
@@ -289,6 +290,7 @@ struct Saved {
     files_skipped: u64,
     files_shadowed: u64,
     lost_files: Vec<SavedLost>,
+    losses: Vec<SavedLoss>,
     diagnostics: Vec<SavedDiagnostic>,
     search_work: SearchWork,
 }
@@ -306,6 +308,13 @@ struct SavedLost {
     real_path: Option<String>,
     reason: String,
     sha256: Option<String>,
+}
+
+/// A loss. A `None` path is a loss of the whole run.
+#[derive(bincode::Encode, bincode::Decode)]
+struct SavedLoss {
+    path: Option<ProjectRelativePath>,
+    reason: String,
 }
 
 #[derive(bincode::Encode, bincode::Decode)]
@@ -381,6 +390,7 @@ impl Saved {
             multi_target: _,
             diagnostics,
             lost_files,
+            losses,
             stale_files: _,
             memo_runs: _,
         } = &out.report;
@@ -397,6 +407,16 @@ impl Saved {
                     real_path: l.real_path.clone(),
                     reason: l.reason.to_owned(),
                     sha256: l.sha256.clone(),
+                })
+                .collect(),
+            losses: losses
+                .iter()
+                .map(|l| SavedLoss {
+                    path: match &l.scope {
+                        LossScope::Path(path) => Some(path.clone()),
+                        LossScope::Run => None,
+                    },
+                    reason: l.reason.clone(),
                 })
                 .collect(),
             diagnostics: diagnostics
@@ -448,6 +468,14 @@ fn restore(cx: &ShardContext, group: &[usize], saved: Saved) -> Option<ShardOutp
                 real_path: l.real_path,
                 reason: intern(&l.reason),
                 sha256: l.sha256,
+            })
+            .collect(),
+        losses: saved
+            .losses
+            .into_iter()
+            .map(|l| match l.path {
+                Some(path) => InputLoss::at(path, &l.reason),
+                None => InputLoss::run(&l.reason),
             })
             .collect(),
         diagnostics: saved

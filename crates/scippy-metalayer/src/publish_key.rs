@@ -6,7 +6,7 @@
 
 use scippy_core::{
     AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisReference, AnalysisSnapshot, AnalysisSymbol, ReferenceOutcome,
+    AnalysisReference, AnalysisSnapshot, AnalysisSymbol, InputLoss, LossScope, ReferenceOutcome,
 };
 use sha2::{Digest, Sha256};
 
@@ -236,6 +236,15 @@ impl Fields {
         self.text(message);
     }
 
+    pub(crate) fn loss(&mut self, loss: &InputLoss) {
+        let InputLoss { scope, reason } = loss;
+        self.maybe(match scope {
+            LossScope::Path(path) => Some(path.as_str()),
+            LossScope::Run => None,
+        });
+        self.text(reason);
+    }
+
     pub(crate) fn input(&mut self, input: &AnalysisInput) {
         let AnalysisInput {
             path,
@@ -274,6 +283,7 @@ pub(crate) fn publish_key(snapshot: &AnalysisSnapshot, context: &KeyContext<'_>)
         external_symbols,
         diagnostics,
         input_complete,
+        lost_input,
         analysis_exact,
         bounded_references: _,
         scip,
@@ -281,8 +291,7 @@ pub(crate) fn publish_key(snapshot: &AnalysisSnapshot, context: &KeyContext<'_>)
         project_root,
         shards,
         options,
-        project_root_only,
-        roots_links_only,
+        root_mode,
         support_inputs,
     } = snapshot;
     let mut f = Fields(Sha256::new());
@@ -295,8 +304,8 @@ pub(crate) fn publish_key(snapshot: &AnalysisSnapshot, context: &KeyContext<'_>)
     f.flag(context.strict);
     f.flag(*input_complete);
     f.flag(*analysis_exact);
-    f.flag(*project_root_only);
-    f.flag(*roots_links_only);
+    f.flag(root_mode.is_project_only());
+    f.flag(root_mode.is_links_only());
     f.text(&sha256_hex(scip));
     f.number(scip.len() as u64);
     f.list(shards);
@@ -306,6 +315,7 @@ pub(crate) fn publish_key(snapshot: &AnalysisSnapshot, context: &KeyContext<'_>)
     f.section(edges, 4096, Fields::edge);
     f.section(external_symbols, 4096, Fields::symbol);
     f.section(diagnostics, 1024, Fields::diagnostic);
+    f.section(lost_input, 1024, Fields::loss);
     f.section(support_inputs, 1024, Fields::input);
     sha256_hex_of(&f.0.finalize())
 }

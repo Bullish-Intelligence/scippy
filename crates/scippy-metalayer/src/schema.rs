@@ -9,7 +9,7 @@ use scippy_core::ScippyError;
 /// Marks a database file as a Scippy read model. The bytes spell "SCPY".
 pub(crate) const APPLICATION_ID: i32 = 0x5343_5059;
 /// The storage format version that this code reads and writes.
-pub const SCHEMA_VERSION: i32 = 15;
+pub const SCHEMA_VERSION: i32 = 16;
 /// The SHA-256 of `DDL` for each version that shipped, oldest first. The last entry is the
 /// current version. A change of `DDL` needs a new entry with a higher `SCHEMA_VERSION`: the
 /// test `the_ddl_hash_follows_the_version` fails otherwise. Never edit an old entry.
@@ -50,6 +50,10 @@ pub(crate) const DDL_HISTORY: &[(i32, &str)] = &[
     (
         15,
         "3347b921a0fbe0ff979574b0e87d7ea17d3785627eda69fca643ac9f30a96650",
+    ),
+    (
+        16,
+        "79a47162123c6401ec06a8ed66c1389a077eccadea0b2c328b9b987b8c2c9b68",
     ),
 ];
 
@@ -198,6 +202,17 @@ CREATE TABLE diagnostic (
 );
 CREATE INDEX diagnostic_path ON diagnostic(path);
 CREATE INDEX diagnostic_code ON diagnostic(code);
+
+-- Input that the run lost. `input_complete` is true exactly when this table is empty. A `path`
+-- loss lies at a file or a folder prefix. A `run` loss lies nowhere in particular and overlaps
+-- every selection.
+CREATE TABLE lost_input (
+  id INTEGER PRIMARY KEY,
+  scope TEXT NOT NULL CHECK (scope IN ('path', 'run')),
+  path TEXT,
+  reason TEXT NOT NULL,
+  CHECK ((scope = 'path') = (path IS NOT NULL))
+);
 
 CREATE VIEW support AS
 SELECT r.id AS reference_id, r.file_id, r.start, r.end, r.target_id, r.limited,

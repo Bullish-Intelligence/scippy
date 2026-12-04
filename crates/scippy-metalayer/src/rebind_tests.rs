@@ -223,8 +223,8 @@ impl World {
                 self.tag.clone()
             },
             support_inputs: Vec::new(),
-            project_root_only: false,
-            roots_links_only: false,
+            root_mode: scippy_core::RootMode::All,
+            lost_input: Vec::new(),
         }
     }
 

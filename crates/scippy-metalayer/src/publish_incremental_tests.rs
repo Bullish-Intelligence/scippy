@@ -104,6 +104,10 @@ fn canonical(layer: &Metalayer) -> Vec<String> {
             "SELECT severity, stage, code, message, path, start, end FROM diagnostic".into(),
         ),
         (
+            "lost_input",
+            "SELECT scope, path, reason FROM lost_input".into(),
+        ),
+        (
             "file_reference",
             format!(
                 "SELECT {}, {}, kind, supports, limited FROM file_reference x",
@@ -376,8 +380,8 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
         shards: p.shards.clone(),
         options: "options".into(),
         support_inputs: Vec::new(),
-        project_root_only: false,
-        roots_links_only: false,
+        root_mode: scippy_core::RootMode::All,
+        lost_input: Vec::new(),
     };
     for name in &p.support {
         s.support_inputs.push(scippy_core::AnalysisInput {
@@ -398,6 +402,8 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
                 sha256: None,
             });
             if matches!(scippy_core::file_status(reason), "skipped" | "failed") {
+                s.lost_input
+                    .push(scippy_core::InputLoss::at_text(path, reason));
                 s.input_complete = false;
             }
         }

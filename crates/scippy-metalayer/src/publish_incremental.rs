@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 
 use crate::publish::{
     FileRow, Symbols, derive_file_reference, insert_declared_symbols, insert_diagnostics,
-    insert_edges, insert_file, insert_occurrences_and_edges, insert_references,
+    insert_edges, insert_file, insert_lost_input, insert_occurrences_and_edges, insert_references,
     insert_root_members, insert_sites, insert_support_inputs, scip_local, sha256_hex,
 };
 use crate::publish_key::Fields;
@@ -449,6 +449,7 @@ pub(crate) fn apply_incremental<'a>(
         "DELETE FROM occurrence WHERE file_id IN (SELECT id FROM temp.changed_file)",
         "DELETE FROM symbol WHERE local = 1 AND file_id IN (SELECT id FROM temp.changed_file)",
         "DELETE FROM diagnostic",
+        "DELETE FROM lost_input",
         "DELETE FROM support_input",
         "DELETE FROM root_member",
     ] {
@@ -536,6 +537,7 @@ pub(crate) fn apply_incremental<'a>(
         .flat_map(|path| grouped.edges.get(path).into_iter().flatten().copied());
     insert_edges(tx, edges, &files, &mut symbols, &located)?;
     insert_diagnostics(tx, s)?;
+    insert_lost_input(tx, s)?;
     stages.add("delta_insert", mark);
 
     let mark = stages.start();

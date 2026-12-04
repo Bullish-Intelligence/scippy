@@ -130,8 +130,9 @@ use std::path::Path;
 
 use scippy_core::{
     Analysis, BindingRules, Builtins, DeclKind, Descriptor, Diagnostic, Dialect, ExtractionSpec,
-    HierarchyFailure, Identity, LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath,
-    Reach, ReferenceKind, RootMode, Scope, Severity, Stage, SupportFile, SymbolKind,
+    HierarchyFailure, Identity, InputLoss, InputProblem, LanguagePack, Manifest, Package,
+    PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, RootMode,
+    Scope, Severity, Stage, SupportFile, SymbolKind,
 };
 use tree_sitter_stack_graphs::FileAnalyzer;
 use tree_sitter_stack_graphs_typescript as rules;
@@ -250,9 +251,22 @@ impl LanguagePack for TypeScriptPack {
         Some(self)
     }
 
+    fn prepare(
+        &self,
+        _root: &Path,
+        _mode: RootMode,
+    ) -> Result<Box<dyn PreparedPack>, PrepareError> {
+        Ok(Box::new(Prepared))
+    }
+}
+
+/// The TypeScript pack has no settings to parse.
+struct Prepared;
+
+impl PreparedPack for Prepared {
     /// The files that `support_files` reads. A file that does not exist counts: its
     /// appearance changes the binding rules.
-    fn support_inputs(&self, _root: &Path, _mode: RootMode) -> Vec<std::path::PathBuf> {
+    fn support_inputs(&self) -> Vec<std::path::PathBuf> {
         SUPPORT_FILE_NAMES.iter().map(Into::into).collect()
     }
 }
@@ -359,20 +373,23 @@ impl Analysis for TypeScriptPack {
         root: &Path,
         _files: &[ProjectRelativePath],
         _manifests: &[Manifest],
-    ) -> Vec<Diagnostic> {
+    ) -> Vec<InputProblem> {
         let message = match std::fs::read_to_string(root.join("tsconfig.json")) {
             Ok(text) if reduce_tsconfig(&text).is_some() => return Vec::new(),
             Ok(_) => "ignored: tsconfig.json is not valid JSON".to_string(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
             Err(e) => format!("ignored: tsconfig.json cannot be read: {e}"),
         };
-        vec![Diagnostic {
-            severity: Severity::Warning,
-            stage: Stage::Discover,
-            file: Some("tsconfig.json".to_string()),
-            range: None,
-            code: "support-file-error",
-            message,
+        vec![InputProblem {
+            diagnostic: Diagnostic {
+                severity: Severity::Warning,
+                stage: Stage::Discover,
+                file: Some("tsconfig.json".to_string()),
+                range: None,
+                code: "support-file-error",
+                message,
+            },
+            loss: InputLoss::at_text("tsconfig.json", "support-file-error"),
         }]
     }
 

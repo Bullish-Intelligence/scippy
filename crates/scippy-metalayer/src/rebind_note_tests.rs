@@ -203,8 +203,8 @@ impl World {
             shards: Vec::new(),
             options: String::new(),
             support_inputs: Vec::new(),
-            project_root_only: false,
-            roots_links_only: false,
+            root_mode: scippy_core::RootMode::All,
+            lost_input: Vec::new(),
         };
         let identity = self.dir.path().join("layer.identity.db");
         self.layer
@@ -726,8 +726,8 @@ fn code_and_notes_publish_together() {
         shards: Vec::new(),
         options: String::new(),
         support_inputs: Vec::new(),
-        project_root_only: false,
-        roots_links_only: false,
+        root_mode: scippy_core::RootMode::All,
+        lost_input: Vec::new(),
     };
     let identity = w.dir.path().join("layer.identity.db");
     w.layer
@@ -771,8 +771,8 @@ fn the_rebind_selects_the_family_by_the_declared_identity() {
             shards: Vec::new(),
             options: String::new(),
             support_inputs: Vec::new(),
-            project_root_only: false,
-            roots_links_only: false,
+            root_mode: scippy_core::RootMode::All,
+            lost_input: Vec::new(),
         }
     };
     // A document of the notes family feeds the notes input and not the code input.

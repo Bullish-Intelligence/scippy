@@ -571,7 +571,9 @@ fn a_root_lists_its_files_as_loci_core_does() {
 fn the_input_limits_follow_the_vault() {
     let prepared = prepare("roots");
     let limits = LociPack
-        .input_limits(&prepared.root, RootMode::All)
+        .prepare(&prepared.root, RootMode::All)
+        .unwrap()
+        .input_limits()
         .unwrap();
     assert_eq!(limits.max_file_bytes, 1024 * 1024);
     assert!(limits.max_total_bytes > scippy_core::InputLimits::DEFAULT_MAX_TOTAL_BYTES);
@@ -584,15 +586,18 @@ fn the_input_limits_follow_the_vault() {
     .unwrap();
     assert_eq!(
         LociPack
-            .input_limits(dir.path(), RootMode::All)
+            .prepare(dir.path(), RootMode::All)
+            .unwrap()
+            .input_limits()
             .unwrap()
             .max_file_bytes,
         3_000_000
     );
+    // A folder with no vault cannot prepare.
     assert!(
         LociPack
-            .input_limits(&dir.path().join("none"), RootMode::All)
-            .is_none()
+            .prepare(&dir.path().join("none"), RootMode::All)
+            .is_err()
     );
 }
 
@@ -831,7 +836,7 @@ fn a_folder_that_the_walker_ignores_is_a_vault_folder_unless_the_vault_excludes_
 }
 
 #[test]
-fn a_bad_manifest_or_policy_is_an_error_and_the_pack_indexes_nothing() {
+fn a_bad_manifest_or_policy_fails_preparation_and_the_run_indexes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir_all(root.join(".loci")).unwrap();
@@ -851,16 +856,20 @@ fn a_bad_manifest_or_policy_is_an_error_and_the_pack_indexes_nothing() {
     ];
     for manifest in bad {
         fs::write(root.join(".loci/vault.toml"), manifest).unwrap();
-        let indexed = index_with(IndexRequest::new(root, ""), &[&LociPack]);
-        assert!(
-            indexed
-                .report
-                .diagnostics
-                .iter()
-                .any(|d| d.code == "vault-manifest-invalid" && d.severity == Severity::Error),
-            "{manifest}"
-        );
-        assert!(indexed.document("n.md").is_none(), "{manifest}");
+        // The pack fails preparation, so the run fails and writes no file.
+        let out = dir.path().join("index.scip");
+        let result = index_project(&IndexRequest::new(root, &out), &[&LociPack]);
+        match result {
+            Err(scippy_core::ScippyError::Prepare(error)) => {
+                assert_eq!(error.pack, "loci", "{manifest}");
+                assert!(
+                    error.message.starts_with("vault-manifest-invalid"),
+                    "{manifest}: {error}"
+                );
+            }
+            other => panic!("{manifest}: {other:?}"),
+        }
+        assert!(!out.exists(), "{manifest}");
     }
 }
 

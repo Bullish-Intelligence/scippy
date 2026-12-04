@@ -18,8 +18,9 @@ use crate::extract::{Extractor, SourceAnchor};
 use crate::identity::{IdentityBuilder, SymbolId};
 use crate::inherit::Inheritance;
 use crate::language::{
-    Analysis, DeclKind, DependencyAlias, ExtraFile, LanguagePack, ProjectModel, Scope,
+    Analysis, DeclKind, DependencyAlias, ExtraFile, InputProblem, LanguagePack, ProjectModel, Scope,
 };
+use crate::loss::InputLoss;
 use crate::project::{FoundFile, ProjectRelativePath};
 use crate::reconcile::{DeclarationIndex, Reconciled, Targeting, reconcile};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
@@ -39,6 +40,7 @@ pub(super) fn index_pack(
 ) -> Result<PackIndex, ScippyError> {
     let PackRun {
         pack,
+        prepared,
         root,
         files,
         store,
@@ -68,10 +70,13 @@ pub(super) fn index_pack(
         .manifest_name()
         .map(|name| read_manifests(root, name, shards, extra_files, aliases))
         .unwrap_or_default();
-    run.report.diagnostics.extend(problems);
-    run.report
-        .diagnostics
-        .extend(analysis.input_problems(root, &paths, &manifests));
+    for InputProblem { diagnostic, loss } in problems
+        .into_iter()
+        .chain(analysis.input_problems(root, &paths, &manifests))
+    {
+        run.report.diagnostics.push(diagnostic);
+        run.report.losses.push(loss);
+    }
     let model = analysis.project_model(root, &paths, &manifests);
     // One extractor for each dialect. The first one is the primary dialect.
     let mut extractors = vec![Extractor::new(pack.id(), analysis, analysis.grammar(), "")?];
@@ -120,6 +125,7 @@ pub(super) fn index_pack(
         reuse: reuse_roots.then(|| {
             reuse::Plan::new(
                 pack,
+                prepared,
                 analysis,
                 request,
                 root,
@@ -336,6 +342,7 @@ fn merge_shard_outputs(
         report.files_skipped += out.report.files_skipped;
         report.files_shadowed += out.report.files_shadowed;
         report.lost_files.extend(out.report.lost_files);
+        report.losses.extend(out.report.losses);
         report.graph_cache_hits += out.report.graph_cache_hits;
         report.graph_cache_misses += out.report.graph_cache_misses;
         report.search_work.merge(&out.report.search_work);
@@ -550,6 +557,9 @@ fn build_shard(
             continue;
         }
         if let Err(failure) = engine.add_support_file(&support, &sources) {
+            report
+                .losses
+                .push(InputLoss::at(support.path.clone(), "support-file-error"));
             report.diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
                 stage: Stage::Bind,

@@ -117,6 +117,7 @@ fn merge_parse_report(into: &mut IndexReport, from: IndexReport) {
     into.files_skipped += from.files_skipped;
     into.files_shadowed += from.files_shadowed;
     into.lost_files.extend(from.lost_files);
+    into.losses.extend(from.losses);
     into.diagnostics.extend(from.diagnostics);
 }
 

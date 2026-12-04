@@ -16,9 +16,10 @@
 //! never applied, as in loci-core.
 //!
 //! The policy fails closed, as in loci-core. A bad `[policy]` value, a bad root, or an ignore
-//! list or roots file that cannot be read gives the error `vault-manifest-invalid`, and the pack
-//! indexes nothing. A path that the ignore list or `discovery.exclude` hides is hidden from every
-//! pack, so a Python file in a hidden folder gets no index either.
+//! list or roots file that cannot be read fails [`LanguagePack::prepare`] with a message that
+//! starts with `vault-manifest-invalid`. The run fails before it reads or writes any output,
+//! whatever files the project holds. A path that the ignore list or `discovery.exclude` hides is
+//! hidden from every pack, so a Python file in a hidden folder gets no index either.
 //!
 //! # Roots
 //!
@@ -90,14 +91,14 @@ mod text;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use scippy_core::{
     DeclKind, Descriptor, Diagnostic, Engine, ExternalIdentity, ExtraFile, ExtraFiles, Identity,
-    IdentityFamily, InputLimits, LanguagePack, NativeAnalysis, NativeDeclaration, NativeDocument,
-    NativeInput, NativeLink, NativeOutput, NativeReference, NativeTarget, Package, ProjectFile,
-    ProjectModel, ProjectRelativePath, Reach, ReferenceRole, RootMode, Scope, Severity, Stage,
-    SymbolKind, VirtualSymbol, WalkRules,
+    IdentityFamily, InputLimits, InputLoss, LanguagePack, NativeAnalysis, NativeDeclaration,
+    NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference, NativeTarget, Package,
+    PrepareError, PreparedPack, ProjectFile, ProjectModel, ProjectRelativePath, Reach,
+    ReferenceRole, RootMode, Scope, Severity, Stage, SymbolKind, VirtualSymbol, WalkRules,
 };
 
 pub use config::{GlobSet, Settings};
@@ -139,15 +140,44 @@ impl LanguagePack for LociPack {
         root.join(".loci").join("vault.toml").is_file()
     }
 
-    fn walk_rules(&self, root: &Path, mode: RootMode) -> WalkRules {
+    fn prepare(&self, root: &Path, mode: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
+        let fail = |message: String| PrepareError {
+            pack: "loci",
+            message,
+        };
+        // Parse the vault once. A fault refuses the vault, as in loci-core: it never means
+        // "ignore nothing".
+        match Settings::read_with(root, mode) {
+            Ok(Some(settings)) => Ok(Box::new(Prepared {
+                settings,
+                listing: OnceLock::new(),
+            })),
+            Ok(None) => Err(fail("the folder has no .loci/vault.toml".to_string())),
+            Err(message) => Err(fail(format!("vault-manifest-invalid: {message}"))),
+        }
+    }
+}
+
+/// The vault of one run: the settings that [`LociPack::prepare`] parsed, and the listing of
+/// the extra roots. Discovery and analysis share both.
+struct Prepared {
+    settings: Settings,
+    /// The listing of the extra roots. The first caller of [`Prepared::listing`] reads it.
+    listing: OnceLock<Listing>,
+}
+
+impl Prepared {
+    fn listing(&self) -> &Listing {
+        self.listing.get_or_init(|| Listing::of(&self.settings))
+    }
+}
+
+impl PreparedPack for Prepared {
+    fn walk_rules(&self) -> WalkRules {
         // The walker ignores some folders by default. The vault decides for its own files.
-        let settings = Settings::read_with(root, mode)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let excluder = Mutex::new(Excluder::new(&settings));
-        let hide = Mutex::new(Excluder::new(&settings));
-        let ignore = settings.ignore.clone();
+        let excluder = Mutex::new(Excluder::new(&self.settings));
+        let hide = Mutex::new(Excluder::new(&self.settings));
+        let ignore = self.settings.ignore.clone();
         WalkRules {
             enter_ignored: Some(Box::new(move |dir| {
                 !excluder.lock().expect("lock").folder(dir)
@@ -159,16 +189,14 @@ impl LanguagePack for LociPack {
         }
     }
 
-    fn extra_files(&self, root: &Path) -> ExtraFiles {
-        let Ok(Some(settings)) = Settings::read(root) else {
-            return ExtraFiles::default();
-        };
+    fn extra_files(&self) -> ExtraFiles {
+        let settings = &self.settings;
         if settings.roots.is_empty() {
             return ExtraFiles::default();
         }
         let mut stages = scippy_core::StageLog::new();
         let mark = stages.start();
-        let listing = Listing::of(&settings);
+        let listing = self.listing();
         stages.add("listing", mark);
         stages.print("loci-extra-files");
         // Each root is a repository of its own. Only notes link across roots.
@@ -181,18 +209,21 @@ impl LanguagePack for LociPack {
             ..ExtraFiles::default()
         };
         for (name, code) in &listing.diagnostics {
+            let code = if *code == "root_unavailable" {
+                "root-unavailable"
+            } else {
+                "root-list-failed"
+            };
             extra.diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
                 stage: Stage::Discover,
                 file: None,
                 range: None,
-                code: if *code == "root_unavailable" {
-                    "root-unavailable"
-                } else {
-                    "root-list-failed"
-                },
+                code,
                 message: format!("the root {name} lists no files"),
             });
+            // The files of the root are lost. A valid empty root has no diagnostic.
+            extra.losses.push(InputLoss::at_text(name, code));
         }
         // A root inside another root is legal. Each file that both list stays in the inner root.
         for overlap in &listing.overlaps {
@@ -212,7 +243,7 @@ impl LanguagePack for LociPack {
         for (path, size) in listing.sources.iter().chain(&listing.link_targets) {
             let (Ok(rel), Some(real)) = (
                 ProjectRelativePath::new(path),
-                Listing::real_path(&settings, path),
+                Listing::real_path(settings, path),
             ) else {
                 continue;
             };
@@ -222,21 +253,15 @@ impl LanguagePack for LociPack {
                 size: *size,
             });
         }
-        extra.state = Some(Box::new(listing));
         extra
     }
 
     /// The vault settings, the ignore list, and the roots file. All three change the facts.
     /// A project-root-only run leaves out the roots file: it does not read it.
-    fn support_inputs(&self, root: &Path, mode: RootMode) -> Vec<PathBuf> {
-        let vault = Path::new(".loci").join("vault.toml");
-        let mut files = vec![vault.clone()];
-        let configured = std::fs::read_to_string(root.join(vault))
-            .ok()
-            .and_then(|text| Settings::parse_with(&text, mode).ok());
-        for name in configured
-            .iter()
-            .flat_map(|s| [&s.ignore_file, &s.roots_file])
+    fn support_inputs(&self) -> Vec<PathBuf> {
+        let mut files = vec![Path::new(".loci").join("vault.toml")];
+        for name in [&self.settings.ignore_file, &self.settings.roots_file]
+            .into_iter()
             .flatten()
         {
             // The pack expands `~` and a relative path as loci-core does.
@@ -247,13 +272,85 @@ impl LanguagePack for LociPack {
         files
     }
 
-    fn input_limits(&self, root: &Path, mode: RootMode) -> Option<InputLimits> {
-        let settings = Settings::read_with(root, mode).ok().flatten()?;
+    fn input_limits(&self) -> Option<InputLimits> {
         // A file of a vault is a note. The cap of the vault and of its roots is the limit of a file.
         Some(InputLimits {
-            max_file_bytes: vault_walker_cap(&settings),
+            max_file_bytes: vault_walker_cap(&self.settings),
             max_total_bytes: VAULT_MAX_TOTAL_BYTES,
         })
+    }
+
+    fn analyze(&self, input: &NativeInput) -> NativeOutput {
+        let settings = &self.settings;
+        let mut output = NativeOutput::default();
+        let mut stages = scippy_core::StageLog::new();
+        let warn = |code, message: String| Diagnostic {
+            severity: Severity::Warning,
+            stage: Stage::Discover,
+            file: None,
+            range: None,
+            code,
+            message,
+        };
+        let in_root = |path: &str| {
+            path.split_once('/')
+                .is_some_and(|(head, _)| settings.roots.iter().any(|r| r.name == head))
+        };
+        let files: Vec<(String, u64)> = input
+            .files
+            .iter()
+            .filter(|f| !in_root(f.path.as_str()))
+            .map(|f: &ProjectFile| (f.path.as_str().to_string(), f.size))
+            .collect();
+        let mark = stages.start();
+        let classified = classify(&files, settings, self.listing());
+        stages.add("classify", mark);
+        // The walker already warns about a file over the largest cap. Warn about the rest.
+        let walker_cap = vault_walker_cap(settings);
+        for (path, size, cap) in classified.skipped.iter() {
+            if *size <= walker_cap {
+                output.diagnostics.push(Diagnostic {
+                    file: Some(path.clone()),
+                    ..warn(
+                        "file-too-large",
+                        format!("skipped: {size} bytes exceed the limit of {cap} bytes"),
+                    )
+                });
+                output
+                    .losses
+                    .push(InputLoss::at_text(path, "file-too-large"));
+            }
+        }
+        let wanted: HashSet<&str> = classified
+            .sources
+            .iter()
+            .map(String::as_str)
+            .filter(|p| is_note(p))
+            .collect();
+        let mark = stages.start();
+        let mut notes: BTreeMap<String, Note> = BTreeMap::new();
+        for source in input.sources {
+            if wanted.contains(source.path.as_str()) {
+                notes.insert(
+                    source.path.as_str().to_string(),
+                    analyze_note(source.text.as_bytes(), settings),
+                );
+            }
+        }
+        // A note that the core could not read is still a note, with no facts.
+        for path in classified.sources.iter().filter(|p| is_note(p)) {
+            notes.entry(path.clone()).or_default();
+        }
+        stages.add("analyze_notes", mark);
+        let mark = stages.start();
+        let vault = Vault::new(settings, &classified, &notes);
+        stages.add("vault_new", mark);
+        // `build_output` holds the stage `resolve`: the time of all calls to `Vault::records`.
+        let mark = stages.start();
+        build_output(input, &vault, &notes, &mut output, &mut stages);
+        stages.add("build_output", mark);
+        stages.print("loci-analyze");
+        output
     }
 }
 
@@ -348,97 +445,6 @@ impl NativeAnalysis for LociPack {
                 version: String::new(),
             },
         })
-    }
-
-    fn analyze(&self, input: &NativeInput) -> NativeOutput {
-        let mut output = NativeOutput::default();
-        let mut stages = scippy_core::StageLog::new();
-        let mark = stages.start();
-        let warn = |code, message: String| Diagnostic {
-            severity: Severity::Warning,
-            stage: Stage::Discover,
-            file: None,
-            range: None,
-            code,
-            message,
-        };
-        let settings = match Settings::read_with(input.root, input.root_mode) {
-            Ok(Some(settings)) => settings,
-            Ok(None) => return output,
-            Err(message) => {
-                output.diagnostics.push(Diagnostic {
-                    severity: Severity::Error,
-                    ..warn("vault-manifest-invalid", message)
-                });
-                return output;
-            }
-        };
-        stages.add("settings", mark);
-        let in_root = |path: &str| {
-            path.split_once('/')
-                .is_some_and(|(head, _)| settings.roots.iter().any(|r| r.name == head))
-        };
-        let files: Vec<(String, u64)> = input
-            .files
-            .iter()
-            .filter(|f| !in_root(f.path.as_str()))
-            .map(|f: &ProjectFile| (f.path.as_str().to_string(), f.size))
-            .collect();
-        // The listing of the roots comes from `extra_files`. A caller that gave no state gets a new one.
-        let mark = stages.start();
-        let fresh;
-        let listing = match input.extra.and_then(|e| e.downcast_ref::<Listing>()) {
-            Some(listing) => listing,
-            None => {
-                fresh = Listing::of(&settings);
-                &fresh
-            }
-        };
-        let classified = classify(&files, &settings, listing);
-        stages.add("classify", mark);
-        // The walker already warns about a file over the largest cap. Warn about the rest.
-        let walker_cap = vault_walker_cap(&settings);
-        for (path, size, cap) in classified.skipped.iter() {
-            if *size <= walker_cap {
-                output.diagnostics.push(Diagnostic {
-                    file: Some(path.clone()),
-                    ..warn(
-                        "file-too-large",
-                        format!("skipped: {size} bytes exceed the limit of {cap} bytes"),
-                    )
-                });
-            }
-        }
-        let wanted: HashSet<&str> = classified
-            .sources
-            .iter()
-            .map(String::as_str)
-            .filter(|p| is_note(p))
-            .collect();
-        let mark = stages.start();
-        let mut notes: BTreeMap<String, Note> = BTreeMap::new();
-        for source in input.sources {
-            if wanted.contains(source.path.as_str()) {
-                notes.insert(
-                    source.path.as_str().to_string(),
-                    analyze_note(source.text.as_bytes(), &settings),
-                );
-            }
-        }
-        // A note that the core could not read is still a note, with no facts.
-        for path in classified.sources.iter().filter(|p| is_note(p)) {
-            notes.entry(path.clone()).or_default();
-        }
-        stages.add("analyze_notes", mark);
-        let mark = stages.start();
-        let vault = Vault::new(&settings, &classified, &notes);
-        stages.add("vault_new", mark);
-        // `build_output` holds the stage `resolve`: the time of all calls to `Vault::records`.
-        let mark = stages.start();
-        build_output(input, &vault, &notes, &mut output, &mut stages);
-        stages.add("build_output", mark);
-        stages.print("loci-analyze");
-        output
     }
 }
 

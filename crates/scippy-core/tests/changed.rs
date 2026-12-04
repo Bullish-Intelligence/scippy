@@ -5,8 +5,9 @@ use std::path::Path;
 
 use scippy_core::{
     DeclKind, Descriptor, Engine, Identity, IndexRequest, LanguagePack, NativeAnalysis,
-    NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package, ProjectModel,
-    ProjectRelativePath, Reach, Scope, SymbolKind, index_project_with_snapshot,
+    NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package, PrepareError,
+    PreparedPack, ProjectModel, ProjectRelativePath, Reach, RootMode, Scope, SymbolKind,
+    index_project_with_snapshot,
 };
 
 fn sha256_hex(text: &str) -> String {
@@ -20,7 +21,7 @@ fn sha256_hex(text: &str) -> String {
 /// A native pack that declares one heading for each file. While it analyzes, it rewrites the
 /// file `moving.txt`, as an editor does. It records the text that it got for each file.
 struct Moving {
-    seen: std::sync::Mutex<Vec<(String, String)>>,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 struct Model;
@@ -69,19 +70,18 @@ impl LanguagePack for Moving {
     fn engine(&self) -> Option<Engine<'_>> {
         Some(Engine::Native(self))
     }
+    fn prepare(&self, _: &Path, _: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
+        Ok(Box::new(MovingPrepared {
+            seen: self.seen.clone(),
+        }))
+    }
 }
 
-impl NativeAnalysis for Moving {
-    fn default_package(&self) -> Package {
-        Package {
-            manager: "fake".into(),
-            name: "p".into(),
-            version: String::new(),
-        }
-    }
-    fn project_model(&self, _: &Path) -> Box<dyn ProjectModel> {
-        Box::new(Model)
-    }
+struct MovingPrepared {
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+impl PreparedPack for MovingPrepared {
     fn analyze(&self, input: &NativeInput) -> NativeOutput {
         std::fs::write(input.root.join("moving.txt"), "changed after the read\n").unwrap();
         let mut out = NativeOutput::default();
@@ -108,6 +108,19 @@ impl NativeAnalysis for Moving {
             });
         }
         out
+    }
+}
+
+impl NativeAnalysis for Moving {
+    fn default_package(&self) -> Package {
+        Package {
+            manager: "fake".into(),
+            name: "p".into(),
+            version: String::new(),
+        }
+    }
+    fn project_model(&self, _: &Path) -> Box<dyn ProjectModel> {
+        Box::new(Model)
     }
 }
 

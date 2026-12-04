@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisSnapshot, IndexRequest, ScippyError, index_project_with_snapshot};
+use scippy_core::{AnalysisSnapshot, IndexRequest, RootMode, index_project_with_snapshot};
 use scippy_loci::LociPack;
 use scippy_python::PythonPack;
 use serde_json::Value;
@@ -65,7 +65,11 @@ fn workspace() -> Workspace {
 
 fn snapshot(vault: &Path, output: &Path, links_only: bool) -> AnalysisSnapshot {
     let mut request = IndexRequest::new(vault, output);
-    request.roots_links_only = links_only;
+    request.root_mode = if links_only {
+        RootMode::LinksOnly
+    } else {
+        RootMode::All
+    };
     index_project_with_snapshot(&request, &[&PythonPack, &LociPack])
         .unwrap()
         .1
@@ -111,9 +115,8 @@ fn the_links_into_a_root_resolve_and_no_python_document_of_the_root_exists() {
     let links = snapshot(&ws.vault, &ws.base.join("links.scip"), true);
 
     // The flags: the mode is on, and the other mode is off.
-    assert!(links.roots_links_only);
-    assert!(!links.project_root_only);
-    assert!(!all.roots_links_only);
+    assert_eq!(links.root_mode, RootMode::LinksOnly);
+    assert_eq!(all.root_mode, RootMode::All);
     assert_ne!(links.options, all.options);
     // The run keeps the root names: each root file has the root of a full run.
     assert_eq!(links.shards, ["code"]);
@@ -178,16 +181,6 @@ fn the_mode_loses_no_input_on_its_own() {
     assert!(links.lost_files.is_empty(), "{:?}", links.lost_files);
     assert!(links.input_complete);
     assert!(links.analysis_exact);
-}
-
-#[test]
-fn the_two_root_options_exclude_each_other() {
-    let ws = workspace();
-    let mut request = IndexRequest::new(&ws.vault, ws.base.join("x.scip"));
-    request.roots_links_only = true;
-    request.project_root_only = true;
-    let result = index_project_with_snapshot(&request, &[&PythonPack, &LociPack]);
-    assert!(matches!(result, Err(ScippyError::InvalidRequest(_))));
 }
 
 fn index(args: &[&str], vault: &Path, output: &Path, database: &Path) -> std::process::Output {

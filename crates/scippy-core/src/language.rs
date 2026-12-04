@@ -10,12 +10,12 @@
 //! The core never reads the syntax of a language. It runs the query, reads the capture names,
 //! and asks the pack for every language decision: the project model and the receiver hook.
 
-use std::any::Any;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::identity::{Descriptor, Package};
+use crate::loss::InputLoss;
 use crate::project::{InputLimits, ProjectRelativePath};
 use crate::report::Diagnostic;
 
@@ -312,6 +312,13 @@ pub struct Manifest {
     pub aliases: Vec<(String, String)>,
 }
 
+/// Input that a pack cannot use: the diagnostic that reports it and the loss that it causes.
+#[derive(Clone, Debug)]
+pub struct InputProblem {
+    pub diagnostic: Diagnostic,
+    pub loss: InputLoss,
+}
+
 /// A project file that is not source code and still shapes name resolution.
 ///
 /// `tsconfig.json` is an example: it maps module names to directories. The analyzer adds
@@ -477,10 +484,44 @@ pub trait LanguagePack: Send + Sync {
         let _ = root;
         true
     }
-    /// Rules for the walk of the project at `root`. The default changes nothing.
-    /// With [`RootMode::ProjectOnly`], the rules must not depend on an extra root.
-    fn walk_rules(&self, root: &Path, mode: RootMode) -> WalkRules {
+    /// Read and parse the configuration of the pack for the project at `root`, once.
+    ///
+    /// The core calls this for every enabled pack before discovery, also when discovery later
+    /// finds no file that the pack accepts. A malformed required configuration returns
+    /// [`PrepareError`], and the run fails before it reads or writes any output. The returned
+    /// [`PreparedPack`] owns the parsed settings for discovery and for analysis.
+    /// The default pack has no configuration.
+    fn prepare(&self, root: &Path, mode: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
         let _ = (root, mode);
+        Ok(Box::new(Unconfigured))
+    }
+}
+
+/// A pack could not read a required configuration. The message names the cause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareError {
+    /// The id of the pack.
+    pub pack: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the {} pack cannot prepare: {}", self.pack, self.message)
+    }
+}
+
+impl std::error::Error for PrepareError {}
+
+/// A pack with the configuration of one run already read. It owns the parsed settings.
+///
+/// The core builds one for each enabled pack before discovery. Every method answers from the
+/// settings that [`LanguagePack::prepare`] parsed, so discovery and analysis see one
+/// configuration. The default of each method changes nothing.
+pub trait PreparedPack: Send + Sync {
+    /// Rules for the walk of the project root.
+    /// With [`RootMode::ProjectOnly`], the rules must not depend on an extra root.
+    fn walk_rules(&self) -> WalkRules {
         WalkRules::default()
     }
     /// Files outside the project root that belong to the project, such as the code
@@ -488,28 +529,36 @@ pub trait LanguagePack: Send + Sync {
     /// walk under its virtual path and routes it to a pack like any other file.
     /// The core does not call this method with [`RootMode::ProjectOnly`]. With
     /// [`RootMode::LinksOnly`], the core routes each file to a native pack only.
-    fn extra_files(&self, root: &Path) -> ExtraFiles {
-        let _ = root;
+    fn extra_files(&self) -> ExtraFiles {
         ExtraFiles::default()
     }
     /// The configuration files that change the facts of this project, such as `tsconfig.json`
-    /// or the vault settings. A path is relative to `root`, or absolute. The default is none.
-    /// The core hashes each file at the start of a run, and the metalayer stores the hashes in
-    /// its input manifest. A file that does not exist counts too: when it appears, the input
-    /// changes. The core adds the manifests that [`Analysis::manifest_name`] names by itself.
-    /// With [`RootMode::ProjectOnly`], list no file that only an extra root needs.
-    fn support_inputs(&self, root: &Path, mode: RootMode) -> Vec<PathBuf> {
-        let _ = (root, mode);
+    /// or the vault settings. A path is relative to the project root, or absolute. The default
+    /// is none. The core hashes each file at the start of a run, and the metalayer stores the
+    /// hashes in its input manifest. A file that does not exist counts too: when it appears,
+    /// the input changes. The core adds the manifests that [`Analysis::manifest_name`] names
+    /// by itself. With [`RootMode::ProjectOnly`], list no file that only an extra root needs.
+    fn support_inputs(&self) -> Vec<PathBuf> {
         Vec::new()
     }
     /// The input limits that suit this project, when the pack knows them. The command-line
     /// tool uses them for a limit that the user did not set. The default is none.
     /// With [`RootMode::ProjectOnly`], the limits do not depend on an extra root.
-    fn input_limits(&self, root: &Path, mode: RootMode) -> Option<InputLimits> {
-        let _ = (root, mode);
+    fn input_limits(&self) -> Option<InputLimits> {
         None
     }
+    /// Analyze the project with the prepared settings: find the declarations and resolve the
+    /// references. Only a pack with [`Engine::Native`] implements this.
+    fn analyze(&self, input: &NativeInput) -> NativeOutput {
+        let _ = input;
+        NativeOutput::default()
+    }
 }
+
+/// The prepared form of a pack that has no configuration.
+struct Unconfigured;
+
+impl PreparedPack for Unconfigured {}
 
 /// The kind of identity that the entities of a pack have.
 ///
@@ -539,7 +588,8 @@ impl IdentityFamily {
 /// ignores every source of an extra root. The vault rules of the project root still apply.
 /// In [`RootMode::LinksOnly`], the packs still name the extra roots, but only a native pack
 /// reads their files. A pack with a binding engine indexes the project root alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RootMode {
     /// The project root and the extra roots that the packs name.
     #[default]
@@ -552,15 +602,6 @@ pub enum RootMode {
 }
 
 impl RootMode {
-    /// The mode of a run: [`RootMode::ProjectOnly`] when `project_root_only` is true.
-    pub fn of(project_root_only: bool) -> Self {
-        if project_root_only {
-            Self::ProjectOnly
-        } else {
-            Self::All
-        }
-    }
-
     /// The mode of a run from both flags. The flags exclude each other: `None` when both are set.
     pub fn from_flags(project_root_only: bool, roots_links_only: bool) -> Option<Self> {
         match (project_root_only, roots_links_only) {
@@ -601,7 +642,7 @@ pub struct DependencyAlias {
     pub target: String,
 }
 
-/// What [`LanguagePack::extra_files`] gives back.
+/// What [`PreparedPack::extra_files`] gives back.
 #[derive(Default)]
 pub struct ExtraFiles {
     pub files: Vec<ExtraFile>,
@@ -614,8 +655,8 @@ pub struct ExtraFiles {
     /// The core resolves the files of each folder with a binding engine of its own and frees
     /// the engine before the next folder. The peak memory then follows the largest folder.
     pub shards: Vec<ProjectRelativePath>,
-    /// Data for the pack itself. The core hands it to [`NativeInput::extra`].
-    pub state: Option<Box<dyn Any + Send + Sync>>,
+    /// The input that the pack lost while it listed the files, such as a root that it cannot list.
+    pub losses: Vec<InputLoss>,
 }
 
 /// How a pack changes the walk of the project.
@@ -666,10 +707,6 @@ pub struct NativeInput<'a> {
     pub files: &'a [ProjectFile],
     /// The files that the pack accepts and that the core could read, in walk order.
     pub sources: &'a [NativeSource],
-    /// The data that the pack gave in [`ExtraFiles::state`].
-    pub extra: Option<&'a (dyn Any + Send + Sync)>,
-    /// Which roots the run reads.
-    pub root_mode: RootMode,
 }
 
 /// How a reference occurrence reads its target.
@@ -782,6 +819,8 @@ pub struct NativeOutput {
     pub links: Vec<NativeLink>,
     pub virtual_symbols: Vec<VirtualSymbol>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The input that the pack lost, such as a note over its size limit.
+    pub losses: Vec<InputLoss>,
 }
 
 /// A pack that reads its own files and resolves its own references.
@@ -794,8 +833,6 @@ pub trait NativeAnalysis: Send + Sync {
     fn default_package(&self) -> Package;
     /// Build the project model for one run. `root` is the project root.
     fn project_model(&self, root: &Path) -> Box<dyn ProjectModel>;
-    /// Analyze the project: find the declarations and resolve the references.
-    fn analyze(&self, input: &NativeInput) -> NativeOutput;
 }
 
 /// What the core does with a class whose C3 order fails: an inconsistent hierarchy or a cycle.
@@ -853,15 +890,14 @@ pub trait Analysis: Send + Sync {
         manifests: &[Manifest],
     ) -> Box<dyn ProjectModel>;
     /// Report input that the pack cannot use, such as a manifest that does not parse.
-    /// Each diagnostic names a code that makes the snapshot incomplete: see
-    /// `INCOMPLETE_CODES`. `root` is the project root. `manifests` holds each
-    /// manifest that the core read. The default reports nothing.
+    /// Each problem has a diagnostic and the loss that it causes. `root` is the project root.
+    /// `manifests` holds each manifest that the core read. The default reports nothing.
     fn input_problems(
         &self,
         root: &Path,
         files: &[ProjectRelativePath],
         manifests: &[Manifest],
-    ) -> Vec<Diagnostic> {
+    ) -> Vec<InputProblem> {
         let _ = (root, files, manifests);
         Vec::new()
     }

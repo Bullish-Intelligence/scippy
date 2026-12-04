@@ -11,8 +11,8 @@ use scip::types::{Index, SymbolRole};
 use scippy_core::{
     DeclKind, Descriptor, Engine, ExternalIdentity, Identity, IndexRequest, LanguagePack,
     NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeOutput, NativeReference,
-    NativeTarget, Package, ProjectModel, ProjectRelativePath, Reach, ReferenceRole, Scope,
-    SymbolKind, VirtualSymbol, index_project,
+    NativeTarget, Package, PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach,
+    ReferenceRole, RootMode, Scope, SymbolKind, VirtualSymbol, index_project,
 };
 
 struct Fake;
@@ -63,19 +63,14 @@ impl LanguagePack for Fake {
     fn engine(&self) -> Option<Engine<'_>> {
         Some(Engine::Native(self))
     }
+    fn prepare(&self, _: &Path, _: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
+        Ok(Box::new(FakePrepared))
+    }
 }
 
-impl NativeAnalysis for Fake {
-    fn default_package(&self) -> Package {
-        Package {
-            manager: "fake".into(),
-            name: "p".into(),
-            version: String::new(),
-        }
-    }
-    fn project_model(&self, _: &Path) -> Box<dyn ProjectModel> {
-        Box::new(Model)
-    }
+struct FakePrepared;
+
+impl PreparedPack for FakePrepared {
     fn analyze(&self, input: &NativeInput) -> NativeOutput {
         let mut out = NativeOutput::default();
         let mut stubs = Vec::new();
@@ -166,6 +161,19 @@ impl NativeAnalysis for Fake {
             });
         }
         out
+    }
+}
+
+impl NativeAnalysis for Fake {
+    fn default_package(&self) -> Package {
+        Package {
+            manager: "fake".into(),
+            name: "p".into(),
+            version: String::new(),
+        }
+    }
+    fn project_model(&self, _: &Path) -> Box<dyn ProjectModel> {
+        Box::new(Model)
     }
 }
 

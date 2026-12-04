@@ -24,6 +24,7 @@ mod extract;
 mod identity;
 mod inherit;
 mod language;
+mod loss;
 mod pipeline;
 mod positions;
 mod project;
@@ -37,7 +38,7 @@ mod source;
 pub use snapshot::{
     AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
     AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSnapshot, AnalysisSymbol,
-    DeclRecord, INCOMPLETE_CODES, OutlineKind, OutlineRecord, ReferenceOutcome, file_status,
+    DeclRecord, OutlineKind, OutlineRecord, ReferenceOutcome, file_status,
 };
 
 use bindings::ResolveMemo;
@@ -48,11 +49,12 @@ pub use identity::{Descriptor, Package};
 pub use language::{
     Analysis, BindingRules, Builtins, DeclKind, DependencyAlias, Dialect, Engine, ExternalAsset,
     ExternalIdentity, ExtraFile, ExtraFiles, ExtractionSpec, HierarchyFailure, Identity,
-    IdentityFamily, LanguagePack, Manifest, NativeAnalysis, NativeDeclaration, NativeDocument,
-    NativeInput, NativeLink, NativeOutput, NativeReference, NativeSource, NativeTarget,
-    ProjectFile, ProjectModel, Reach, ReferenceKind, ReferenceRole, RootMode, Scope, SupportFile,
-    VirtualSymbol, WalkRules,
+    IdentityFamily, InputProblem, LanguagePack, Manifest, NativeAnalysis, NativeDeclaration,
+    NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference, NativeSource,
+    NativeTarget, PrepareError, PreparedPack, ProjectFile, ProjectModel, Reach, ReferenceKind,
+    ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
 };
+pub use loss::{InputLoss, LossScope, UNCLASSIFIED_ERROR, input_complete, lost_inside};
 pub use pipeline::discover_files;
 /// The stage timers, for the other crates of the workspace. They print only when
 /// `SCIPPY_SHARD_LOG` is set.
@@ -77,13 +79,9 @@ pub struct IndexRequest {
     /// Fail when the run lost input: the snapshot field `input_complete` is false. A failed
     /// run writes no output file.
     pub strict: bool,
-    /// Read the project root only. The run ignores every extra root that a pack names, such as
-    /// the `[[root]]` tables and the `roots_file` of a Loci vault.
-    pub project_root_only: bool,
-    /// Keep the extra roots as link targets. The packs still name the roots, and the Loci pack
-    /// resolves links against their file lists. No pack with a binding engine parses a file of
-    /// a root. Exclusive with `project_root_only`.
-    pub roots_links_only: bool,
+    /// Which roots the run reads: the project root and the extra roots, the project root only,
+    /// or the extra roots as link targets. See [`RootMode`].
+    pub root_mode: RootMode,
     pub limits: InputLimits,
     /// Replace the package name that the language pack chooses for a project without a manifest.
     pub package_name: Option<String>,
@@ -133,22 +131,12 @@ pub struct IndexRequest {
 }
 
 impl IndexRequest {
-    /// Which roots the run reads. Both flags set is an invalid request.
-    pub fn root_mode(&self) -> Result<RootMode, ScippyError> {
-        RootMode::from_flags(self.project_root_only, self.roots_links_only).ok_or_else(|| {
-            ScippyError::InvalidRequest(
-                "project_root_only and roots_links_only exclude each other".to_string(),
-            )
-        })
-    }
-
     pub fn new(root: impl Into<PathBuf>, output: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
             output: output.into(),
             strict: false,
-            project_root_only: false,
-            roots_links_only: false,
+            root_mode: RootMode::All,
             limits: InputLimits::default(),
             package_name: None,
             package_version: None,

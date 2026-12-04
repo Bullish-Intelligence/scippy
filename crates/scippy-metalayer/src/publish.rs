@@ -7,8 +7,8 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use scippy_core::{
-    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisSnapshot, Bound, INCOMPLETE_CODES,
-    ReferenceKind, ReferenceOutcome, ScippyError,
+    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisSnapshot, Bound, InputLoss,
+    LossScope, ReferenceKind, ReferenceOutcome, ScippyError,
 };
 use sha2::{Digest, Sha256};
 
@@ -372,6 +372,7 @@ fn publish_facts(
         )?;
         insert_edges(&tx, s.edges.iter(), &files, &mut symbols, &located)?;
         insert_diagnostics(&tx, s)?;
+        insert_lost_input(&tx, s)?;
         stages.add("inserts", mark);
         let mark = stages.start();
         create_indexes(&tx, &dropped)?;
@@ -392,8 +393,8 @@ fn publish_facts(
                 input_complete: flags.0,
                 analysis_exact: flags.1,
                 strict: o.strict,
-                project_root_only: s.project_root_only,
-                roots_links_only: s.roots_links_only,
+                project_root_only: s.root_mode.is_project_only(),
+                roots_links_only: s.root_mode.is_links_only(),
                 scip_sha256: &scip_sha256,
                 scip_size: s.scip.len() as i64,
             },
@@ -532,6 +533,7 @@ fn clear_facts(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), ScippyE
         "reference",
         "occurrence",
         "diagnostic",
+        "lost_input",
         "symbol",
         "file",
         "support_input",
@@ -979,6 +981,26 @@ pub(crate) fn insert_diagnostics(
     Ok(())
 }
 
+/// Write the losses of the run. The table holds nothing else: it is the source of
+/// `input_complete`.
+pub(crate) fn insert_lost_input(
+    tx: &Transaction<'_>,
+    s: &AnalysisSnapshot,
+) -> Result<(), ScippyError> {
+    for loss in &s.lost_input {
+        tx.prepare_cached("INSERT INTO lost_input (scope, path, reason) VALUES (?1, ?2, ?3)")
+            .and_then(|mut st| {
+                let (scope, path) = match &loss.scope {
+                    LossScope::Path(path) => ("path", Some(path.as_str())),
+                    LossScope::Run => ("run", None),
+                };
+                st.execute(params![scope, path, loss.reason])
+            })
+            .map_err(storage)?;
+    }
+    Ok(())
+}
+
 /// The relation. It follows from the facts in the same transaction. With `scope`, it derives
 /// the rows of the files in the temporary table `changed_file` only. The rows of one file
 /// follow from the rows of that file and from the `local` flag of the symbols that they name,
@@ -1033,24 +1055,10 @@ pub(crate) fn derive_file_reference(tx: &Transaction<'_>, scope: bool) -> Result
 }
 
 /// The flags follow from the rows. A snapshot that disagrees is a bug in the caller. Return
-/// `input_complete` and `analysis_exact`.
+/// `input_complete` and `analysis_exact`. The completeness comes from the stored losses and the
+/// one completeness function of the core.
 fn check_flags(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(bool, bool), ScippyError> {
-    let codes = INCOMPLETE_CODES
-        .iter()
-        .map(|c| format!("'{c}'"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let input_complete: bool = tx
-        .query_row(
-            &format!(
-                "SELECT NOT EXISTS (SELECT 1 FROM file WHERE status IN ('skipped','failed'))
-                    AND NOT EXISTS (SELECT 1 FROM diagnostic
-                                    WHERE severity = 'error' OR code IN ({codes}))"
-            ),
-            [],
-            |r| r.get(0),
-        )
-        .map_err(storage)?;
+    let input_complete = scippy_core::input_complete(&read_lost_input(tx)?);
     let analysis_exact: bool = tx
         .query_row(
             "SELECT NOT EXISTS (SELECT 1 FROM reference WHERE outcome = 'bounded' OR limited IS NOT NULL)",
@@ -1065,6 +1073,27 @@ fn check_flags(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(bool, bool
         )));
     }
     Ok((input_complete, analysis_exact))
+}
+
+/// The losses in the `lost_input` table, in row order.
+pub(crate) fn read_lost_input(conn: &Connection) -> Result<Vec<InputLoss>, ScippyError> {
+    let mut statement = conn
+        .prepare("SELECT path, reason FROM lost_input ORDER BY id")
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(storage)?;
+    let mut losses = Vec::new();
+    for row in rows {
+        let (path, reason) = row.map_err(storage)?;
+        losses.push(match path {
+            Some(path) => InputLoss::at_text(&path, &reason),
+            None => InputLoss::run(&reason),
+        });
+    }
+    Ok(losses)
 }
 
 /// The values of the revision row.

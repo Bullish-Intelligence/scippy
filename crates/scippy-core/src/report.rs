@@ -218,6 +218,9 @@ pub struct IndexReport {
     /// Every accepted file that the run did not index, with its reason. A file skipped at
     /// discovery is here too. The list is complete after the run.
     pub lost_files: Vec<LostFile>,
+    /// The input that producers lost and that no lost file row records, such as a manifest that
+    /// does not parse or a root that the pack cannot list. The snapshot adds the lost files.
+    pub losses: Vec<crate::loss::InputLoss>,
     /// The indexed files whose content on disk differs, at the end of the run, from the content
     /// that the run read once and indexed. The facts of such a file stay. Sorted by path.
     pub stale_files: Vec<String>,
@@ -258,6 +261,7 @@ impl IndexReport {
             multi_target,
             diagnostics,
             lost_files,
+            losses,
             stale_files,
             memo_runs,
         } = other;
@@ -304,6 +308,7 @@ impl IndexReport {
         m.bounded += multi_target.bounded;
         self.diagnostics.extend(diagnostics);
         self.lost_files.extend(lost_files);
+        self.losses.extend(losses);
         self.stale_files.extend(stale_files);
         self.memo_runs.extend(memo_runs);
     }
