@@ -113,3 +113,33 @@ fn a_disabled_pack_does_not_read_its_settings() {
     let run = index(&root, &output, &dir.path().join("layer.sqlite"));
     assert_eq!(run.status.code(), Some(0), "{run:?}");
 }
+
+/// The fixture `r02_invalid_config` is the case of the defect: an invalid manifest and one
+/// Python file, no Markdown file. Main at 6c1ad31b: exit 0, `input_complete: true`, and a SCIP
+/// file with the facts of `private.py`. Now: exit 1, the error kind `prepare`, and no file.
+#[test]
+fn the_fixture_shows_the_old_success_as_a_preparation_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("fixture");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../languages/loci/tests/fixtures/r02_invalid_config");
+    common::copy_tree(&fixture, &root);
+    let output = dir.path().join("index.scip");
+    let run = common::scippy()
+        .arg("index")
+        .arg(&root)
+        .arg("-o")
+        .arg(&output)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["kind"], "prepare");
+    assert_eq!(
+        value["error"]["message"],
+        "the loci pack cannot prepare: vault-manifest-invalid: cannot read the ignore list: NotFound"
+    );
+    assert!(!output.exists());
+}

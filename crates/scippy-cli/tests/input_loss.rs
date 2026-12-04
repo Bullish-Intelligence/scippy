@@ -231,3 +231,46 @@ fn scoped_strictness_refuses_a_root_loss_inside_its_selection_only() {
     // A prefix matches whole segments: `gon` is not `gone`.
     assert_eq!(run("gon", "d").status.code(), Some(3));
 }
+
+/// The fixture `r03_missing_root` has a root that does not exist. Main at 6c1ad31b: exit 0,
+/// `input_complete: true`, and a database without the table `lost_input`. Now: exit 3,
+/// `input_complete: false`, and one row in `lost_input` at the root name.
+#[test]
+fn the_fixture_shows_the_old_complete_run_as_a_run_with_a_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("fixture");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../languages/loci/tests/fixtures/r03_missing_root");
+    common::copy_tree(&fixture, &root);
+    let output = dir.path().join("index.scip");
+    let database = dir.path().join("layer.sqlite");
+    let run = common::scippy()
+        .arg("index")
+        .arg(&root)
+        .arg("-o")
+        .arg(&output)
+        .arg("--metalayer")
+        .arg(&database)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(3), "{run:?}");
+    let value: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["input_complete"], false);
+    let db = rusqlite::Connection::open(&database).unwrap();
+    let rows: Vec<(String, Option<String>, String)> = db
+        .prepare("SELECT scope, path, reason FROM lost_input")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        [(
+            "path".to_string(),
+            Some("gone".to_string()),
+            "root-unavailable".to_string()
+        )]
+    );
+}
