@@ -9,12 +9,12 @@ use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
 use scippy_metalayer::{
-    FileRecord, ReferenceRecord, RelationQuery, Source, StoredOutcome, SymbolRecord, SymbolRef,
-    View,
+    FileRecord, RelationQuery, Source, StoredOutcome, SymbolRecord, SymbolRef, View,
 };
 use serde_json::{Value, json};
 
 use super::common::{CliError, Common, Output, execute};
+use super::reference::reference_value;
 
 /// Explain why a file depends on a symbol.
 #[derive(ClapArgs, Debug)]
@@ -101,29 +101,6 @@ impl Text {
     }
 }
 
-/// The reference record of the contract. The candidates are sorted by symbol string.
-fn reference_value(reference: &ReferenceRecord) -> Value {
-    let (outcome, reason, candidates) = match &reference.outcome {
-        StoredOutcome::Resolved(_) => ("resolved", None, Vec::new()),
-        StoredOutcome::Ambiguous(candidates) => {
-            let mut sorted = candidates.clone();
-            sorted.sort();
-            sorted.dedup();
-            ("ambiguous", None, sorted)
-        }
-        StoredOutcome::Unresolved(reason) => ("unresolved", Some(reason.clone()), Vec::new()),
-        StoredOutcome::Bounded(bound) => ("bounded", Some(bound.clone()), Vec::new()),
-        _ => ("unknown", None, Vec::new()),
-    };
-    json!({
-        "kind": reference.kind.map(|k| k.code()),
-        "outcome": outcome,
-        "reason": reason,
-        "limited": reference.limited.map(|b| b.code()),
-        "candidates": candidates.iter().map(symbol_value).collect::<Vec<_>>(),
-    })
-}
-
 fn target_value(target: &SymbolRecord) -> Value {
     json!({
         "symbol": target.symbol.symbol,
@@ -189,7 +166,9 @@ pub fn run(args: Args) -> ExitCode {
                     "limited": s.limited.map(|b| b.code()),
                     "line": line,
                     "column": column,
-                    "reference": reference.as_ref().map(reference_value),
+                    "reference": reference
+                        .as_ref()
+                        .map(|r| Value::Object(reference_value(r, symbol_value))),
                 }))
             })
             .collect::<Result<Vec<_>, CliError>>()?;
@@ -201,7 +180,7 @@ pub fn run(args: Args) -> ExitCode {
                     "span": [r.span.0, r.span.1],
                     "line": line,
                     "column": column,
-                    "reference": reference_value(r),
+                    "reference": Value::Object(reference_value(r, symbol_value)),
                 })
             })
             .collect();

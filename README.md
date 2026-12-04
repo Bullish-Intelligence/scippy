@@ -451,7 +451,10 @@ one revision in one read transaction. It reads no identity store and prints no s
   arrow function) have no site. A nested Python function has a local symbol, so it has no site.
 - `references`: every reference, sorted by file and span. `target` is set for `resolved` only.
   `candidates` holds the symbols of an `ambiguous` reference. `reason` is set for `unresolved`
-  and `bounded`. A target can be a `local` symbol.
+  and `bounded`. `limited` is the stable name of the bound that stopped the search of a
+  `resolved` reference (`work`, `queue-length`, `arena-cells`, or `failed`). It is `null` for a
+  reference whose search ended without a bound, and for every other outcome. `metalayer explain`
+  shows the same `limited` on its references. A target can be a `local` symbol.
 - `edges`: every edge, in the order and the shape of `metalayer edges`.
 
 A site has `id`, `symbol`, `kind`, `symbol_kind`, `name`, `file`, `extent`, `body`, and
@@ -473,8 +476,12 @@ A site has `id`, `symbol`, `kind`, `symbol_kind`, `name`, `file`, `extent`, `bod
 - `body` is the `body` field of a Python function or class, docstring included, or the text of a
   section after its heading line. It is `null` for any other site.
 - `container` is the `id` of the innermost site in the same file whose extent holds this extent.
-  It is `null` for a module. A top-level site has its module. A parameter has its function. A
-  section has its parent section, or the note.
+  It is `null` for a site that lies directly in the document root: a module site, and any site of
+  a file that has no module site. A top-level site has its module when the file has one. A
+  parameter has its function. A section has its parent section, or the note.
+
+A document has zero or one `module` site. A root `__init__.py` has no module symbol, so its
+sites have `container: null`. Every site kind accepts `container: null`.
 
 `files[].root` names the root that holds the file. `path` always starts at the project root. A
 file of a Loci extra root (`[[root]]` or `roots_file`) has the root name as its first folder:
@@ -484,8 +491,8 @@ empty string for a file of the project root.
 
 Before it prints, the command checks the export. Each extent and body must lie inside its file.
 Each body must lie inside its extent. Each container must be in the same file and hold the site.
-Each indexed file that has sites must have exactly one `module` site, with the extent
-`[0, size)`. A failed check is an error envelope with the kind `export-extent`,
+Each indexed file must have at most one `module` site, and that site has the extent
+`[0, size)`. A file with no `module` site is valid. A failed check is an error envelope with the kind `export-extent`,
 `export-container`, or `export-module`.
 
 The sites need storage format version 11 or later. A database with an older version gives the error kind

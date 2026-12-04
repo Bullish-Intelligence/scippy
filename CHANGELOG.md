@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `scippy metalayer export` accepts a file with no module site. A project-root `__init__.py` has no module symbol, and `scippy index` accepts it, but the export failed with the error kind `export-module`. A document now has zero or one module site, and two module sites still give `export-module`. A site of any kind may have `container: null`, which means the document root. A `container` that is not null must still name an enclosing site of the same file.
+- `scippy metalayer export` adds `limited` to each reference. A resolved reference whose search stopped at a limit has the bound name (`work`, `queue-length`, `arena-cells`, or `failed`). Every other reference has `null`. Before, the export dropped the field, and a reader could not tell which resolved references came from an incomplete search. This is an additive change: `format_version` stays 1. `explain` and `export` now share one function for the reference fields, and the `explain` output does not change.
+
 ## [0.6.1] - 2026-12-01
 
 ### Changed

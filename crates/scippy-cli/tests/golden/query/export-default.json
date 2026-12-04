@@ -646,7 +646,8 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
-        "reason": "no-path"
+        "reason": "no-path",
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -658,7 +659,8 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
-        "reason": "no-declaration"
+        "reason": "no-declaration",
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -670,7 +672,8 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
-        "reason": "no-path"
+        "reason": "no-path",
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -682,7 +685,8 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
-        "reason": "no-path"
+        "reason": "no-path",
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -694,7 +698,8 @@
         "outcome": "resolved",
         "target": "scippy python python-stdlib typeshed-4ffed0c5d617 builtins/int#",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -706,7 +711,8 @@
         "outcome": "resolved",
         "target": "scippy python python-stdlib typeshed-4ffed0c5d617 builtins/int#",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -718,7 +724,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#norm().(self)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -730,7 +737,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#x.",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -742,7 +750,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#norm().(self)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -754,7 +763,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#y.",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -766,7 +776,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#norm().(scale)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -778,7 +789,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/greet().(name)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -790,7 +802,8 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
-        "reason": "no-path"
+        "reason": "no-path",
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -802,7 +815,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/greet().(loud)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/extras.py",
@@ -814,7 +828,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/greet().(name)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -826,7 +841,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#__init__().(self)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -838,7 +854,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -850,7 +867,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#__init__().(self)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -862,7 +880,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#label.",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -874,7 +893,8 @@
         "outcome": "resolved",
         "target": "scippy python python-stdlib typeshed-4ffed0c5d617 builtins/property#",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -886,7 +906,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().(self)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -898,7 +919,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#_value.",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -910,7 +932,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -922,7 +945,8 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
-        "reason": "no-path"
+        "reason": "no-path",
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -934,7 +958,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().(self)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -946,7 +971,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#_value.",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -958,7 +984,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().(value)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -970,7 +997,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#reset().(self)",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -982,7 +1010,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#label.",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -994,7 +1023,8 @@
         "outcome": "resolved",
         "target": "local 0",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -1006,7 +1036,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/outer().",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -1018,7 +1049,8 @@
         "outcome": "resolved",
         "target": "scippy python python-stdlib typeshed-4ffed0c5d617 builtins/staticmethod#",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       },
       {
         "file": "pkg/sample.py",
@@ -1030,7 +1062,8 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/wrapper().",
         "candidates": [],
-        "reason": null
+        "reason": null,
+        "limited": null
       }
     ],
     "edges": []

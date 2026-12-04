@@ -468,12 +468,43 @@ fn a_container_that_does_not_hold_its_site_is_refused() {
 }
 
 #[test]
-fn an_indexed_file_without_a_module_site_is_refused() {
-    assert_refused(
-        "module",
+fn an_indexed_file_without_a_module_site_is_accepted() {
+    // Before project 004, step C, this change gave the error kind `export-module`.
+    let (status, envelope) = corrupted(
+        "no-module",
         "UPDATE site SET container_id = NULL WHERE container_id IN
            (SELECT id FROM site WHERE kind = 'module');
          DELETE FROM site WHERE kind = 'module' AND start = 0 AND end = 409",
+    );
+    assert_eq!(status, 0, "{envelope}");
+    assert_eq!(envelope["ok"], true);
+    crate::harness::validate(&envelope).unwrap();
+    let sites = envelope["value"]["sites"].as_array().unwrap();
+    assert!(
+        sites
+            .iter()
+            .any(|s| s["container"].is_null() && s["kind"] != "module")
+    );
+}
+
+#[test]
+fn a_site_of_any_kind_may_have_no_container() {
+    let (status, envelope) = corrupted("no-container", "UPDATE site SET container_id = NULL");
+    assert_eq!(status, 0, "{envelope}");
+    assert!(
+        envelope["value"]["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["container"].is_null())
+    );
+}
+
+#[test]
+fn two_module_sites_in_one_file_are_refused() {
+    assert_refused(
+        "two-modules",
+        "UPDATE site SET kind = 'module' WHERE name = 'greet'",
         "export-module",
     );
 }

@@ -85,7 +85,7 @@
           "body": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/span"}]},
           "container": {
             "type": ["integer", "null"],
-            "description": "The id of the innermost site in the same file whose extent holds this extent. It is null for a module."
+            "description": "The id of the innermost site in the same file whose extent holds this extent. It is null for a site in the document root: a module, and any site of a file with no module site."
           }
         }
       }
@@ -95,7 +95,7 @@
       "description": "Every reference, sorted by file and span.",
       "items": {
         "type": "object",
-        "required": ["file", "span", "kind", "outcome", "target", "candidates", "reason"],
+        "required": ["file", "span", "kind", "outcome", "target", "candidates", "reason", "limited"],
         "properties": {
           "file": {"type": "string"},
           "span": {"$ref": "#/$defs/span"},
@@ -119,6 +119,11 @@
           "reason": {
             "type": ["string", "null"],
             "description": "The reason of an unresolved or bounded reference."
+          },
+          "limited": {
+            "type": ["string", "null"],
+            "examples": ["work", "queue-length", "arena-cells", "failed"],
+            "description": "The stable name of the bound that stopped the search of a resolved reference. It is null when the search had no limit, and for every other outcome."
           }
         }
       }

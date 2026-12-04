@@ -13,6 +13,7 @@ mod entity;
 mod explain;
 mod export;
 mod files;
+mod reference;
 mod relations;
 mod show;
 

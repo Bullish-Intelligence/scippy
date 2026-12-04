@@ -12,10 +12,11 @@ use clap::Args as ClapArgs;
 use scippy_metalayer::{
     FileRecord, FileStatus, ReferenceQuery, ReferenceRecord, SiteRecord, StoredOutcome, View,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::common::{CliError, Common, Output, execute};
 use super::edges;
+use super::reference::reference_value;
 
 /// Print the files, the definition sites, the references, and the edges of the revision.
 #[derive(ClapArgs, Debug)]
@@ -72,28 +73,25 @@ fn site_item(id: usize, site: &SiteRecord, ids: &[usize]) -> Value {
     })
 }
 
+/// The reference item: the place, the target, and the shared projection. The keys keep the
+/// order of the earlier export, so that the bytes of an unchanged reference stay the same.
 fn reference_item(r: &ReferenceRecord) -> Value {
-    let (outcome, target, candidates, reason) = match &r.outcome {
-        StoredOutcome::Resolved(t) => ("resolved", Some(t.symbol.clone()), Vec::new(), None),
-        StoredOutcome::Ambiguous(c) => (
-            "ambiguous",
-            None,
-            c.iter().map(|s| s.symbol.clone()).collect(),
-            None,
-        ),
-        StoredOutcome::Unresolved(why) => ("unresolved", None, Vec::new(), Some(why.clone())),
-        StoredOutcome::Bounded(why) => ("bounded", None, Vec::new(), Some(why.clone())),
-        _ => ("unknown", None, Vec::new(), None),
+    let mut shared = reference_value(r, |symbol| json!(symbol.symbol));
+    let target = match &r.outcome {
+        StoredOutcome::Resolved(t) => Some(t.symbol.clone()),
+        _ => None,
     };
-    json!({
-        "file": r.path,
-        "span": [r.span.0, r.span.1],
-        "kind": r.kind.map(|k| k.code()),
-        "outcome": outcome,
-        "target": target,
-        "candidates": candidates,
-        "reason": reason,
-    })
+    let mut item = Map::new();
+    item.insert("file".into(), json!(r.path));
+    item.insert("span".into(), json!([r.span.0, r.span.1]));
+    for key in ["kind", "outcome"] {
+        item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
+    }
+    item.insert("target".into(), json!(target));
+    for key in ["candidates", "reason", "limited"] {
+        item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
+    }
+    Value::Object(item)
 }
 
 fn invalid(kind: &'static str, message: String) -> CliError {
@@ -104,8 +102,9 @@ fn invalid(kind: &'static str, message: String) -> CliError {
 ///
 /// - `export-extent`: an extent or a body lies outside its file, or a body lies outside its extent.
 /// - `export-container`: a container lies in another file, or its extent does not hold the site.
-/// - `export-module`: an indexed file with sites has no module site, or more than one, or its
-///   module does not span the whole file.
+///   A site with no container lies in the document root. Every site kind may have none.
+/// - `export-module`: an indexed file has more than one module site, or its module site does not
+///   span the whole file. A file with no module site is valid: a root `__init__.py` has none.
 fn validate(files: &[FileRecord], sites: &[SiteRecord]) -> Result<(), CliError> {
     let by_path: HashMap<&str, &FileRecord> = files.iter().map(|f| (f.path.as_str(), f)).collect();
     let mut modules: HashMap<&str, usize> = HashMap::new();
@@ -119,10 +118,10 @@ fn validate(files: &[FileRecord], sites: &[SiteRecord]) -> Result<(), CliError> 
             .get(path)
             .is_some_and(|f| f.status == FileStatus::Indexed);
         let count = modules.get(path).copied().unwrap_or(0);
-        if indexed && count != 1 {
+        if indexed && count > 1 {
             return Err(invalid(
                 "export-module",
-                format!("the indexed file {path} has {count} module sites; it needs exactly one"),
+                format!("the indexed file {path} has {count} module sites; it allows at most one"),
             ));
         }
     }
@@ -158,26 +157,17 @@ fn validate(files: &[FileRecord], sites: &[SiteRecord]) -> Result<(), CliError> 
                 ),
             ));
         }
-        match site.container {
-            None if site.kind != "module" => {
+        if let Some(c) = site.container {
+            let outer = &sites[c];
+            if outer.path != site.path || outer.extent.0 > start || end > outer.extent.1 {
                 return Err(invalid(
                     "export-container",
-                    format!("the site {:?} in {} has no container", site.name, site.path),
+                    format!(
+                        "the container of {:?} in {} is in another file or does not hold it",
+                        site.name, site.path
+                    ),
                 ));
             }
-            Some(c) => {
-                let outer = &sites[c];
-                if outer.path != site.path || outer.extent.0 > start || end > outer.extent.1 {
-                    return Err(invalid(
-                        "export-container",
-                        format!(
-                            "the container of {:?} in {} is in another file or does not hold it",
-                            site.name, site.path
-                        ),
-                    ));
-                }
-            }
-            None => {}
         }
         if site.kind == "module" && size.is_some_and(|size| site.extent != (0, size as u32)) {
             return Err(invalid(
