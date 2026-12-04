@@ -26,8 +26,9 @@ const DIGEST_VERSION: u32 = 2;
 /// What the caller asks for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PublishOptions {
-    /// The run asked for `--strict`. The revision records it.
-    pub strict: bool,
+    /// The run asked for `--strict`. The revision records it. The publish does not check it:
+    /// [`Strictness::check`](crate::Strictness::check) decides before any writer opens.
+    pub record_strict: bool,
     /// Replace the root set of the database when it differs from this run.
     pub replace_root_set: bool,
 }
@@ -265,10 +266,6 @@ fn publish_facts(
     incremental: bool,
     fell_back: &mut bool,
 ) -> Result<Published, ScippyError> {
-    // A strict run rejects incomplete input before it opens a transaction.
-    if o.strict && !s.input_complete() {
-        return Err(ScippyError::Incomplete);
-    }
     let mut stages = scippy_core::StageLog::new();
     let mark = stages.start();
     let key = sha256_hex(s.project_root().as_bytes());
@@ -286,7 +283,7 @@ fn publish_facts(
             input_digest: &digest,
             scip,
             documents: &documents,
-            strict: o.strict,
+            strict: o.record_strict,
         },
     );
     stages.add("key", mark);
@@ -395,7 +392,7 @@ fn publish_facts(
                 tool_version: &s.tool_version(),
                 input_complete: flags.0,
                 analysis_exact: flags.1,
-                strict: o.strict,
+                strict: o.record_strict,
                 project_root_only: s.root_mode().is_project_only(),
                 roots_links_only: s.root_mode().is_links_only(),
                 scip_sha256: &scip_sha256,

@@ -14,7 +14,7 @@ use std::path::Path;
 
 use protobuf::Message;
 use scip::types::{Occurrence, SymbolRole};
-use scippy_core::{IndexRequest, InputLimits, Severity, index_project};
+use scippy_core::{IndexRequest, InputLimits, Severity, index_project_with_snapshot};
 use scippy_python::PythonPack;
 
 #[path = "../../../test-support/copy_tree.rs"]
@@ -1842,11 +1842,11 @@ fn the_total_limit_stops_the_run_with_an_error_diagnostic() {
     assert_eq!(error.severity, Severity::Error);
     assert_eq!(error.file.as_deref(), Some("c.py"));
 
-    // Strict mode turns the error into a failure.
-    let mut strict = IndexRequest::new(dir.path(), dir.path().join("strict.scip"));
-    strict.limits = limits;
-    strict.strict = true;
-    assert!(index_project(&strict, &[&PythonPack]).is_err());
+    // The error is lost input: a strict publication refuses the result.
+    let mut lossy = IndexRequest::new(dir.path(), dir.path().join("lossy.scip"));
+    lossy.limits = limits;
+    let (_, result) = index_project_with_snapshot(&lossy, &[&PythonPack]).unwrap();
+    assert!(!result.input_complete());
 }
 
 // ---- determinism ----

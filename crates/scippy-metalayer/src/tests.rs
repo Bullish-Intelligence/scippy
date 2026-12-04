@@ -525,30 +525,6 @@ fn a_skipped_file_makes_the_input_incomplete_and_a_shadowed_file_does_not() {
 }
 
 #[test]
-fn a_strict_publish_rejects_incomplete_input_and_keeps_the_database() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut layer = layer(dir.path());
-    publish(&mut layer, &snapshot("first"));
-    let mut bad = snapshot("second");
-    *bad.lost_files_mut() = vec![lost("bad.py", "syntax-error")];
-    derive_losses(&mut bad);
-    let strict = PublishOptions {
-        strict: true,
-        replace_root_set: false,
-    };
-    assert!(matches!(
-        layer.publish(&bad, SCIP, &strict),
-        Err(ScippyError::Incomplete)
-    ));
-    let view = layer.view().unwrap().unwrap();
-    assert_eq!(view.revision().id, 1);
-    assert_eq!(view.files(None).unwrap().len(), 1);
-    drop(view);
-    // Without strict, the same snapshot publishes.
-    assert_eq!(publish(&mut layer, &bad), 2);
-}
-
-#[test]
 fn the_flags_follow_the_content() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
@@ -663,7 +639,7 @@ fn a_revision_follows_the_highest_id_and_older_revisions_go() {
             &snapshot("b"),
             SCIP,
             &PublishOptions {
-                strict: true,
+                record_strict: true,
                 replace_root_set: false,
             },
         )
@@ -726,7 +702,7 @@ fn a_second_root_set_is_refused_and_the_flag_replaces_it() {
             &other,
             SCIP,
             &PublishOptions {
-                strict: false,
+                record_strict: false,
                 replace_root_set: true,
             },
         )
@@ -1652,7 +1628,7 @@ fn publish_strict(layer: &mut Metalayer, s: &AnalysisResult, strict: bool) -> Pu
             s,
             SCIP,
             &PublishOptions {
-                strict,
+                record_strict: strict,
                 replace_root_set: false,
             },
         )
@@ -2048,4 +2024,59 @@ fn the_relation_equals_the_aggregate_of_the_support_view() {
         assert!(!stored.is_empty(), "{name}");
         assert_eq!(stored, viewed, "{name}");
     }
+}
+
+// ---- Strictness ----
+
+fn lossy_at(path: &str) -> AnalysisResult {
+    let mut s = snapshot("a");
+    *s.lost_files_mut() = vec![lost(path, "syntax-error")];
+    derive_losses(&mut s);
+    s
+}
+
+#[test]
+fn off_never_refuses_and_run_refuses_any_lost_input() {
+    let lossy = lossy_at("bad.py");
+    assert!(Strictness::Off.check(&lossy).is_ok());
+    let refusal = Strictness::Run.check(&lossy).unwrap_err();
+    assert!(refusal.scope.is_none());
+    assert!(matches!(refusal.error(), ScippyError::Incomplete));
+    assert!(Strictness::Run.check(&snapshot("a")).is_ok());
+}
+
+#[test]
+fn a_limited_search_is_not_refused() {
+    let mut limited = snapshot("a");
+    limited
+        .references_mut()
+        .push(reference("a.py", 2, 3, kept("a", Bound::Work)));
+    limited.references_mut().push(reference(
+        "a.py",
+        4,
+        5,
+        ReferenceOutcome::Bounded { bound: Bound::Work },
+    ));
+    assert!(!limited.analysis_exact());
+    assert!(limited.input_complete());
+    let selection = Scope::new(&["a.py"]).unwrap();
+    for strictness in [Strictness::Run, Strictness::Scope(selection)] {
+        assert!(strictness.check(&limited).is_ok(), "{strictness:?}");
+    }
+}
+
+#[test]
+fn a_scope_refuses_lost_input_inside_the_selection_only() {
+    let lossy = lossy_at("lib/bad.py");
+    let inside = Strictness::Scope(Scope::new(&["lib"]).unwrap());
+    let refusal = inside.check(&lossy).unwrap_err();
+    let scope = refusal.scope.expect("the lost input inside the selection");
+    assert_eq!(scope.lost_files.len(), 1);
+    let outside = Strictness::Scope(Scope::new(&["app"]).unwrap());
+    assert!(outside.check(&lossy).is_ok());
+    assert!(outside.selection(&lossy).is_some());
+    // Only a strict run without a selection records the flag.
+    assert!(Strictness::Run.recorded());
+    assert!(!outside.recorded());
+    assert!(!Strictness::Off.recorded());
 }

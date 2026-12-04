@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use scippy_core::{IndexMode, IndexRequest, LanguagePack, ScippyError, index};
+use scippy_core::{IndexMode, IndexRequest, LanguagePack, index};
 
 struct StubPack;
 
@@ -50,14 +50,5 @@ fn snapshot_only_mode_returns_the_snapshot_and_writes_no_file() {
     let (_dir, request) = project();
     let out = index(&request, &[&StubPack], IndexMode::SnapshotOnly).unwrap();
     assert!(out.snapshot.is_some());
-    assert!(!request.output.exists());
-}
-
-#[test]
-fn a_strict_write_run_that_lost_input_fails_and_writes_no_file() {
-    let (_dir, mut request) = project();
-    request.strict = true;
-    let result = index(&request, &[&StubPack], IndexMode::Write);
-    assert!(matches!(result, Err(ScippyError::Incomplete)));
     assert!(!request.output.exists());
 }

@@ -1,6 +1,6 @@
 //! The publish-then-write flow of one `scippy index` run.
 //!
-//! The order is fixed. The run indexes the project, applies `--strict`, publishes to the
+//! The order is fixed. The run indexes the project, checks the strictness, publishes to the
 //! database, and writes the SCIP file last. A failed run keeps the old SCIP file.
 
 use std::path::{Path, PathBuf};
@@ -10,33 +10,9 @@ use scippy_core::{
     index_project_for_publish, write_scip,
 };
 
-use crate::scope::{Scope, ScopeResult, check_snapshot};
+use crate::scope::ScopeResult;
+use crate::strictness::Strictness;
 use crate::{Metalayer, PublishOptions, RebindReport};
-
-/// When the run refuses lost input.
-#[derive(Clone, Debug, Default)]
-pub enum Strictness {
-    /// The run never refuses for lost input.
-    #[default]
-    Off,
-    /// The run refuses when it lost any input: the flag `input_complete` is false.
-    Run,
-    /// The run refuses only when it lost input inside the selection. Lost input outside it
-    /// does not matter. The database then records `strict` as false, because the revision does
-    /// not hold the selection.
-    Scope(Scope),
-}
-
-impl Strictness {
-    /// The strictness of the flags `--strict` and `--strict-scope`. A selection implies a
-    /// strict run, and it narrows the check.
-    pub fn from_flags(strict: bool, scope: &[String]) -> Result<Self, String> {
-        if !scope.is_empty() {
-            return Ok(Self::Scope(Scope::new(scope)?));
-        }
-        Ok(if strict { Self::Run } else { Self::Off })
-    }
-}
 
 /// What the run does with a metalayer database.
 #[derive(Clone, Debug)]
@@ -118,31 +94,16 @@ pub fn index_and_publish(
     let mark = stages.start();
     let (_, snapshot) = index_project_for_publish(request, packs)?;
     stages.add("index_project", mark);
+    // The check comes before any writer opens: a refusal writes no facts and no file.
     let mark = stages.start();
-    let mut strict_scope = None;
-    match strictness {
-        Strictness::Off => {}
-        Strictness::Run => {
-            if !snapshot.input_complete() {
-                return Err(IndexFailure {
-                    error: ScippyError::Incomplete,
-                    diagnostics: snapshot.report().diagnostics.clone(),
-                    strict_scope: None,
-                });
-            }
-        }
-        Strictness::Scope(scope) => {
-            let result = check_snapshot(scope, &snapshot);
-            if !result.complete() {
-                return Err(IndexFailure {
-                    error: ScippyError::Incomplete,
-                    diagnostics: snapshot.report().diagnostics.clone(),
-                    strict_scope: Some(Box::new(result)),
-                });
-            }
-            strict_scope = Some(result);
-        }
+    if let Err(refusal) = strictness.check(&snapshot) {
+        return Err(IndexFailure {
+            error: refusal.error(),
+            diagnostics: snapshot.report().diagnostics.clone(),
+            strict_scope: refusal.scope,
+        });
     }
+    let strict_scope = strictness.selection(&snapshot);
     stages.add("strict_check", mark);
     // Encode once. The publisher and the file writer share the bytes.
     let mark = stages.start();
@@ -150,12 +111,7 @@ pub fn index_and_publish(
     stages.add("encode_scip", mark);
     let mark = stages.start();
     let publication = match target {
-        Some(target) => Some(publish(
-            &snapshot,
-            &scip,
-            matches!(strictness, Strictness::Run),
-            target,
-        )?),
+        Some(target) => Some(publish(&snapshot, &scip, strictness.recorded(), target)?),
         None => None,
     };
     stages.add("publish", mark);
@@ -191,7 +147,7 @@ fn publish(
     target: &PublishTarget,
 ) -> Result<Publication, ScippyError> {
     let options = PublishOptions {
-        strict,
+        record_strict: strict,
         replace_root_set: target.replace_root_set,
     };
     let mut stages = scippy_core::StageLog::new();

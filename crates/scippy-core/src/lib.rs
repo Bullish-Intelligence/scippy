@@ -80,9 +80,6 @@ use std::path::PathBuf;
 pub struct IndexRequest {
     pub root: PathBuf,
     pub output: PathBuf,
-    /// Fail when the run lost input: the snapshot field `input_complete` is false. A failed
-    /// run writes no output file.
-    pub strict: bool,
     /// Which roots the run reads: the project root and the extra roots, the project root only,
     /// or the extra roots as link targets. See [`RootMode`].
     pub root_mode: RootMode,
@@ -139,7 +136,6 @@ impl IndexRequest {
         Self {
             root: root.into(),
             output: output.into(),
-            strict: false,
             root_mode: RootMode::All,
             limits: InputLimits::default(),
             package_name: None,
@@ -163,7 +159,7 @@ impl IndexRequest {
 /// What a run does with its results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexMode {
-    /// Write `request.output`. Build no snapshot, unless the request is strict.
+    /// Write `request.output`. Return no result.
     Write,
     /// Write `request.output` and return the snapshot.
     WriteWithSnapshot,

@@ -227,7 +227,7 @@ fn evaluate<'a>(
 }
 
 /// Check a snapshot of one run against a selection.
-pub fn check_snapshot(scope: &Scope, snapshot: &AnalysisResult) -> ScopeResult {
+pub fn check_result(scope: &Scope, snapshot: &AnalysisResult) -> ScopeResult {
     evaluate(
         scope,
         snapshot.lost_input(),

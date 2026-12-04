@@ -30,7 +30,7 @@ struct Collected {
     trace: Vec<String>,
 }
 
-/// Run the pipeline and write the SCIP file. A strict run fails when it lost input.
+/// Run the pipeline and write the SCIP file.
 pub(crate) fn run(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
@@ -46,10 +46,6 @@ pub(crate) fn run_with_snapshot(
     write_output: bool,
 ) -> Result<(IndexReport, AnalysisResult), ScippyError> {
     let Collected { result, trace } = collect(request, languages)?;
-    // A strict run fails when it lost input, and it writes no file.
-    if request.strict && !result.input_complete() {
-        return Err(ScippyError::Incomplete);
-    }
     write_trace(request, trace)?;
     if write_output {
         let mut stages = StageLog::new();
