@@ -586,10 +586,10 @@ pub fn analyze_front(raw: &[u8], envelope: &Envelope, clip_url: &[String]) -> Fr
         if key == "tags" {
             facts.tag_items.extend(collect_tag_items(value));
         }
-        if key == "aliases" {
-            if let Some(items) = alias_items(value) {
-                facts.aliases.extend(items);
-            }
+        if key == "aliases"
+            && let Some(items) = alias_items(value)
+        {
+            facts.aliases.extend(items);
         }
         if clip_url.iter().any(|k| k == key) && value.as_str().is_some_and(safe_url) {
             facts.has_url = true;

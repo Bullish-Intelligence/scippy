@@ -399,12 +399,10 @@ impl Vault {
         if let Some(root) = &root {
             remove(&mut self.by_root_stem, &(root.clone(), stem.clone()), path);
         }
-        if visible {
-            if let Some(note) = old {
-                for (alias, _, _) in &note.aliases {
-                    let alias = self.norm(alias);
-                    remove(&mut self.by_alias, &alias, path);
-                }
+        if visible && let Some(note) = old {
+            for (alias, _, _) in &note.aliases {
+                let alias = self.norm(alias);
+                remove(&mut self.by_alias, &alias, path);
             }
         }
         self.anchors.remove(path);
@@ -554,10 +552,10 @@ impl Vault {
     pub fn resolve_one(&self, target: &str, source: &str) -> Resolution {
         let t = self.norm(target);
         let root = self.root_of(source);
-        if let Some(root) = root {
-            if let Some(hit) = self.path_hit(&self.norm(&format!("{root}/{target}"))) {
-                return hit;
-            }
+        if let Some(root) = root
+            && let Some(hit) = self.path_hit(&self.norm(&format!("{root}/{target}")))
+        {
+            return hit;
         }
         if let Some(hit) = self.path_hit(&t) {
             return hit;
@@ -574,10 +572,10 @@ impl Vault {
                 return hit;
             }
         }
-        if self.settings.alias_resolution {
-            if let Some(hit) = Self::from_list(lookup!(self, by_alias, &t), true) {
-                return hit;
-            }
+        if self.settings.alias_resolution
+            && let Some(hit) = Self::from_list(lookup!(self, by_alias, &t), true)
+        {
+            return hit;
         }
         let key = self.norm(stem_of(target));
         if let Some(root) = root {
@@ -602,14 +600,13 @@ impl Vault {
         let base = source.rsplit_once('/').map_or("", |(b, _)| b);
         let mut named = markdown_candidates(target, base);
         // A link in an extra root also names a path below that root.
-        if let Some(root) = self.root_of(source) {
-            if !target.starts_with('/') {
-                if let Some(scoped) = join_normalized(root, target) {
-                    if !scoped.is_empty() && !named.contains(&scoped) {
-                        named.insert(1.min(named.len()), scoped);
-                    }
-                }
-            }
+        if let Some(root) = self.root_of(source)
+            && !target.starts_with('/')
+            && let Some(scoped) = join_normalized(root, target)
+            && !scoped.is_empty()
+            && !named.contains(&scoped)
+        {
+            named.insert(1.min(named.len()), scoped);
         }
         for candidate in named {
             if let Some(hit) = self.path_hit(&self.norm(&candidate)) {
@@ -653,10 +650,10 @@ impl Vault {
                 .map(py_strip)
                 .filter(|s| !s.is_empty())
                 .collect();
-            if segments.len() > 1 {
-                if let Some(span) = self.heading_chain(&index.headings, &segments) {
-                    return ("resolved", Some("heading"), Some(span));
-                }
+            if segments.len() > 1
+                && let Some(span) = self.heading_chain(&index.headings, &segments)
+            {
+                return ("resolved", Some("heading"), Some(span));
             }
             let loose = loose_heading(wanted, self.case_sensitive);
             if !loose.is_empty() {
@@ -668,10 +665,10 @@ impl Vault {
             }
             if markdown {
                 let slug = github_slug(wanted);
-                if !slug.is_empty() {
-                    if let Some(span) = heading_slugs(&index.headings).get(&slug) {
-                        return ("resolved", Some("heading"), Some(*span));
-                    }
+                if !slug.is_empty()
+                    && let Some(span) = heading_slugs(&index.headings).get(&slug)
+                {
+                    return ("resolved", Some("heading"), Some(*span));
                 }
             }
         }
@@ -733,10 +730,10 @@ impl Vault {
                     None => continue,
                 }
             };
-            if !rest.is_empty() {
-                if let Some(span) = index.footnotes.get(rest) {
-                    return ("resolved", Some("id"), Some(*span));
-                }
+            if !rest.is_empty()
+                && let Some(span) = index.footnotes.get(rest)
+            {
+                return ("resolved", Some("id"), Some(*span));
             }
         }
         if markdown && index.page {

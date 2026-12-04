@@ -260,10 +260,10 @@ impl<'a> Scanner<'a> {
                     self.line_start = false;
                 }
                 b',' => {
-                    if self.depth == 0 {
-                        if let Some(clause) = &mut self.clause {
-                            clause.commas.push(self.pos);
-                        }
+                    if self.depth == 0
+                        && let Some(clause) = &mut self.clause
+                    {
+                        clause.commas.push(self.pos);
                     }
                     self.pos += 1;
                     self.line_start = false;
@@ -314,11 +314,11 @@ impl<'a> Scanner<'a> {
 
     /// The `:` that ends the header of an `except` clause. R-1.
     fn end_clause(&mut self) {
-        if let Some(clause) = self.clause.take() {
-            if !clause.unsafe_ {
-                self.edits
-                    .extend(clause.commas.iter().map(|&at| (at, b'|')));
-            }
+        if let Some(clause) = self.clause.take()
+            && !clause.unsafe_
+        {
+            self.edits
+                .extend(clause.commas.iter().map(|&at| (at, b'|')));
         }
     }
 

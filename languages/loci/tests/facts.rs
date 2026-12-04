@@ -67,7 +67,7 @@ fn incremental_matches_clean_after_names_anchors_and_source_changes() {
             _ => "B.md".into(),
         };
         let next = match step % 6 {
-            0..=2 if n % 2 == 0 => None,
+            0..=2 if n.is_multiple_of(2) => None,
             0..=2 => Some(source(&path, "# Added\n")),
             3 => Some(source(
                 &path,

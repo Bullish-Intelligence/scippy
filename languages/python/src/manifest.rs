@@ -252,18 +252,17 @@ fn packages(root: &Table, folder: &str, name: Option<&str>, files: &[&str]) -> V
         }
     }
     // Poetry lists `{ include = "pkg", from = "src" }`.
-    if declared.is_empty() {
-        if let Some(items) = table(root, &["tool", "poetry"])
+    if declared.is_empty()
+        && let Some(items) = table(root, &["tool", "poetry"])
             .and_then(|t| t.get("packages"))
             .and_then(Value::as_array)
-        {
-            for item in items.iter().filter_map(Value::as_table) {
-                let Some(include) = item.get("include").and_then(Value::as_str) else {
-                    continue;
-                };
-                let from = item.get("from").and_then(Value::as_str).unwrap_or("");
-                declared.push(join(from, include));
-            }
+    {
+        for item in items.iter().filter_map(Value::as_table) {
+            let Some(include) = item.get("include").and_then(Value::as_str) else {
+                continue;
+            };
+            let from = item.get("from").and_then(Value::as_str).unwrap_or("");
+            declared.push(join(from, include));
         }
     }
     let mut out: Vec<String> = declared
@@ -293,21 +292,21 @@ fn packages(root: &Table, folder: &str, name: Option<&str>, files: &[&str]) -> V
         }
     }
     // The usual layouts: `src/<import name>` and `<import name>`, as a folder or a module.
-    if out.is_empty() {
-        if let Some(import_name) = &import_name {
-            let candidates = [
-                format!("src/{import_name}"),
-                format!("src/{import_name}.py"),
-                import_name.clone(),
-                format!("{import_name}.py"),
-            ];
-            if let Some(found) = candidates
-                .iter()
-                .map(|c| join(folder, c))
-                .find(|p| exists(p))
-            {
-                out.push(found);
-            }
+    if out.is_empty()
+        && let Some(import_name) = &import_name
+    {
+        let candidates = [
+            format!("src/{import_name}"),
+            format!("src/{import_name}.py"),
+            import_name.clone(),
+            format!("{import_name}.py"),
+        ];
+        if let Some(found) = candidates
+            .iter()
+            .map(|c| join(folder, c))
+            .find(|p| exists(p))
+        {
+            out.push(found);
         }
     }
     out.sort();

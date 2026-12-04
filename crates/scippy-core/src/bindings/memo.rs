@@ -1309,10 +1309,10 @@ impl BindingEngine {
                 if changed.contains(name) {
                     continue;
                 }
-                if let Some(sigs) = o.path_sigs.remove(name) {
-                    if sigs.len() == persist[file.as_usize()].len() {
-                        persist[file.as_usize()] = sigs;
-                    }
+                if let Some(sigs) = o.path_sigs.remove(name)
+                    && sigs.len() == persist[file.as_usize()].len()
+                {
+                    persist[file.as_usize()] = sigs;
                 }
             }
         }

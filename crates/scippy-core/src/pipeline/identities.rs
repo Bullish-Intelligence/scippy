@@ -188,22 +188,22 @@ pub(super) fn assign_identities(
     let mut locals: BTreeMap<Vec<Descriptor>, u32> = BTreeMap::new();
     let mut out = Vec::with_capacity(declared_count + 1);
     // The module of the document. The pack decides whether it has a symbol.
-    if let (Some(fact), Some(identity)) = (&doc.facts.module, model.module_identity(&doc.path)) {
-        if identity.reach == Reach::Global {
-            let symbol = builder.define(&identity.descriptors, fact.anchor.clone())?;
-            out.push(Declared {
-                fact: fact.clone(),
-                symbol,
-                kind: identity.kind,
-                scopes: Vec::new(),
-                declaration: Scope {
-                    kind: DeclKind::Module,
-                    name: identity.display_name.clone(),
-                },
-                display_name: identity.display_name,
-                decl: Some(DeclRecord::default()),
-            });
-        }
+    if let (Some(fact), Some(identity)) = (&doc.facts.module, model.module_identity(&doc.path))
+        && identity.reach == Reach::Global
+    {
+        let symbol = builder.define(&identity.descriptors, fact.anchor.clone())?;
+        out.push(Declared {
+            fact: fact.clone(),
+            symbol,
+            kind: identity.kind,
+            scopes: Vec::new(),
+            declaration: Scope {
+                kind: DeclKind::Module,
+                name: identity.display_name.clone(),
+            },
+            display_name: identity.display_name,
+            decl: Some(DeclRecord::default()),
+        });
     }
     // The declarations that each container holds directly, keyed by the extent of the container.
     let holders: Vec<Option<(u32, u32)>> = (0..facts.len())

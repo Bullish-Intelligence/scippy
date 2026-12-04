@@ -299,10 +299,9 @@ impl Extractor {
             if let (Some(attribute), Some(object)) = (
                 self.own_member.and_then(node),
                 self.own_object.and_then(node),
-            ) {
-                if is_own_object(object, source) {
-                    own_members.push((attribute.start_byte() as u32, attribute.end_byte() as u32));
-                }
+            ) && is_own_object(object, source)
+            {
+                own_members.push((attribute.start_byte() as u32, attribute.end_byte() as u32));
             }
             if let Some(member) = self.member.and_then(node) {
                 members.push((member.start_byte() as u32, member.end_byte() as u32));

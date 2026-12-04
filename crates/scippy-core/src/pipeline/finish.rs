@@ -52,25 +52,25 @@ pub(super) fn record_inheritance(
 ) {
     for method in doc.declared.iter().filter(|d| is_method(d)) {
         let (start, end) = method.fact.extent;
-        if let Some(class) = enclosing_class(&doc.declared, start, end) {
-            if !class.symbol.is_local() {
-                inheritance.add_method(&class.symbol, &method.display_name, method.symbol.clone());
-            }
+        if let Some(class) = enclosing_class(&doc.declared, start, end)
+            && !class.symbol.is_local()
+        {
+            inheritance.add_method(&class.symbol, &method.display_name, method.symbol.clone());
         }
     }
     let annotated: HashSet<(u32, u32)> = doc.facts.annotated.iter().copied().collect();
     for member in doc.declared.iter().filter(|d| is_member(d)) {
         let (start, end) = member.fact.extent;
-        if let Some(class) = enclosing_class(&doc.declared, start, end) {
-            if !class.symbol.is_local() {
-                let span = (member.fact.anchor.start_byte, member.fact.anchor.end_byte);
-                inheritance.add_named_member(
-                    &class.symbol,
-                    &member.display_name,
-                    member.symbol.clone(),
-                    annotated.contains(&span),
-                );
-            }
+        if let Some(class) = enclosing_class(&doc.declared, start, end)
+            && !class.symbol.is_local()
+        {
+            let span = (member.fact.anchor.start_byte, member.fact.anchor.end_byte);
+            inheritance.add_named_member(
+                &class.symbol,
+                &member.display_name,
+                member.symbol.clone(),
+                annotated.contains(&span),
+            );
         }
     }
     let resolved: HashMap<(u32, u32), &SymbolId> = reconciled
@@ -311,13 +311,13 @@ impl<'a> Finisher<'a> {
                     .references
                     .push(AnalysisReference::from_reconciled(r, self.native));
             }
-            if let BindingOutcome::Resolved(symbol) = &r.outcome {
-                if let Some(info) = self.externals.get(symbol) {
-                    run.report.references_external += 1;
-                    self.referenced
-                        .entry(symbol.clone())
-                        .or_insert_with(|| info.clone());
-                }
+            if let BindingOutcome::Resolved(symbol) = &r.outcome
+                && let Some(info) = self.externals.get(symbol)
+            {
+                run.report.references_external += 1;
+                self.referenced
+                    .entry(symbol.clone())
+                    .or_insert_with(|| info.clone());
             }
         }
         if run.request.trace.is_some() {
@@ -380,10 +380,11 @@ pub(super) fn build_document(language: &str, doc: Doc, reconciled: &[Reconciled]
             });
         // A variable can share the symbol of a class or a function and come first. The facts
         // of the class or the function replace the facts of the variable, which has no digests.
-        if let (Some(have), Some(new)) = (info.decl.as_mut(), d.decl.as_ref()) {
-            if have.sig_digest.is_none() && new.sig_digest.is_some() {
-                *have = new.clone();
-            }
+        if let (Some(have), Some(new)) = (info.decl.as_mut(), d.decl.as_ref())
+            && have.sig_digest.is_none()
+            && new.sig_digest.is_some()
+        {
+            *have = new.clone();
         }
     }
     // A second name of the module refers to the module.

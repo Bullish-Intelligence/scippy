@@ -870,15 +870,15 @@ pub(crate) fn insert_references<'r>(
         .map_err(storage)?;
         let id = tx.last_insert_rowid();
         located.insert((file, r.start, r.end), (id, target));
-        if let Some(target) = target {
-            if imports.contains(&(file, r.start, r.end, target)) {
-                tx.prepare_cached(
-                    "INSERT INTO edge (kind, file_id, target_id, start, end, reference_id)
+        if let Some(target) = target
+            && imports.contains(&(file, r.start, r.end, target))
+        {
+            tx.prepare_cached(
+                "INSERT INTO edge (kind, file_id, target_id, start, end, reference_id)
                      VALUES ('import', ?1, ?2, ?3, ?4, ?5)",
-                )
-                .and_then(|mut st| st.execute(params![file, target, r.start, r.end, id]))
-                .map_err(storage)?;
-            }
+            )
+            .and_then(|mut st| st.execute(params![file, target, r.start, r.end, id]))
+            .map_err(storage)?;
         }
         if let ReferenceOutcome::Ambiguous(candidates) = &r.outcome {
             let mut sorted: Vec<&String> = candidates.iter().collect();

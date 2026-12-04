@@ -277,10 +277,10 @@ impl RebindInput {
         let mut counts: HashMap<String, usize> = HashMap::new();
         for doc in documents() {
             for sym in &doc.symbols {
-                if let Some(note) = record(sym) {
-                    if let (Some(id), OutlineKind::Document) = (note.external_id, note.kind) {
-                        *counts.entry(id).or_default() += 1;
-                    }
+                if let Some(note) = record(sym)
+                    && let (Some(id), OutlineKind::Document) = (note.external_id, note.kind)
+                {
+                    *counts.entry(id).or_default() += 1;
                 }
             }
         }
@@ -937,10 +937,10 @@ impl<'a> Pool<'a> {
                 }
             }
             for (_, (os, ns)) in by_digest {
-                if let ([o], [n]) = (os.as_slice(), ns.as_slice()) {
-                    if !self.vetoed(&self.olds[*o], self.item(*n)) {
-                        pairs.push((*o, *n));
-                    }
+                if let ([o], [n]) = (os.as_slice(), ns.as_slice())
+                    && !self.vetoed(&self.olds[*o], self.item(*n))
+                {
+                    pairs.push((*o, *n));
                 }
             }
             olds.retain(|o| !pairs.iter().any(|p| p.0 == *o));

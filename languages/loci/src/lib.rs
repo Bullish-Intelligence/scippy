@@ -663,10 +663,10 @@ fn build_output(
                         .then_some(record.anchor_span)
                         .flatten();
                     // A target that is not a note is an attachment or a claimed file: it gets a stub.
-                    if !notes.contains_key(target) {
-                        if let Ok(p) = ProjectRelativePath::new(target) {
-                            stubs.entry(target.clone()).or_insert(p);
-                        }
+                    if !notes.contains_key(target)
+                        && let Ok(p) = ProjectRelativePath::new(target)
+                    {
+                        stubs.entry(target.clone()).or_insert(p);
                     }
                     let role = if record.embed {
                         ReferenceRole::Read
@@ -712,10 +712,10 @@ fn build_output(
                         .filter(|c| !vault.is_skipped(c))
                         .collect();
                     for c in &indexed {
-                        if !notes.contains_key(*c) {
-                            if let Ok(p) = ProjectRelativePath::new(c) {
-                                stubs.entry((*c).clone()).or_insert(p);
-                            }
+                        if !notes.contains_key(*c)
+                            && let Ok(p) = ProjectRelativePath::new(c)
+                        {
+                            stubs.entry((*c).clone()).or_insert(p);
                         }
                     }
                     // One indexed candidate would look like a resolved link, so a tie with a
@@ -820,12 +820,11 @@ pub fn list_files(root: &Path) -> Vec<(String, u64)> {
             let path = entry.path();
             if kind.is_dir() {
                 walk(root, &path, out);
-            } else if kind.is_file() {
-                if let (Ok(relative), Ok(meta)) = (path.strip_prefix(root), entry.metadata()) {
-                    if let Some(rel) = relative.to_str() {
-                        out.push((rel.replace('\\', "/"), meta.len()));
-                    }
-                }
+            } else if kind.is_file()
+                && let (Ok(relative), Ok(meta)) = (path.strip_prefix(root), entry.metadata())
+                && let Some(rel) = relative.to_str()
+            {
+                out.push((rel.replace('\\', "/"), meta.len()));
             }
         }
     }

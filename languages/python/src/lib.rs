@@ -644,15 +644,16 @@ impl ProjectModel for PythonModel {
         }
         // A stub that binds a name to a builtin class, such as `List = list`, names that class.
         // `scip-python` does the same, because the type checker follows the alias.
-        if scopes.is_empty() && declaration.kind == DeclKind::Variable {
-            if let Some(class) = stub.aliases.get(&declaration.name) {
-                let module = vec![Descriptor::Namespace(BUILTINS_MODULE.to_string())];
-                let target = Scope {
-                    kind: DeclKind::Class,
-                    name: class.clone(),
-                };
-                return self.external(&self.stdlib_version, module, &[], &target);
-            }
+        if scopes.is_empty()
+            && declaration.kind == DeclKind::Variable
+            && let Some(class) = stub.aliases.get(&declaration.name)
+        {
+            let module = vec![Descriptor::Namespace(BUILTINS_MODULE.to_string())];
+            let target = Scope {
+                kind: DeclKind::Class,
+                name: class.clone(),
+            };
+            return self.external(&self.stdlib_version, module, &[], &target);
         }
         let module = stub.module.iter().cloned().map(Descriptor::Namespace);
         self.external(&stub.version, module.collect(), scopes, declaration)

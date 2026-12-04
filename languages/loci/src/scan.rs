@@ -583,14 +583,13 @@ fn unescape_punct(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(&next) = chars.peek() {
-                if next.is_ascii_punctuation() {
-                    out.push(next);
-                    chars.next();
-                    continue;
-                }
-            }
+        if c == '\\'
+            && let Some(&next) = chars.peek()
+            && next.is_ascii_punctuation()
+        {
+            out.push(next);
+            chars.next();
+            continue;
         }
         out.push(c);
     }
@@ -838,10 +837,10 @@ impl<'a> Walk<'a> {
             prop: None,
             embed: false,
         });
-        if let Some(relation) = self.relations.last_mut() {
-            if relation.heading.is_some() || relation.block.is_some() {
-                relation.parts = Some(wikilink_parts(raw, (content_start, k)));
-            }
+        if let Some(relation) = self.relations.last_mut()
+            && (relation.heading.is_some() || relation.block.is_some())
+        {
+            relation.parts = Some(wikilink_parts(raw, (content_start, k)));
         }
         k + 2
     }
@@ -897,10 +896,10 @@ impl<'a> Walk<'a> {
                 prop: None,
                 embed: false,
             });
-            if let Some(relation) = self.relations.last_mut() {
-                if relation.heading.is_some() || relation.block.is_some() {
-                    relation.parts = Some(markdown_parts(raw, dest_span));
-                }
+            if let Some(relation) = self.relations.last_mut()
+                && (relation.heading.is_some() || relation.block.is_some())
+            {
+                relation.parts = Some(markdown_parts(raw, dest_span));
             }
         }
         if depth < MAX_NEST && close > j + 1 {

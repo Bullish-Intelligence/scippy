@@ -234,10 +234,11 @@ impl IgnoreList {
     }
 
     fn id_ignored(&self, id: &str) -> bool {
-        if let Some((folder, _)) = id.rsplit_once('/') {
-            if !folder.is_empty() && self.folder_ignored(folder) {
-                return true;
-            }
+        if let Some((folder, _)) = id.rsplit_once('/')
+            && !folder.is_empty()
+            && self.folder_ignored(folder)
+        {
+            return true;
         }
         self.matches(id)
     }
@@ -258,13 +259,14 @@ impl IgnoreList {
             if !applies {
                 continue;
             }
-            if let Some(second) = template.render(&path) {
-                if second != path && !seen.contains(&second) {
-                    if self.id_ignored(&second) {
-                        return true;
-                    }
-                    seen.push(second);
+            if let Some(second) = template.render(&path)
+                && second != path
+                && !seen.contains(&second)
+            {
+                if self.id_ignored(&second) {
+                    return true;
                 }
+                seen.push(second);
             }
         }
         false
