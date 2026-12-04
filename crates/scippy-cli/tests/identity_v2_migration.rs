@@ -101,7 +101,7 @@ const ANNOTATIONS: &str =
     "SELECT id || '|' || entity_id || '|' || body FROM annotation ORDER BY id";
 
 #[test]
-fn the_first_publish_after_the_migration_binds_every_heading_and_mints_the_missing_one() {
+fn the_first_publish_after_the_migration_binds_every_heading_and_mints_the_two_missing_ones() {
     let lab = Lab::new();
     let old_ids = lab.rows(ENTITY_IDS);
     let old_annotations = lab.rows(ANNOTATIONS);
@@ -109,15 +109,15 @@ fn the_first_publish_after_the_migration_binds_every_heading_and_mints_the_missi
 
     let envelope = lab.index();
     let identity = &envelope["value"]["metalayer"]["identity"];
-    // Every old entity binds. `A > B > C` of `slash.md` is the only new entity.
+    // Every old entity binds. The migration mints two entities: `A > B > C` of `slash.md` (R05) and the literal heading `A~2` (R04).
     assert_eq!(identity["bound"], 20, "{identity}");
-    assert_eq!(identity["minted"], 1, "{identity}");
+    assert_eq!(identity["minted"], 2, "{identity}");
     assert_eq!(identity["ambiguous"], 0, "{identity}");
     assert_eq!(identity["orphaned"], 0, "{identity}");
 
     // No entity moved, no outcome row exists, and each annotation is on its entity.
     let new_ids = lab.rows(ENTITY_IDS);
-    assert_eq!(new_ids.len(), 21);
+    assert_eq!(new_ids.len(), 22);
     let old: BTreeSet<&String> = old_ids.iter().collect();
     let new: BTreeSet<&String> = new_ids.iter().collect();
     assert!(old.is_subset(&new));
