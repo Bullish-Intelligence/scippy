@@ -365,7 +365,7 @@ starts with the root name, so `--strict-scope templateer` selects that root. The
 every loss that overlaps the selection and exits with code 1. It writes no file and
 opens no database, as `--strict` does. A run that passes still reports the whole run: the flag
 `input_complete` stays false when the run lost input elsewhere, and the exit code is then 3. The
-result is in `index --json` as `value.strict_scope` (`prefixes`, `complete`, `losses`), and the text report has one line. The revision records `strict` as false for such
+result is in `index --json` as `value.strict_scope` (`prefixes`, `complete`, `lost_files`, `diagnostics`, and `losses`), and the text report has one line. The revision records `strict` as false for such
 a run, because it does not store the prefixes. `scippy metalayer check --db DB --strict-scope
 PREFIX` runs the same check on a stored revision. It prints the lost input inside the selection
 and exits with code 3 when there is any.

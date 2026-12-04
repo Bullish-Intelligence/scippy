@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `IndexRequest::root_mode` and `AnalysisSnapshot::root_mode` replace the two root booleans. The database keeps its two columns.
 - A root that a pack cannot list (`root-unavailable`, `root-list-failed`) now makes the input incomplete. A strict run refuses it and keeps the previous revision and SCIP file.
 - Input loss is explicit. `AnalysisSnapshot::lost_input` lists an `InputLoss` for each lost file, each manifest or support file problem, each unlistable root, each unusable name, and each error diagnostic that no producer explained (`unclassified-error`). One function, `lost_inside`, decides completeness for the run, for `--strict-scope`, and for publication. `INCOMPLETE_CODES` is gone. A loss at a path overlaps a selection when either path is a prefix of the other by whole segments, and a loss with no path overlaps every selection. A name that is not UTF-8 is now a loss at its parent folder, not a loss with no path.
-- The `--strict-scope` result has `losses` (`path`, `reason`) in place of `lost_files` and `diagnostics`.
+- The `--strict-scope` result keeps `lost_files` and `diagnostics` and adds `losses` (`path`, `reason`).
 - The storage format version is 16 (it was 15). It adds the table `lost_input`.
 
 ### Fixed

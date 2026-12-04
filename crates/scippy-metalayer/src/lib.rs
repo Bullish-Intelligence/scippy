@@ -45,7 +45,9 @@ pub use records::{
     RootSetInfo, SiteRecord, Source, StoredOutcome, SupportRecord, SymbolRef,
 };
 pub use schema::SCHEMA_VERSION;
-pub use scope::{Scope, ScopeLoss, ScopeResult, check_snapshot, check_view};
+pub use scope::{
+    Scope, ScopeDiagnostic, ScopeFile, ScopeLoss, ScopeResult, check_snapshot, check_view,
+};
 
 /// A local read model. Each publish replaces the facts of the previous revision.
 pub struct Metalayer {

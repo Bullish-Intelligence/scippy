@@ -13,6 +13,7 @@
 use scippy_core::{AnalysisSnapshot, InputLoss, ScippyError, lost_inside};
 
 use crate::View;
+use crate::records::FileStatus;
 
 /// A selection of project-relative path prefixes. It is never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,11 +67,33 @@ pub struct ScopeLoss {
     pub reason: String,
 }
 
+/// A lost file inside the selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeFile {
+    pub path: String,
+    pub status: String,
+    pub reason: String,
+}
+
+/// A diagnostic that reports a loss inside the selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeDiagnostic {
+    pub code: String,
+    /// `None` when the diagnostic has no path.
+    pub path: Option<String>,
+    pub message: String,
+}
+
 /// The result of the check for one selection.
+///
+/// `losses` is the answer of the one completeness function. `lost_files` and `diagnostics` name
+/// the file rows and the diagnostics that explain those losses, as before.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopeResult {
     pub prefixes: Vec<String>,
     pub losses: Vec<ScopeLoss>,
+    pub lost_files: Vec<ScopeFile>,
+    pub diagnostics: Vec<ScopeDiagnostic>,
 }
 
 impl ScopeResult {
@@ -84,25 +107,55 @@ impl ScopeResult {
         self.losses.iter().filter(|l| l.path.is_none()).count()
     }
 
-    /// The lines of a refusal. Each loss has one line.
+    /// The lines of a refusal. Each lost file and each diagnostic has one line. A loss that
+    /// neither explains has a line of its own.
     pub fn lines(&self) -> Vec<String> {
-        self.losses
-            .iter()
-            .map(|l| match &l.path {
-                Some(path) => format!("lost input at {path} ({})", l.reason),
-                None => format!(
-                    "lost input with no path (it applies to every selection) ({})",
-                    l.reason
-                ),
-            })
-            .collect()
+        let mut out = Vec::new();
+        for f in &self.lost_files {
+            out.push(format!("lost file {} ({}: {})", f.path, f.status, f.reason));
+        }
+        for d in &self.diagnostics {
+            match &d.path {
+                Some(path) => out.push(format!("{} at {path}: {}", d.code, d.message)),
+                None => out.push(format!(
+                    "{} with no path (it applies to every selection): {}",
+                    d.code, d.message
+                )),
+            }
+        }
+        for l in &self.losses {
+            let explained = self
+                .lost_files
+                .iter()
+                .any(|f| explains(&l.path, &l.reason, Some(&f.path), &f.reason))
+                || self
+                    .diagnostics
+                    .iter()
+                    .any(|d| explains(&l.path, &l.reason, d.path.as_deref().or(None), &d.code));
+            if !explained {
+                out.push(match &l.path {
+                    Some(path) => format!("lost input at {path} ({})", l.reason),
+                    None => format!(
+                        "lost input with no path (it applies to every selection) ({})",
+                        l.reason
+                    ),
+                });
+            }
+        }
+        out
     }
 
-    /// The JSON value of the result, for `--json`.
+    /// The JSON value of the result, for `--json`. `losses` is additive.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "prefixes": self.prefixes,
             "complete": self.complete(),
+            "lost_files": self.lost_files.iter().map(|f| serde_json::json!({
+                "path": f.path, "status": f.status, "reason": f.reason,
+            })).collect::<Vec<_>>(),
+            "diagnostics": self.diagnostics.iter().map(|d| serde_json::json!({
+                "code": d.code, "path": d.path, "message": d.message,
+            })).collect::<Vec<_>>(),
             "losses": self.losses.iter().map(|l| serde_json::json!({
                 "path": l.path, "reason": l.reason,
             })).collect::<Vec<_>>(),
@@ -110,8 +163,27 @@ impl ScopeResult {
     }
 }
 
-/// Ask the one completeness function of the core which losses overlap the selection.
-fn evaluate(scope: &Scope, losses: &[InputLoss]) -> ScopeResult {
+/// A file row or a diagnostic explains a loss when it has the reason of the loss as its code, and
+/// its path is the path of the loss. A diagnostic with no path explains a loss at any path.
+fn explains(loss_path: &Option<String>, loss_reason: &str, path: Option<&str>, code: &str) -> bool {
+    loss_reason == code && (path.is_none() || path == loss_path.as_deref())
+}
+
+/// One diagnostic as the check reads it.
+struct Diag<'a> {
+    code: &'a str,
+    path: Option<&'a str>,
+    message: &'a str,
+}
+
+/// Ask the one completeness function of the core which losses overlap the selection. Then name
+/// the file rows (`lost`: path, status, reason) and the diagnostics that explain them.
+fn evaluate<'a>(
+    scope: &Scope,
+    losses: &[InputLoss],
+    lost: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    diagnostics: impl IntoIterator<Item = Diag<'a>>,
+) -> ScopeResult {
     let mut inside: Vec<ScopeLoss> = lost_inside(losses, scope.prefixes())
         .into_iter()
         .map(|l| ScopeLoss {
@@ -120,20 +192,80 @@ fn evaluate(scope: &Scope, losses: &[InputLoss]) -> ScopeResult {
         })
         .collect();
     inside.sort_by(|a, b| (&a.path, &a.reason).cmp(&(&b.path, &b.reason)));
+    let covered = |path: Option<&str>, code: &str| {
+        inside
+            .iter()
+            .any(|l| explains(&l.path, &l.reason, path, code))
+    };
+    let mut lost_files: Vec<ScopeFile> = lost
+        .into_iter()
+        .filter(|(path, status, reason)| {
+            matches!(*status, "skipped" | "failed") && covered(Some(path), reason)
+        })
+        .map(|(path, status, reason)| ScopeFile {
+            path: path.to_string(),
+            status: status.to_string(),
+            reason: reason.to_string(),
+        })
+        .collect();
+    lost_files.sort_by(|a, b| a.path.cmp(&b.path));
+    let diagnostics = diagnostics
+        .into_iter()
+        .filter(|d| covered(d.path, d.code))
+        .map(|d| ScopeDiagnostic {
+            code: d.code.to_string(),
+            path: d.path.map(str::to_string),
+            message: d.message.to_string(),
+        })
+        .collect();
     ScopeResult {
         prefixes: scope.prefixes.clone(),
         losses: inside,
+        lost_files,
+        diagnostics,
     }
 }
 
 /// Check a snapshot of one run against a selection.
 pub fn check_snapshot(scope: &Scope, snapshot: &AnalysisSnapshot) -> ScopeResult {
-    evaluate(scope, &snapshot.lost_input)
+    evaluate(
+        scope,
+        &snapshot.lost_input,
+        snapshot
+            .lost_files
+            .iter()
+            .map(|f| (f.path.as_str(), f.status.as_str(), f.reason.as_str())),
+        snapshot.diagnostics.iter().map(|d| Diag {
+            code: &d.code,
+            path: d.file.as_deref(),
+            message: &d.message,
+        }),
+    )
 }
 
 /// Check the published revision that a view reads against a selection.
 pub fn check_view(scope: &Scope, view: &View<'_>) -> Result<ScopeResult, ScippyError> {
-    Ok(evaluate(scope, &view.lost_input()?))
+    let files = view.files(None)?;
+    let diagnostics = view.diagnostics()?;
+    Ok(evaluate(
+        scope,
+        &view.lost_input()?,
+        files
+            .iter()
+            .filter(|f| matches!(f.status, FileStatus::Skipped | FileStatus::Failed))
+            .map(|f| {
+                (
+                    f.path.as_str(),
+                    f.status.as_str(),
+                    f.reason.as_deref().unwrap_or(""),
+                )
+            }),
+        diagnostics.iter().map(|d| Diag {
+            code: &d.code,
+            path: d.path.as_deref(),
+            message: &d.message,
+        }),
+    ))
 }
 
 #[cfg(test)]
@@ -143,7 +275,8 @@ mod tests {
     #[test]
     fn a_prefix_matches_whole_segments() {
         let scope = Scope::new(&["1_Projects/", "./notes"]).unwrap();
-        let hit = |path: &str| !evaluate(&scope, &[InputLoss::at_text(path, "x")]).complete();
+        let hit =
+            |path: &str| !evaluate(&scope, &[InputLoss::at_text(path, "x")], [], []).complete();
         assert!(hit("1_Projects/a.md"));
         assert!(hit("1_Projects"));
         assert!(hit("notes/x/y.md"));
@@ -158,7 +291,7 @@ mod tests {
         assert!(Scope::new(&["a/../b"]).is_err());
         assert!(Scope::new(&["a//b"]).is_err());
         let whole = Scope::new(&["."]).unwrap();
-        assert!(!evaluate(&whole, &[InputLoss::at_text("any/path", "x")]).complete());
+        assert!(!evaluate(&whole, &[InputLoss::at_text("any/path", "x")], [], []).complete());
     }
 
     #[test]
@@ -172,7 +305,23 @@ mod tests {
                 InputLoss::at_text("a/pyproject.toml", "manifest-error"),
                 InputLoss::at_text("b/x.py", "file-too-large"),
             ],
+            [("b/x.py", "skipped", "file-too-large")],
+            [
+                Diag {
+                    code: "non-utf8-path",
+                    path: None,
+                    message: "m",
+                },
+                Diag {
+                    code: "manifest-error",
+                    path: Some("a/pyproject.toml"),
+                    message: "m",
+                },
+            ],
         );
+        // The file outside the selection stays out. The two diagnostics explain two losses.
+        assert!(result.lost_files.is_empty());
+        assert_eq!(result.diagnostics.len(), 2);
         assert_eq!(result.losses.len(), 2);
         assert_eq!(result.pathless(), 1);
         assert!(!result.complete());
@@ -183,11 +332,11 @@ mod tests {
         let loss = [InputLoss::at_text("repo", "root-unavailable")];
         for inside in ["repo", "repo/src", "repo/src/a.py"] {
             let scope = Scope::new(&[inside]).unwrap();
-            assert!(!evaluate(&scope, &loss).complete(), "{inside}");
+            assert!(!evaluate(&scope, &loss, [], []).complete(), "{inside}");
         }
         for outside in ["repo2", "other"] {
             let scope = Scope::new(&[outside]).unwrap();
-            assert!(evaluate(&scope, &loss).complete(), "{outside}");
+            assert!(evaluate(&scope, &loss, [], []).complete(), "{outside}");
         }
     }
 }

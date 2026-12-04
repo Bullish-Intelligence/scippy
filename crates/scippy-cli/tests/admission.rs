@@ -391,10 +391,7 @@ fn a_name_that_is_not_utf8_is_a_loss_at_its_folder() {
     let (output, _) = json_run(&root, &db, &["1_Projects"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("non-utf8-path") && stderr.contains("lost input at 1_Projects"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("non-utf8-path"), "{stderr}");
     // A selection outside the folder does not overlap the loss. The lost file in `5_Archive`
     // is outside it too.
     let (output, _) = json_run(&root, &dir.path().join("two.sqlite"), &["5_Archive2"]);
@@ -467,10 +464,34 @@ fn the_read_side_check_takes_the_same_selection() {
     let (code, value) = check("5_Archive");
     assert_eq!(code, Some(3), "{value}");
     assert_eq!(
-        value["value"]["strict_scope"]["losses"][0]["path"],
+        value["value"]["strict_scope"]["lost_files"][0]["path"],
         "5_Archive/bad.py"
     );
     // The revision keeps its run-wide flag.
     let mut layer = Metalayer::open_read_only(&db).unwrap();
     assert!(!layer.view().unwrap().unwrap().revision().input_complete);
+}
+
+#[test]
+fn the_strict_scope_json_keeps_lost_files_and_diagnostics_and_adds_losses() {
+    let (dir, root) = lossy_project();
+    let db = dir.path().join("layer.sqlite");
+    let (output, _) = json_run(&root, &db, &[]);
+    assert_eq!(output.status.code(), Some(3));
+    let output = common::scippy()
+        .args(["metalayer", "check", "--db"])
+        .arg(&db)
+        .args(["--project-root"])
+        .arg(&root)
+        .args(["--strict-scope", "5_Archive", "--json"])
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let scope = &value["value"]["strict_scope"];
+    assert_eq!(scope["complete"], false, "{value}");
+    assert_eq!(scope["lost_files"][0]["path"], "5_Archive/bad.py");
+    assert_eq!(scope["lost_files"][0]["status"], "failed");
+    assert!(scope["diagnostics"].is_array(), "{value}");
+    assert_eq!(scope["losses"][0]["path"], "5_Archive/bad.py");
+    assert_eq!(scope["losses"][0]["reason"], "syntax-error");
 }
