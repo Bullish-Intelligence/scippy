@@ -182,13 +182,55 @@ pub struct AnalysisDiagnostic {
     pub message: String,
 }
 
+/// Why an ambiguous reference has several candidates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AmbiguityKind {
+    /// The analysis found several targets and cannot choose.
+    Competing,
+    /// The language supports all targets at once, for example a union type.
+    Union,
+}
+
+impl AmbiguityKind {
+    /// The stable text form: `competing` or `union`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Competing => "competing",
+            Self::Union => "union",
+        }
+    }
+
+    /// The kind with this stable text, or `None` for an unknown text.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "competing" => Some(Self::Competing),
+            "union" => Some(Self::Union),
+            _ => None,
+        }
+    }
+}
+
 /// The result of one reference search.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReferenceOutcome {
-    Resolved(String),
-    Ambiguous(Vec<String>),
-    Unresolved(String),
-    Bounded(String),
+    /// One target. `limit` is the bound that stopped the search: the result is the nearest
+    /// binding, and other targets can exist. The text form of a bound is `work`,
+    /// `queue-length`, `arena-cells`, or `failed`.
+    Resolved {
+        target: String,
+        #[serde(default)]
+        limit: Option<Bound>,
+    },
+    /// Several candidates, in a fixed order.
+    Ambiguous {
+        candidates: Vec<String>,
+        kind: AmbiguityKind,
+    },
+    /// No target, with the reason code.
+    Unresolved { reason: String },
+    /// A bound stopped the search before it found a target.
+    Bounded { bound: Bound },
 }
 
 /// A reference, including references that have no target.
@@ -198,12 +240,6 @@ pub struct AnalysisReference {
     pub start: u32,
     pub end: u32,
     pub outcome: ReferenceOutcome,
-    /// The bound that stopped the search of a resolved reference. The result is the nearest
-    /// binding, and other ends can exist. It is `None` for any other outcome. A bounded
-    /// reference names its bound in the outcome. The text form is `work`, `queue-length`,
-    /// `arena-cells`, or `failed`.
-    #[serde(default)]
-    pub limited: Option<Bound>,
     /// How the reference names its target in the source. It is `None` for a reference of a
     /// native pack, which has no such distinction. The text form is `plain`, `member`, or
     /// `keyword`.
@@ -215,12 +251,20 @@ impl AnalysisReference {
     /// `native` is true for a reference that a native pack gave.
     pub(crate) fn from_reconciled(r: &Reconciled, native: bool) -> Self {
         let outcome = match &r.outcome {
-            BindingOutcome::Resolved(s) => ReferenceOutcome::Resolved(s.as_str().to_owned()),
-            BindingOutcome::Ambiguous(s) => {
-                ReferenceOutcome::Ambiguous(s.iter().map(|s| s.as_str().to_owned()).collect())
-            }
-            BindingOutcome::Unresolved(r) => ReferenceOutcome::Unresolved(
-                match r {
+            BindingOutcome::Resolved(s) => ReferenceOutcome::Resolved {
+                target: s.as_str().to_owned(),
+                limit: r.limited,
+            },
+            BindingOutcome::Ambiguous(s) => ReferenceOutcome::Ambiguous {
+                candidates: s.iter().map(|s| s.as_str().to_owned()).collect(),
+                kind: if r.union {
+                    AmbiguityKind::Union
+                } else {
+                    AmbiguityKind::Competing
+                },
+            },
+            BindingOutcome::Unresolved(r) => ReferenceOutcome::Unresolved {
+                reason: match r {
                     UnresolvedReason::NoPath => "no-path",
                     UnresolvedReason::NoDeclaration => "no-declaration",
                     UnresolvedReason::NotAddressable => "not-addressable",
@@ -228,15 +272,14 @@ impl AnalysisReference {
                     UnresolvedReason::TargetSkipped => "target-skipped",
                 }
                 .to_owned(),
-            ),
-            BindingOutcome::Bounded(b) => ReferenceOutcome::Bounded(b.code().to_owned()),
+            },
+            BindingOutcome::Bounded(b) => ReferenceOutcome::Bounded { bound: *b },
         };
         Self {
             path: r.reference.path.as_str().to_owned(),
             start: r.reference.start_byte,
             end: r.reference.end_byte,
             outcome,
-            limited: r.limited,
             kind: (!native).then_some(r.kind),
         }
     }
@@ -244,7 +287,10 @@ impl AnalysisReference {
     /// True when a search stopped at a limit: the outcome is bounded, or it keeps the nearest
     /// binding of a stopped search.
     pub fn is_inexact(&self) -> bool {
-        self.limited.is_some() || matches!(self.outcome, ReferenceOutcome::Bounded(_))
+        matches!(
+            self.outcome,
+            ReferenceOutcome::Bounded { .. } | ReferenceOutcome::Resolved { limit: Some(_), .. }
+        )
     }
 }
 
@@ -357,7 +403,7 @@ pub struct AnalysisSnapshot {
     #[serde(default)]
     pub lost_input: Vec<InputLoss>,
     /// False when a reference search stopped at a limit. A reference with the outcome `Bounded`
-    /// has no target. A resolved reference with a `limited` mark keeps the nearest binding.
+    /// has no target. A resolved reference with a limit keeps the nearest binding.
     /// This field does not depend on `input_complete`.
     pub analysis_exact: bool,
     /// The count of references whose search stopped at a limit. It counts both kinds.
@@ -564,41 +610,55 @@ impl AnalysisSnapshot {
 mod tests {
     use super::*;
 
-    fn reference(outcome: ReferenceOutcome, limited: Option<Bound>) -> AnalysisReference {
+    fn reference(outcome: ReferenceOutcome) -> AnalysisReference {
         AnalysisReference {
             path: "a.py".into(),
             start: 0,
             end: 1,
             outcome,
-            limited,
             kind: None,
+        }
+    }
+
+    fn resolved(limit: Option<Bound>) -> ReferenceOutcome {
+        ReferenceOutcome::Resolved {
+            target: "s".into(),
+            limit,
         }
     }
 
     #[test]
     fn a_bounded_search_makes_the_reference_inexact() {
-        let bounded = reference(ReferenceOutcome::Bounded("work".into()), None);
-        let kept = reference(ReferenceOutcome::Resolved("s".into()), Some(Bound::Work));
-        let exact = reference(ReferenceOutcome::Resolved("s".into()), None);
+        let bounded = reference(ReferenceOutcome::Bounded { bound: Bound::Work });
+        let kept = reference(resolved(Some(Bound::Work)));
+        let exact = reference(resolved(None));
+        let union = reference(ReferenceOutcome::Ambiguous {
+            candidates: vec!["a".into(), "b".into()],
+            kind: AmbiguityKind::Union,
+        });
         assert!(bounded.is_inexact());
         assert!(kept.is_inexact());
         assert!(!exact.is_inexact());
+        assert!(!union.is_inexact());
     }
 
     #[test]
     fn the_enums_keep_their_stable_text_in_json() {
-        let mut r = reference(
-            ReferenceOutcome::Resolved("s".into()),
-            Some(Bound::QueueLength),
-        );
+        let mut r = reference(resolved(Some(Bound::QueueLength)));
         r.kind = Some(ReferenceKind::Keyword);
         let json = serde_json::to_string(&r).unwrap();
-        assert!(json.contains(r#""limited":"queue-length""#), "{json}");
+        assert!(json.contains(r#""limit":"queue-length""#), "{json}");
         assert!(json.contains(r#""kind":"keyword""#), "{json}");
         let back: AnalysisReference = serde_json::from_str(&json).unwrap();
         assert_eq!(back, r);
         let unknown = json.replace("queue-length", "no-such-bound");
         assert!(serde_json::from_str::<AnalysisReference>(&unknown).is_err());
+        let union = reference(ReferenceOutcome::Ambiguous {
+            candidates: vec!["a".into()],
+            kind: AmbiguityKind::Union,
+        });
+        let json = serde_json::to_string(&union).unwrap();
+        assert!(json.contains(r#""kind":"union""#), "{json}");
     }
 
     #[test]

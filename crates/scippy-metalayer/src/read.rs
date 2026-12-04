@@ -11,8 +11,8 @@ use crate::publish::sha256_hex;
 use crate::records::{
     DiagnosticRecord, EdgeKind, EdgeRecord, FileRecord, FileStatus, InputRecord, OccurrenceRecord,
     OccurrenceRole, OutcomeKind, ReferenceQuery, ReferenceRecord, RelationKind, RevisionInfo,
-    RootSetInfo, SiteRecord, Source, StoredOutcome, SupportRecord, SymbolRef, parse_bound,
-    parse_reference_kind,
+    RootSetInfo, SiteRecord, Source, StoredOutcome, SupportRecord, SymbolRef, parse_ambiguity,
+    parse_bound, parse_reference_kind,
 };
 use crate::schema::storage;
 
@@ -280,7 +280,7 @@ impl<'a> View<'a> {
     /// The references that match the query, sorted by path and span.
     pub fn references(&self, q: ReferenceQuery) -> Result<Vec<ReferenceRecord>, ScippyError> {
         let sql = format!(
-            "SELECT f.path, r.start, r.end, r.kind, r.outcome, r.reason, r.limited, r.id, {}
+            "SELECT f.path, r.start, r.end, r.kind, r.outcome, r.reason, r.limited, r.ambiguity, r.id, {}
              FROM reference r
              JOIN file f ON f.id = r.file_id
              LEFT JOIN symbol t ON t.id = r.target_id
@@ -297,6 +297,7 @@ impl<'a> View<'a> {
             String,
             Option<String>,
             Option<String>,
+            Option<String>,
             i64,
             Option<SymbolRef>,
         );
@@ -310,7 +311,8 @@ impl<'a> View<'a> {
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
-                    optional_symbol_at(r, 8)?,
+                    r.get(8)?,
+                    optional_symbol_at(r, 9)?,
                 ))
             })
             .map_err(storage)?;
@@ -326,31 +328,41 @@ impl<'a> View<'a> {
             .map_err(storage)?;
         let mut out = Vec::new();
         for row in rows {
-            let (path, span, kind, outcome, reason, limited, id, target) = row.map_err(storage)?;
+            let (path, span, kind, outcome, reason, limited, ambiguity, id, target) =
+                row.map_err(storage)?;
             let outcome = match OutcomeKind::parse(&outcome)? {
-                OutcomeKind::Resolved => {
-                    StoredOutcome::Resolved(target.ok_or_else(|| missing("a resolved target"))?)
-                }
-                OutcomeKind::Ambiguous => StoredOutcome::Ambiguous(
-                    candidates
+                OutcomeKind::Resolved => StoredOutcome::Resolved {
+                    target: target.ok_or_else(|| missing("a resolved target"))?,
+                    limit: limited.as_deref().map(parse_bound).transpose()?,
+                },
+                OutcomeKind::Ambiguous => StoredOutcome::Ambiguous {
+                    candidates: candidates
                         .query_map([id], |r| symbol_at(r, 0))
                         .map_err(storage)?
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(storage)?,
-                ),
-                OutcomeKind::Unresolved => {
-                    StoredOutcome::Unresolved(reason.ok_or_else(|| missing("a reason"))?)
-                }
-                OutcomeKind::Bounded => {
-                    StoredOutcome::Bounded(reason.ok_or_else(|| missing("a bound"))?)
-                }
+                    kind: ambiguity
+                        .as_deref()
+                        .map(parse_ambiguity)
+                        .transpose()?
+                        .ok_or_else(|| missing("an ambiguity kind"))?,
+                },
+                OutcomeKind::Unresolved => StoredOutcome::Unresolved {
+                    reason: reason.ok_or_else(|| missing("a reason"))?,
+                },
+                OutcomeKind::Bounded => StoredOutcome::Bounded {
+                    bound: reason
+                        .as_deref()
+                        .map(parse_bound)
+                        .transpose()?
+                        .ok_or_else(|| missing("a bound"))?,
+                },
             };
             out.push(ReferenceRecord {
                 path,
                 span,
                 kind: kind.as_deref().map(parse_reference_kind).transpose()?,
                 outcome,
-                limited: limited.as_deref().map(parse_bound).transpose()?,
             });
         }
         Ok(out)

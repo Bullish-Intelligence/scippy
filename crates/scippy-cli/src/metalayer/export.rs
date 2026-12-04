@@ -78,7 +78,7 @@ fn site_item(id: usize, site: &SiteRecord, ids: &[usize]) -> Value {
 fn reference_item(r: &ReferenceRecord) -> Value {
     let mut shared = reference_value(r, |symbol| json!(symbol.symbol));
     let target = match &r.outcome {
-        StoredOutcome::Resolved(t) => Some(t.symbol.clone()),
+        StoredOutcome::Resolved { target, .. } => Some(target.symbol.clone()),
         _ => None,
     };
     let mut item = Map::new();
@@ -88,7 +88,7 @@ fn reference_item(r: &ReferenceRecord) -> Value {
         item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
     }
     item.insert("target".into(), json!(target));
-    for key in ["candidates", "reason", "limited"] {
+    for key in ["candidates", "ambiguity", "reason", "limited"] {
         item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
     }
     Value::Object(item)

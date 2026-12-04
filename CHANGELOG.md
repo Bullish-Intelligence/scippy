@@ -15,7 +15,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A root that a pack cannot list (`root-unavailable`, `root-list-failed`) now makes the input incomplete. A strict run refuses it and keeps the previous revision and SCIP file.
 - Input loss is explicit. `AnalysisSnapshot::lost_input` lists an `InputLoss` for each lost file, each manifest or support file problem, each unlistable root, each unusable name, and each error diagnostic that no producer explained (`unclassified-error`). One function, `lost_inside`, decides completeness for the run, for `--strict-scope`, and for publication. `INCOMPLETE_CODES` is gone. A loss at a path overlaps a selection when either path is a prefix of the other by whole segments, and a loss with no path overlaps every selection. A name that is not UTF-8 is now a loss at its parent folder, not a loss with no path.
 - The `--strict-scope` result keeps `lost_files` and `diagnostics` and adds `losses` (`path`, `reason`).
-- The storage format version is 16 (it was 15). It adds the table `lost_input`.
+- `ReferenceOutcome` has one shape for each outcome: `Resolved { target, limit }`, `Ambiguous { candidates, kind }`, `Unresolved { reason }`, and `Bounded { bound }`. `AnalysisReference::limited` and `ReferenceRecord::limited` are gone: the limit belongs to a resolved outcome. `AmbiguityKind` is `Competing` or `Union`. The union flag of the reconciler now reaches the snapshot and the database. `analysis_exact` follows from the outcomes.
+- `scippy metalayer export` and `scippy metalayer explain` add `ambiguity` to each reference: `competing` or `union` for an `ambiguous` reference, `null` for every other outcome. The publish key and the input digest include it.
+- The storage format version is 17 (it was 15). It adds the table `lost_input` and the column `reference.ambiguity`. A check constraint requires `ambiguity` for `ambiguous` rows only.
 
 ### Fixed
 

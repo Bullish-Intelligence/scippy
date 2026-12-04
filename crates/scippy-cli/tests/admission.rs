@@ -105,7 +105,7 @@ fn resolved_in<'a>(snapshot: &'a AnalysisSnapshot, path: &str) -> Vec<&'a str> {
         .iter()
         .filter(|r| r.path == path)
         .filter_map(|r| match &r.outcome {
-            ReferenceOutcome::Resolved(symbol) => Some(symbol.as_str()),
+            ReferenceOutcome::Resolved { target, .. } => Some(target.as_str()),
             _ => None,
         })
         .collect()

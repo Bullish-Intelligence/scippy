@@ -842,20 +842,28 @@ pub(crate) fn insert_references<'r>(
                 r.path
             ))
         })?;
-        let (outcome, target, reason, limited) = match &r.outcome {
-            ReferenceOutcome::Resolved(t) => (
+        let (outcome, target, reason, limited, ambiguity) = match &r.outcome {
+            ReferenceOutcome::Resolved { target, limit } => (
                 "resolved",
-                Some(symbols.of_fact(tx, file, t)?),
+                Some(symbols.of_fact(tx, file, target)?),
                 None,
-                r.limited.map(Bound::code),
+                limit.map(Bound::code),
+                None,
             ),
-            ReferenceOutcome::Ambiguous(_) => ("ambiguous", None, None, None),
-            ReferenceOutcome::Unresolved(why) => ("unresolved", None, Some(why.as_str()), None),
-            ReferenceOutcome::Bounded(bound) => ("bounded", None, Some(bound.as_str()), None),
+            ReferenceOutcome::Ambiguous { kind, .. } => {
+                ("ambiguous", None, None, None, Some(kind.code()))
+            }
+            ReferenceOutcome::Unresolved { reason } => {
+                ("unresolved", None, Some(reason.as_str()), None, None)
+            }
+            ReferenceOutcome::Bounded { bound } => {
+                ("bounded", None, Some(bound.code()), None, None)
+            }
         };
         tx.prepare_cached(
-            "INSERT INTO reference (file_id, start, end, kind, outcome, target_id, reason, limited)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO reference
+               (file_id, start, end, kind, outcome, target_id, reason, limited, ambiguity)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
         .and_then(|mut st| {
             st.execute(params![
@@ -866,7 +874,8 @@ pub(crate) fn insert_references<'r>(
                 outcome,
                 target,
                 reason,
-                limited
+                limited,
+                ambiguity
             ])
         })
         .map_err(storage)?;
@@ -882,7 +891,7 @@ pub(crate) fn insert_references<'r>(
             .and_then(|mut st| st.execute(params![file, target, r.start, r.end, id]))
             .map_err(storage)?;
         }
-        if let ReferenceOutcome::Ambiguous(candidates) = &r.outcome {
+        if let ReferenceOutcome::Ambiguous { candidates, .. } = &r.outcome {
             let mut sorted: Vec<&String> = candidates.iter().collect();
             sorted.sort();
             sorted.dedup();

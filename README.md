@@ -457,8 +457,11 @@ one revision in one read transaction. It reads no identity store and prints no s
   `candidates` holds the symbols of an `ambiguous` reference. `reason` is set for `unresolved`
   and `bounded`. `limited` is the stable name of the bound that stopped the search of a
   `resolved` reference (`work`, `queue-length`, `arena-cells`, or `failed`). It is `null` for a
-  reference whose search ended without a bound, and for every other outcome. `metalayer explain`
-  shows the same `limited` on its references. A target can be a `local` symbol.
+  reference whose search ended without a bound, and for every other outcome. `ambiguity` is
+  `competing` or `union` for an `ambiguous` reference, and `null` for every other outcome. A
+  `union` reference has candidates that the language supports at once, such as `A | B`.
+  `metalayer explain` shows the same `limited` and `ambiguity` on its references. A target can be
+  a `local` symbol.
 - `edges`: every edge, in the order and the shape of `metalayer edges`.
 
 A site has `id`, `symbol`, `kind`, `symbol_kind`, `name`, `file`, `extent`, `body`, and

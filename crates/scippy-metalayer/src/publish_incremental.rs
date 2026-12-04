@@ -324,9 +324,11 @@ fn wanted_symbols<'a>(
     }
     for r in &s.references {
         match &r.outcome {
-            ReferenceOutcome::Resolved(target) => mention(target),
-            ReferenceOutcome::Ambiguous(candidates) => candidates.iter().for_each(|c| mention(c)),
-            ReferenceOutcome::Unresolved(_) | ReferenceOutcome::Bounded(_) => {}
+            ReferenceOutcome::Resolved { target, .. } => mention(target),
+            ReferenceOutcome::Ambiguous { candidates, .. } => {
+                candidates.iter().for_each(|c| mention(c))
+            }
+            ReferenceOutcome::Unresolved { .. } | ReferenceOutcome::Bounded { .. } => {}
         }
     }
     for e in &s.edges {

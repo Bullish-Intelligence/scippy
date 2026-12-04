@@ -9,7 +9,7 @@ use scippy_core::ScippyError;
 /// Marks a database file as a Scippy read model. The bytes spell "SCPY".
 pub(crate) const APPLICATION_ID: i32 = 0x5343_5059;
 /// The storage format version that this code reads and writes.
-pub const SCHEMA_VERSION: i32 = 16;
+pub const SCHEMA_VERSION: i32 = 17;
 /// The SHA-256 of `DDL` for each version that shipped, oldest first. The last entry is the
 /// current version. A change of `DDL` needs a new entry with a higher `SCHEMA_VERSION`: the
 /// test `the_ddl_hash_follows_the_version` fails otherwise. Never edit an old entry.
@@ -54,6 +54,10 @@ pub(crate) const DDL_HISTORY: &[(i32, &str)] = &[
     (
         16,
         "79a47162123c6401ec06a8ed66c1389a077eccadea0b2c328b9b987b8c2c9b68",
+    ),
+    (
+        17,
+        "78a28a0ec4ef4d3520bca20338eb65da33b1121ef1728520924728b090680933",
     ),
 ];
 
@@ -157,10 +161,12 @@ CREATE TABLE reference (
   target_id INTEGER REFERENCES symbol(id),
   reason TEXT,
   limited TEXT CHECK (limited IN ('work','queue-length','arena-cells','failed')),
+  ambiguity TEXT CHECK (ambiguity IN ('competing','union')),
   UNIQUE (file_id, start, end),
   CHECK ((outcome = 'resolved') = (target_id IS NOT NULL)),
   CHECK ((outcome IN ('unresolved','bounded')) = (reason IS NOT NULL)),
-  CHECK (limited IS NULL OR outcome = 'resolved')
+  CHECK (limited IS NULL OR outcome = 'resolved'),
+  CHECK ((outcome = 'ambiguous') = (ambiguity IS NOT NULL))
 );
 CREATE INDEX reference_target ON reference(target_id) WHERE target_id IS NOT NULL;
 CREATE INDEX reference_open ON reference(outcome, reason) WHERE outcome <> 'resolved';

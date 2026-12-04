@@ -90,7 +90,7 @@ fn a_dependency_file_of_several_roots_is_read_once_and_a_change_after_the_read_i
         .unwrap()
         .outcome;
     assert!(
-        matches!(outcome, ReferenceOutcome::Resolved(s) if s.contains("Base#stop")),
+        matches!(outcome, ReferenceOutcome::Resolved { target: s, .. } if s.contains("Base#stop")),
         "{outcome:?}"
     );
 

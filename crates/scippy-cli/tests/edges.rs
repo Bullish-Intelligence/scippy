@@ -146,7 +146,7 @@ fn the_reference_kind_is_plain_member_or_keyword_and_none_for_a_native_pack() {
     );
     assert!(
         all.iter()
-            .any(|r| matches!(r.outcome, StoredOutcome::Resolved(_)))
+            .any(|r| matches!(r.outcome, StoredOutcome::Resolved { .. }))
     );
 }
 

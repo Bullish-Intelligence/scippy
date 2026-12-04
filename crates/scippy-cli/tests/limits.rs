@@ -29,7 +29,7 @@ fn bounded(limits: ResolveLimits) -> (Vec<String>, usize, usize, scippy_core::An
         .references
         .iter()
         .filter_map(|r| match &r.outcome {
-            ReferenceOutcome::Bounded(kind) => Some(kind.clone()),
+            ReferenceOutcome::Bounded { bound } => Some(bound.code().to_owned()),
             _ => None,
         })
         .collect();

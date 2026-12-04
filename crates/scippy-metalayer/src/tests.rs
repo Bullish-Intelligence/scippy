@@ -2,8 +2,9 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use scippy_core::{
-    AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisOccurrence,
-    AnalysisReference, AnalysisSnapshot, AnalysisSymbol, InputLoss, ReferenceOutcome, ScippyError,
+    AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile,
+    AnalysisOccurrence, AnalysisReference, AnalysisSnapshot, AnalysisSymbol, InputLoss,
+    ReferenceOutcome, ScippyError,
 };
 
 use crate::publish::sha256_hex;
@@ -63,13 +64,35 @@ fn reference(path: &str, start: u32, end: u32, outcome: ReferenceOutcome) -> Ana
         start,
         end,
         outcome,
-        limited: None,
         kind: None,
     }
 }
 
 fn resolved(target: &str) -> ReferenceOutcome {
-    ReferenceOutcome::Resolved(target.into())
+    ReferenceOutcome::Resolved {
+        target: target.into(),
+        limit: None,
+    }
+}
+
+fn kept(target: &str, bound: Bound) -> ReferenceOutcome {
+    ReferenceOutcome::Resolved {
+        target: target.into(),
+        limit: Some(bound),
+    }
+}
+
+fn unresolved(reason: &str) -> ReferenceOutcome {
+    ReferenceOutcome::Unresolved {
+        reason: reason.into(),
+    }
+}
+
+fn ambiguous(candidates: &[&str], kind: AmbiguityKind) -> ReferenceOutcome {
+    ReferenceOutcome::Ambiguous {
+        candidates: candidates.iter().map(|c| (*c).into()).collect(),
+        kind,
+    }
 }
 
 fn empty() -> AnalysisSnapshot {
@@ -148,8 +171,7 @@ pub(crate) fn rich() -> AnalysisSnapshot {
     b.occurrences = vec![occurrence(0, 1, "local 0", "reference")];
     s.documents = vec![a, b];
     s.external_symbols = vec![symbol("g ext.")];
-    let mut limited = reference("a.py", 30, 31, resolved("g f()."));
-    limited.limited = Some(Bound::Work);
+    let limited = reference("a.py", 30, 31, kept("g f().", Bound::Work));
     s.references = vec![
         // A write at the definition site resolves to its own declaration.
         reference("a.py", 4, 5, resolved("g f().")),
@@ -157,18 +179,18 @@ pub(crate) fn rich() -> AnalysisSnapshot {
         reference("a.py", 16, 21, resolved("local 0")),
         reference("a.py", 22, 25, resolved("g ext.")),
         limited,
+        reference("a.py", 40, 41, unresolved("no-path")),
         reference(
             "a.py",
-            40,
-            41,
-            ReferenceOutcome::Unresolved("no-path".into()),
+            42,
+            43,
+            ReferenceOutcome::Bounded { bound: Bound::Work },
         ),
-        reference("a.py", 42, 43, ReferenceOutcome::Bounded("work".into())),
         reference(
             "a.py",
             44,
             45,
-            ReferenceOutcome::Ambiguous(vec!["g z.".into(), "g ext.".into(), "g z.".into()]),
+            ambiguous(&["g z.", "g ext.", "g z."], AmbiguityKind::Competing),
         ),
         reference("b.py", 0, 1, resolved("local 0")),
     ];
@@ -223,7 +245,7 @@ fn union() -> AnalysisSnapshot {
         "a.py",
         2,
         7,
-        ReferenceOutcome::Ambiguous(vec!["g A#items.".into(), "g B#items.".into()]),
+        ambiguous(&["g A#items.", "g B#items."], AmbiguityKind::Union),
     )];
     s
 }
@@ -253,10 +275,13 @@ fn a_union_stores_one_occurrence_for_each_candidate_and_one_ambiguous_reference(
     let reference = view.references_at("a.py", (2, 7)).unwrap().unwrap();
     assert_eq!(
         reference.outcome,
-        StoredOutcome::Ambiguous(vec![
-            SymbolRef::global("g A#items."),
-            SymbolRef::global("g B#items.")
-        ])
+        StoredOutcome::Ambiguous {
+            candidates: vec![
+                SymbolRef::global("g A#items."),
+                SymbolRef::global("g B#items.")
+            ],
+            kind: AmbiguityKind::Union,
+        }
     );
     // Find references: the site is listed for each candidate, and for no other symbol.
     for name in ["g A#items.", "g B#items."] {
@@ -324,7 +349,10 @@ fn a_local_symbol_in_two_files_stays_two_symbols() {
         .unwrap();
     assert_eq!(
         references[0].outcome,
-        StoredOutcome::Resolved(SymbolRef::local("local 0", "b.py"))
+        StoredOutcome::Resolved {
+            target: SymbolRef::local("local 0", "b.py"),
+            limit: None
+        }
     );
 }
 
@@ -362,7 +390,10 @@ fn the_rows_equal_the_snapshot_and_hold_no_dangling_key() {
         .unwrap();
     assert_eq!(
         candidates[0].outcome,
-        StoredOutcome::Ambiguous(vec![SymbolRef::global("g ext."), SymbolRef::global("g z.")])
+        StoredOutcome::Ambiguous {
+            candidates: vec![SymbolRef::global("g ext."), SymbolRef::global("g z.")],
+            kind: AmbiguityKind::Competing
+        }
     );
 }
 
@@ -423,14 +454,15 @@ fn a_bounded_search_publishes_and_keeps_its_marks() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("s");
-    let mut kept = reference("a.py", 2, 3, resolved("s"));
-    kept.limited = Some(Bound::Work);
-    s.references.push(kept);
+    s.references
+        .push(reference("a.py", 2, 3, kept("s", Bound::Work)));
     s.references.push(reference(
         "a.py",
         4,
         5,
-        ReferenceOutcome::Bounded("queue-length".into()),
+        ReferenceOutcome::Bounded {
+            bound: Bound::QueueLength,
+        },
     ));
     s.analysis_exact = false;
     s.bounded_references = 2;
@@ -438,10 +470,18 @@ fn a_bounded_search_publishes_and_keeps_its_marks() {
     let view = layer.view().unwrap().unwrap();
     let all = view.references(ReferenceQuery::default()).unwrap();
     assert_eq!(all.len(), 3);
-    assert_eq!(all[1].limited, Some(Bound::Work));
+    assert_eq!(
+        all[1].outcome,
+        StoredOutcome::Resolved {
+            target: SymbolRef::global("s"),
+            limit: Some(Bound::Work)
+        }
+    );
     assert_eq!(
         all[2].outcome,
-        StoredOutcome::Bounded("queue-length".into())
+        StoredOutcome::Bounded {
+            bound: Bound::QueueLength
+        }
     );
     let rows = view.relations(RelationQuery::default()).unwrap();
     assert_eq!((rows[0].supports, rows[0].limited), (2, 1));
@@ -538,7 +578,7 @@ fn the_flags_must_agree_with_the_rows() {
         "a.py",
         0,
         1,
-        ReferenceOutcome::Bounded("work".into()),
+        ReferenceOutcome::Bounded { bound: Bound::Work },
     )];
     assert!(layer.publish(&liar, &PublishOptions::default()).is_err());
     // A loss that no file row holds makes the input incomplete.
@@ -619,7 +659,10 @@ fn a_failed_publication_keeps_the_previous_revision_and_relations() {
     let references = view.references(ReferenceQuery::default()).unwrap();
     assert_eq!(
         references[0].outcome,
-        StoredOutcome::Resolved(SymbolRef::global("first"))
+        StoredOutcome::Resolved {
+            target: SymbolRef::global("first"),
+            limit: None
+        }
     );
 }
 
@@ -775,7 +818,10 @@ fn a_reader_sees_one_revision_while_a_writer_publishes() {
         let references = view.references(ReferenceQuery::default()).unwrap();
         assert_eq!(
             references[0].outcome,
-            StoredOutcome::Resolved(expected.clone())
+            StoredOutcome::Resolved {
+                target: expected.clone(),
+                limit: None
+            }
         );
         let rows = view.relations(RelationQuery::default()).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1021,14 +1067,10 @@ pub(crate) fn vault() -> AnalysisSnapshot {
         reference(
             60,
             68,
-            ReferenceOutcome::Ambiguous(vec!["g u.md/".into(), "g t.md/".into()]),
+            ambiguous(&["g u.md/", "g t.md/"], AmbiguityKind::Competing),
         ),
         // [[nothing]] at 70..80: no target.
-        reference(
-            70,
-            80,
-            ReferenceOutcome::Unresolved("no-declaration".into()),
-        ),
+        reference(70, 80, unresolved("no-declaration")),
         // [[#Own]] at 90..96: the anchor reference only.
         reference(91, 95, resolved("g src.md/Own.")),
     ];
@@ -1264,8 +1306,7 @@ fn every_bound_round_trips_through_publish_and_view() {
         Bound::Failed,
     ];
     for (n, bound) in all.into_iter().enumerate() {
-        let mut r = reference("a.py", 10 + n as u32, 11 + n as u32, resolved("t"));
-        r.limited = Some(bound);
+        let r = reference("a.py", 10 + n as u32, 11 + n as u32, kept("t", bound));
         s.references.push(r);
     }
     s.analysis_exact = false;
@@ -1276,7 +1317,10 @@ fn every_bound_round_trips_through_publish_and_view() {
         .references(ReferenceQuery::default())
         .unwrap()
         .into_iter()
-        .map(|r| r.limited)
+        .map(|r| match r.outcome {
+            StoredOutcome::Resolved { limit, .. } => limit,
+            other => panic!("{other:?}"),
+        })
         .collect();
     assert_eq!(
         limited,
@@ -1303,8 +1347,7 @@ fn an_unknown_stored_bound_or_kind_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("t");
-    let mut r = reference("a.py", 10, 11, resolved("t"));
-    r.limited = Some(Bound::Work);
+    let mut r = reference("a.py", 10, 11, kept("t", Bound::Work));
     r.kind = Some(ReferenceKind::Plain);
     s.references.push(r);
     s.analysis_exact = false;
@@ -1725,11 +1768,11 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
             s.references[0].kind = Some(scippy_core::ReferenceKind::Member)
         }),
         ("reference limit", |s| {
-            s.references[0].limited = Some(Bound::Work);
+            s.references[0].outcome = kept("a", Bound::Work);
             s.analysis_exact = false;
         }),
         ("reference outcome", |s| {
-            s.references[0].outcome = ReferenceOutcome::Unresolved("no-path".into())
+            s.references[0].outcome = unresolved("no-path")
         }),
         ("extra reference", |s| {
             s.references.push(reference("a.py", 2, 3, resolved("a")))
@@ -1788,6 +1831,64 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
         assert!(third.skipped, "{name}: the rerun must skip");
         assert_eq!(third.revision, second.revision, "{name}");
     }
+}
+
+/// Two snapshots that differ only in the ambiguity kind of one reference.
+fn ambiguity_snapshot(kind: AmbiguityKind) -> AnalysisSnapshot {
+    let mut s = snapshot("a");
+    s.references
+        .push(reference("a.py", 2, 3, ambiguous(&["g a.", "g b."], kind)));
+    s
+}
+
+#[test]
+fn a_change_of_only_the_ambiguity_kind_publishes_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let first = publish_with(
+        &mut layer,
+        &ambiguity_snapshot(AmbiguityKind::Competing),
+        false,
+    );
+    let union = ambiguity_snapshot(AmbiguityKind::Union);
+    let second = publish_with(&mut layer, &union, false);
+    assert!(!second.skipped, "the new kind must publish");
+    assert_eq!(second.revision, first.revision + 1);
+    assert!(publish_with(&mut layer, &union, false).skipped);
+    let view = layer.view().unwrap().unwrap();
+    let rows = view.references(ReferenceQuery::default()).unwrap();
+    let kinds: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match &r.outcome {
+            StoredOutcome::Ambiguous { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, [AmbiguityKind::Union]);
+}
+
+#[test]
+fn the_database_requires_the_ambiguity_for_ambiguous_rows_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let mut s = ambiguity_snapshot(AmbiguityKind::Competing);
+    s.references.push(reference("a.py", 4, 5, resolved("g a.")));
+    s.references
+        .push(reference("a.py", 6, 7, unresolved("no-path")));
+    publish(&mut layer, &s);
+    let set = |start: i64, value: &str| {
+        layer.db.execute(
+            &format!("UPDATE reference SET ambiguity = {value} WHERE start = {start}"),
+            [],
+        )
+    };
+    // A resolved or an unresolved row refuses an ambiguity.
+    assert!(set(4, "'union'").is_err());
+    assert!(set(6, "'competing'").is_err());
+    // An ambiguous row refuses no ambiguity, and an unknown one.
+    assert!(set(2, "NULL").is_err());
+    assert!(set(2, "'bogus'").is_err());
+    assert!(set(2, "'union'").is_ok());
 }
 
 #[test]

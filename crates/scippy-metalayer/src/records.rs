@@ -2,12 +2,21 @@
 //!
 //! A record holds paths and symbol strings. It never holds a database id.
 
-use scippy_core::{Bound, ReferenceKind, ScippyError};
+use scippy_core::{AmbiguityKind, Bound, ReferenceKind, ScippyError};
 
 /// Reads a stored bound. An unknown text is a storage error.
 pub(crate) fn parse_bound(text: &str) -> Result<Bound, ScippyError> {
     Bound::from_code(text).ok_or_else(|| {
         ScippyError::Storage(format!("unknown Bound value {text:?} in the database"))
+    })
+}
+
+/// Reads a stored ambiguity kind. An unknown text is a storage error.
+pub(crate) fn parse_ambiguity(text: &str) -> Result<AmbiguityKind, ScippyError> {
+    AmbiguityKind::from_code(text).ok_or_else(|| {
+        ScippyError::Storage(format!(
+            "unknown AmbiguityKind value {text:?} in the database"
+        ))
     })
 }
 
@@ -203,13 +212,24 @@ pub struct OccurrenceRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StoredOutcome {
-    Resolved(SymbolRef),
+    /// `limit` is the bound that stopped the search: the target is the nearest binding.
+    Resolved {
+        target: SymbolRef,
+        limit: Option<Bound>,
+    },
     /// The candidates, in the order of their symbol strings.
-    Ambiguous(Vec<SymbolRef>),
-    /// The reason code.
-    Unresolved(String),
-    /// The bound that stopped the search.
-    Bounded(String),
+    Ambiguous {
+        candidates: Vec<SymbolRef>,
+        kind: AmbiguityKind,
+    },
+    Unresolved {
+        /// The reason code.
+        reason: String,
+    },
+    Bounded {
+        /// The bound that stopped the search.
+        bound: Bound,
+    },
 }
 
 /// A reference, resolved or not.
@@ -220,8 +240,6 @@ pub struct ReferenceRecord {
     pub span: (u32, u32),
     pub kind: Option<ReferenceKind>,
     pub outcome: StoredOutcome,
-    /// For a resolved reference: the bound that stopped the search.
-    pub limited: Option<Bound>,
 }
 
 /// Which references to read. A field that is `None` does not filter.

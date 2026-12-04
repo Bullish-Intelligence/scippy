@@ -207,10 +207,13 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
     for reference in snapshot
         .references
         .iter_mut()
-        .filter(|r| matches!(r.outcome, ReferenceOutcome::Resolved(_)))
+        .filter(|r| matches!(r.outcome, ReferenceOutcome::Resolved { .. }))
     {
         if let Some((bound, name)) = table.get(set.len()) {
-            reference.limited = Some(*bound);
+            let ReferenceOutcome::Resolved { limit, .. } = &mut reference.outcome else {
+                unreachable!("the filter keeps resolved references")
+            };
+            *limit = Some(*bound);
             set.push((reference.start as u64, *name));
         }
     }
@@ -246,4 +249,56 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
             .iter()
             .any(|r| r["outcome"] == "unresolved" && r["limited"].is_null())
     );
+}
+
+/// The ambiguous references of an export as `(ambiguity, candidate count)`.
+fn ambiguities_of(value: &Value) -> Vec<(Value, usize)> {
+    value["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["outcome"] == "ambiguous")
+        .map(|r| {
+            (
+                r["ambiguity"].clone(),
+                r["candidates"].as_array().unwrap().len(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_union_exports_ambiguity_union() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "class A:\n    def __init__(self):\n        self.items = []\n\n\nclass B:\n    def __init__(self):\n        self.items = ()\n\n\ndef use(e: A | B):\n    return e.items\n";
+    let db = index(dir.path(), "union", &[("m.py", source)], &[]);
+    let value = export_value(&db);
+    assert_eq!(ambiguities_of(&value), [(Value::from("union"), 2)]);
+    // Every other reference exports the field with the value null.
+    for r in value["references"].as_array().unwrap() {
+        assert!(r.get("ambiguity").is_some(), "no ambiguity field: {r}");
+        if r["outcome"] != "ambiguous" {
+            assert!(r["ambiguity"].is_null(), "{r}");
+        }
+    }
+}
+
+#[test]
+fn competing_imports_export_ambiguity_competing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = index(
+        dir.path(),
+        "competing",
+        &[
+            ("a.py", "def f():\n    return 1\n"),
+            ("b.py", "def f():\n    return 2\n"),
+            (
+                "ambiguous.py",
+                "import sys\nif sys.argv:\n    from a import f\nelse:\n    from b import f\nvalue = f()\n",
+            ),
+        ],
+        &[],
+    );
+    let value = export_value(&db);
+    assert_eq!(ambiguities_of(&value), [(Value::from("competing"), 2)]);
 }

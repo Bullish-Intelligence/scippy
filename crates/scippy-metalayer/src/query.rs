@@ -314,7 +314,7 @@ impl View<'_> {
                 outcome: Some(OutcomeKind::Ambiguous),
             })?
             .into_iter()
-            .filter(|r| matches!(&r.outcome, StoredOutcome::Ambiguous(c) if c.contains(symbol)))
+            .filter(|r| matches!(&r.outcome, StoredOutcome::Ambiguous { candidates, .. } if candidates.contains(symbol)))
             .collect())
     }
 }
@@ -333,7 +333,10 @@ mod explain_tests {
         let at = view.references_at("a.py", (14, 15)).unwrap().unwrap();
         assert_eq!(
             at.outcome,
-            StoredOutcome::Resolved(SymbolRef::global("g f()."))
+            StoredOutcome::Resolved {
+                target: SymbolRef::global("g f()."),
+                limit: None
+            }
         );
         assert!(view.references_at("a.py", (14, 16)).unwrap().is_none());
         assert!(view.references_at("b.py", (14, 15)).unwrap().is_none());

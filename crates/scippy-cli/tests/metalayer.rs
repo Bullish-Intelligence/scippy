@@ -148,7 +148,7 @@ fn cached_graphs_follow_transitive_repository_dependencies() {
     };
     let (_, first) = check();
     assert!(
-        matches!(outcome(&first, "app/src/app/main.py", "engine.stop()", "stop"), ReferenceOutcome::Resolved(s) if s.contains("Base#stop"))
+        matches!(outcome(&first, "app/src/app/main.py", "engine.stop()", "stop"), ReferenceOutcome::Resolved { target: s, .. } if s.contains("Base#stop"))
     );
     let (warm, _) = check();
     assert!(warm.graph_cache_hits > 0);
@@ -163,7 +163,7 @@ fn cached_graphs_follow_transitive_repository_dependencies() {
     assert!(changed.graph_cache_misses > 0);
     assert!(matches!(
         outcome(&next, "app/src/app/main.py", "engine.stop()", "stop"),
-        ReferenceOutcome::Unresolved(_) | ReferenceOutcome::Bounded(_)
+        ReferenceOutcome::Unresolved { .. } | ReferenceOutcome::Bounded { .. }
     ));
 }
 
@@ -254,14 +254,14 @@ fn cached_graphs_and_published_relations_match_clean_runs_after_edits() {
     assert!(first.graph_cache_misses >= 7);
     assert!(matches!(
         outcome(&initial, "use.py", "missing()", "missing"),
-        ReferenceOutcome::Unresolved(_)
+        ReferenceOutcome::Unresolved { .. }
     ));
     assert!(matches!(
         outcome(&initial, "ambiguous.py", "value = f()", "f"),
-        ReferenceOutcome::Ambiguous(_)
+        ReferenceOutcome::Ambiguous { .. }
     ));
     assert!(
-        matches!(outcome(&initial, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved(s) if s.contains("A#value"))
+        matches!(outcome(&initial, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved { target: s, .. } if s.contains("A#value"))
     );
     assert_eq!(publish(&mut layer, &initial), 1);
     assert_eq!(supports(&mut layer, "use.py", "A#value"), Some(2));
@@ -289,11 +289,11 @@ fn cached_graphs_and_published_relations_match_clean_runs_after_edits() {
     assert!(changed.graph_cache_hits >= 6);
     assert_eq!(changed.graph_cache_misses, 1);
     assert!(
-        matches!(outcome(&next, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved(s) if s.contains("B#value"))
+        matches!(outcome(&next, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved { target: s, .. } if s.contains("B#value"))
     );
     assert!(matches!(
         outcome(&next, "use.py", "missing()", "missing"),
-        ReferenceOutcome::Resolved(_)
+        ReferenceOutcome::Resolved { .. }
     ));
     assert_eq!(publish(&mut layer, &next), 2);
     assert_eq!(supports(&mut layer, "use.py", "A#value"), None);

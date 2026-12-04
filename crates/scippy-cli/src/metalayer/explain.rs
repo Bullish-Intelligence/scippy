@@ -194,7 +194,7 @@ pub fn run(args: Args) -> ExitCode {
                 .filter(|r| {
                     matches!(
                         r.outcome,
-                        StoredOutcome::Unresolved(_) | StoredOutcome::Ambiguous(_)
+                        StoredOutcome::Unresolved { .. } | StoredOutcome::Ambiguous { .. }
                     )
                 })
                 .count();
@@ -248,6 +248,9 @@ fn reference_text(reference: &Value) -> String {
         reference["kind"].as_str().unwrap_or("-"),
         reference["outcome"].as_str().unwrap_or("-")
     );
+    if let Some(ambiguity) = reference["ambiguity"].as_str() {
+        let _ = write!(text, " ambiguity={ambiguity}");
+    }
     if let Some(reason) = reference["reason"].as_str() {
         let _ = write!(text, " {reason}");
     }

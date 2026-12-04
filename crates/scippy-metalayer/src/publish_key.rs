@@ -166,31 +166,31 @@ impl Fields {
             start,
             end,
             outcome,
-            limited,
             kind,
         } = reference;
         self.text(path);
         self.number(u64::from(*start));
         self.number(u64::from(*end));
         match outcome {
-            ReferenceOutcome::Resolved(symbol) => {
+            ReferenceOutcome::Resolved { target, limit } => {
                 self.0.update([0]);
-                self.text(symbol);
+                self.text(target);
+                self.maybe(limit.map(scippy_core::Bound::code));
             }
-            ReferenceOutcome::Ambiguous(symbols) => {
+            ReferenceOutcome::Ambiguous { candidates, kind } => {
                 self.0.update([1]);
-                self.list(symbols);
+                self.list(candidates);
+                self.text(kind.code());
             }
-            ReferenceOutcome::Unresolved(reason) => {
+            ReferenceOutcome::Unresolved { reason } => {
                 self.0.update([2]);
                 self.text(reason);
             }
-            ReferenceOutcome::Bounded(bound) => {
+            ReferenceOutcome::Bounded { bound } => {
                 self.0.update([3]);
-                self.text(bound);
+                self.text(bound.code());
             }
         }
-        self.maybe(limited.map(scippy_core::Bound::code));
         self.maybe(kind.map(scippy_core::ReferenceKind::code));
     }
 

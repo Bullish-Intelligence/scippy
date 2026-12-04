@@ -419,7 +419,9 @@ fn outcomes<'a>(snapshot: &'a AnalysisSnapshot, path: &str) -> Vec<&'a Reference
 }
 
 fn target_skipped() -> ReferenceOutcome {
-    ReferenceOutcome::Unresolved("target-skipped".into())
+    ReferenceOutcome::Unresolved {
+        reason: "target-skipped".into(),
+    }
 }
 
 #[test]
@@ -463,7 +465,9 @@ fn a_note_over_the_note_limit_is_skipped_and_its_link_is_a_skipped_target() {
     assert_eq!(references.len(), 1);
     assert_eq!(
         references[0].outcome,
-        StoredOutcome::Unresolved("target-skipped".into())
+        StoredOutcome::Unresolved {
+            reason: "target-skipped".into()
+        }
     );
 }
 
@@ -503,7 +507,9 @@ fn an_alias_of_a_skipped_note_stays_missing() {
     assert_eq!(link_states(&snapshot), [("missing", "none")]);
     assert_eq!(
         outcomes(&snapshot, "Small.md"),
-        [&ReferenceOutcome::Unresolved("no-path".into())]
+        [&ReferenceOutcome::Unresolved {
+            reason: "no-path".into()
+        }]
     );
 }
 
@@ -530,8 +536,8 @@ fn a_skipped_note_takes_part_in_name_resolution_as_an_indexed_note() {
     assert_eq!(states[2], ("ambiguous", "none"));
     let small = outcomes(&snapshot, "Small.md");
     assert_eq!(small[0], &target_skipped());
-    assert!(matches!(small[1], ReferenceOutcome::Resolved(_)));
-    assert!(matches!(small[2], ReferenceOutcome::Ambiguous(c) if c.len() == 2));
+    assert!(matches!(small[1], ReferenceOutcome::Resolved { .. }));
+    assert!(matches!(small[2], ReferenceOutcome::Ambiguous { candidates: c, .. } if c.len() == 2));
 }
 
 #[test]
@@ -581,7 +587,9 @@ fn a_dangling_link_stays_missing_beside_a_skipped_note() {
     assert_eq!(
         outcomes(&snapshot, "Small.md"),
         [
-            &ReferenceOutcome::Unresolved("no-path".into()),
+            &ReferenceOutcome::Unresolved {
+                reason: "no-path".into()
+            },
             &target_skipped()
         ]
     );

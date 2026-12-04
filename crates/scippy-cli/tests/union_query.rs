@@ -144,6 +144,7 @@ fn find_references_lists_the_site_for_each_candidate_of_a_union() {
         assert_eq!(ambiguous.len(), 1, "{symbol}: {envelope:#}");
         let reference = &ambiguous[0]["reference"];
         assert_eq!(reference["outcome"], "ambiguous");
+        assert_eq!(reference["ambiguity"], "union");
         let candidates: Vec<&str> = reference["candidates"]
             .as_array()
             .unwrap()

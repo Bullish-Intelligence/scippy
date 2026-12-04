@@ -36,7 +36,7 @@ mod snapshot;
 mod source;
 
 pub use snapshot::{
-    AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
+    AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
     AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSnapshot, AnalysisSymbol,
     DeclRecord, OutlineKind, OutlineRecord, ReferenceOutcome, file_status,
 };

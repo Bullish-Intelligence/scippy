@@ -1,7 +1,8 @@
 //! The one JSON projection of a stored reference.
 //!
 //! `export` and `explain` both call [`reference_value`]. The fields that describe the outcome
-//! come from this one place: `kind`, `outcome`, `reason`, `limited`, and `candidates`. A caller
+//! come from this one place: `kind`, `outcome`, `reason`, `limited`, `candidates`, and
+//! `ambiguity`. A caller
 //! adds the fields that depend on its own place, such as `file`, `span`, and `target`.
 
 use scippy_metalayer::{ReferenceRecord, StoredOutcome, SymbolRef};
@@ -13,6 +14,7 @@ use serde_json::{Map, Value, json};
 /// - `reason` is set for `unresolved` and `bounded` only.
 /// - `limited` is the stable name of the bound that stopped the search of a resolved reference.
 ///   It is `null` when the search had no limit.
+/// - `ambiguity` is `competing` or `union` for an `ambiguous` reference, and `null` otherwise.
 /// - `candidates` holds the symbols of an `ambiguous` reference, sorted and without duplicates.
 ///   `candidate` turns one symbol into its JSON value, because each command shows a symbol in
 ///   its own form.
@@ -20,23 +22,26 @@ pub(super) fn reference_value(
     reference: &ReferenceRecord,
     candidate: fn(&SymbolRef) -> Value,
 ) -> Map<String, Value> {
-    let (outcome, reason, candidates) = match &reference.outcome {
-        StoredOutcome::Resolved(_) => ("resolved", None, Vec::new()),
-        StoredOutcome::Ambiguous(candidates) => {
+    let (outcome, reason, limited, ambiguity, candidates) = match &reference.outcome {
+        StoredOutcome::Resolved { limit, .. } => ("resolved", None, *limit, None, Vec::new()),
+        StoredOutcome::Ambiguous { candidates, kind } => {
             let mut sorted = candidates.clone();
             sorted.sort();
             sorted.dedup();
-            ("ambiguous", None, sorted)
+            ("ambiguous", None, None, Some(kind.code()), sorted)
         }
-        StoredOutcome::Unresolved(reason) => ("unresolved", Some(reason.clone()), Vec::new()),
-        StoredOutcome::Bounded(bound) => ("bounded", Some(bound.clone()), Vec::new()),
-        _ => ("unknown", None, Vec::new()),
+        StoredOutcome::Unresolved { reason } => {
+            ("unresolved", Some(reason.as_str()), None, None, Vec::new())
+        }
+        StoredOutcome::Bounded { bound } => ("bounded", Some(bound.code()), None, None, Vec::new()),
+        _ => ("unknown", None, None, None, Vec::new()),
     };
     let Value::Object(map) = json!({
         "kind": reference.kind.map(|k| k.code()),
         "outcome": outcome,
         "reason": reason,
-        "limited": reference.limited.map(|b| b.code()),
+        "limited": limited.map(|b| b.code()),
+        "ambiguity": ambiguity,
         "candidates": candidates.iter().map(candidate).collect::<Vec<_>>(),
     }) else {
         unreachable!("json! of an object is an object")

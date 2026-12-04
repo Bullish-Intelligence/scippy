@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use scippy_core::{
-    AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisOccurrence,
-    AnalysisReference, AnalysisSite, AnalysisSnapshot, AnalysisSymbol, ReferenceOutcome,
+    AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile,
+    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSnapshot, AnalysisSymbol,
+    ReferenceOutcome,
 };
 
 use crate::publish::sha256_hex;
@@ -74,7 +75,7 @@ fn canonical(layer: &Metalayer) -> Vec<String> {
         (
             "reference",
             format!(
-                "SELECT {}, start, end, kind, outcome, {}, reason, limited FROM reference x",
+                "SELECT {}, start, end, kind, outcome, {}, reason, limited, ambiguity FROM reference x",
                 path("x.file_id"),
                 sym("x.target_id")
             ),
@@ -218,8 +219,10 @@ fn an_edit_in_the_rich_fixture_publishes_incrementally_and_equals_a_full_publish
             path,
             start: 70,
             end: 71,
-            outcome: ReferenceOutcome::Resolved("g brand.new.".into()),
-            limited: None,
+            outcome: ReferenceOutcome::Resolved {
+                target: "g brand.new.".into(),
+                limit: None,
+            },
             kind: None,
         });
         assert!(publish_and_compare(&mut layer, &edit, name));
@@ -452,26 +455,34 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
             };
             let (start, end) = (at, at + 4);
             at += 10;
+            let mut limit = None;
+            if r.kind == 1 && r.target.is_some() {
+                limit = Some(Bound::Work);
+                s.analysis_exact = false;
+            }
             let outcome = match r.kind {
-                0 | 1 => ReferenceOutcome::Resolved(target.into()),
-                2 => ReferenceOutcome::Ambiguous(vec![
-                    POOL[n % 5].into(),
-                    POOL[(n + 1) % 5].into(),
-                    target.into(),
-                ]),
-                3 => ReferenceOutcome::Unresolved("no-path".into()),
-                _ => ReferenceOutcome::Bounded("work".into()),
+                0 | 1 => ReferenceOutcome::Resolved {
+                    target: target.into(),
+                    limit,
+                },
+                2 => ReferenceOutcome::Ambiguous {
+                    candidates: vec![POOL[n % 5].into(), POOL[(n + 1) % 5].into(), target.into()],
+                    kind: if n % 2 == 0 {
+                        AmbiguityKind::Union
+                    } else {
+                        AmbiguityKind::Competing
+                    },
+                },
+                3 => ReferenceOutcome::Unresolved {
+                    reason: "no-path".into(),
+                },
+                _ => ReferenceOutcome::Bounded { bound: Bound::Work },
             };
-            if matches!(outcome, ReferenceOutcome::Bounded(_)) {
+            if matches!(outcome, ReferenceOutcome::Bounded { .. }) {
                 s.analysis_exact = false;
                 s.bounded_references += 1;
             }
-            let mut limited = None;
-            if r.kind == 1 && r.target.is_some() {
-                limited = Some(Bound::Work);
-                s.analysis_exact = false;
-            }
-            if matches!(outcome, ReferenceOutcome::Resolved(_)) {
+            if matches!(outcome, ReferenceOutcome::Resolved { .. }) {
                 d.occurrences.push(AnalysisOccurrence {
                     start,
                     end,
@@ -484,7 +495,6 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
                 start,
                 end,
                 outcome,
-                limited,
                 kind: None,
             });
             if n % 3 == 0 {
@@ -778,8 +788,10 @@ fn a_failed_incremental_publish_keeps_the_previous_revision() {
         path: "none.py".into(),
         start: 0,
         end: 1,
-        outcome: ReferenceOutcome::Resolved("g p.a.".into()),
-        limited: None,
+        outcome: ReferenceOutcome::Resolved {
+            target: "g p.a.".into(),
+            limit: None,
+        },
         kind: None,
     });
     assert!(layer.publish(&bad, &PublishOptions::default()).is_err());
