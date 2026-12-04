@@ -22,7 +22,7 @@
   "input_complete": false,
   "analysis_exact": true,
   "position_encoding": "utf8-byte",
-  "schema_version": 16,
+  "schema_version": 17,
   "value": {
     "file": {
       "path": "pkg/child.py",
@@ -70,6 +70,7 @@
           "outcome": "resolved",
           "reason": null,
           "limited": null,
+          "ambiguity": null,
           "candidates": []
         }
       },
@@ -87,6 +88,7 @@
           "outcome": "resolved",
           "reason": null,
           "limited": null,
+          "ambiguity": null,
           "candidates": []
         }
       }

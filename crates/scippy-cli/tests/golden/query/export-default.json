@@ -22,7 +22,7 @@
   "input_complete": true,
   "analysis_exact": true,
   "position_encoding": "utf8-byte",
-  "schema_version": 16,
+  "schema_version": 17,
   "value": {
     "files": [
       {
@@ -646,6 +646,7 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
+        "ambiguity": null,
         "reason": "no-path",
         "limited": null
       },
@@ -659,6 +660,7 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
+        "ambiguity": null,
         "reason": "no-declaration",
         "limited": null
       },
@@ -672,6 +674,7 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
+        "ambiguity": null,
         "reason": "no-path",
         "limited": null
       },
@@ -685,6 +688,7 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
+        "ambiguity": null,
         "reason": "no-path",
         "limited": null
       },
@@ -698,6 +702,7 @@
         "outcome": "resolved",
         "target": "scippy python python-stdlib typeshed-4ffed0c5d617 builtins/int#",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -711,6 +716,7 @@
         "outcome": "resolved",
         "target": "scippy python python-stdlib typeshed-4ffed0c5d617 builtins/int#",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -724,6 +730,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#norm().(self)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -737,6 +744,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#x.",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -750,6 +758,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#norm().(self)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -763,6 +772,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#y.",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -776,6 +786,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/Point#norm().(scale)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -789,6 +800,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/greet().(name)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -802,6 +814,7 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
+        "ambiguity": null,
         "reason": "no-path",
         "limited": null
       },
@@ -815,6 +828,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/greet().(loud)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -828,6 +842,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/extras/greet().(name)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -841,6 +856,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#__init__().(self)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -854,6 +870,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -867,6 +884,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#__init__().(self)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -880,6 +898,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#label.",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -893,6 +912,7 @@
         "outcome": "resolved",
         "target": "scippy python python-stdlib typeshed-4ffed0c5d617 builtins/property#",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -906,6 +926,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().(self)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -919,6 +940,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#_value.",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -932,6 +954,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -945,6 +968,7 @@
         "outcome": "unresolved",
         "target": null,
         "candidates": [],
+        "ambiguity": null,
         "reason": "no-path",
         "limited": null
       },
@@ -958,6 +982,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().(self)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -971,6 +996,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#_value.",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -984,6 +1010,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().(value)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -997,6 +1024,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#reset().(self)",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -1010,6 +1038,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#label.",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -1023,6 +1052,7 @@
         "outcome": "resolved",
         "target": "local 0",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -1036,6 +1066,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/outer().",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -1049,6 +1080,7 @@
         "outcome": "resolved",
         "target": "scippy python python-stdlib typeshed-4ffed0c5d617 builtins/staticmethod#",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       },
@@ -1062,6 +1094,7 @@
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/wrapper().",
         "candidates": [],
+        "ambiguity": null,
         "reason": null,
         "limited": null
       }
