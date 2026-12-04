@@ -10,10 +10,10 @@ use protobuf::Message;
 use scip::types::{Index, SymbolRole};
 use scippy_core::{
     DeclKind, Descriptor, Engine, ExternalIdentity, Identity, IndexReport, IndexRequest,
-    LanguagePack, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeOutput,
-    NativeReference, NativeTarget, Package, PrepareError, PreparedPack, PreparedWorkspace,
-    ProjectModel, ProjectRelativePath, Reach, ReferenceRole, RootMode, ScippyError, Scope,
-    SymbolKind, VirtualSymbol, analyze, write_scip,
+    LanguagePack, MultiTargetStats, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput,
+    NativeOutput, NativeReference, NativeTarget, Package, PrepareError, PreparedPack,
+    PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, ReferenceRole,
+    RootMode, ScippyError, Scope, SymbolKind, VirtualSymbol, analyze, write_scip,
 };
 
 /// Analyze, encode, and write the SCIP file: what a publication does without a database.
@@ -59,6 +59,10 @@ impl ProjectModel for Model {
             display_name: d.name.clone(),
         }
     }
+    /// The pack refuses a declaration named `secret` as the target of any reference.
+    fn accepts_target(&self, _: ReferenceKind, _: &[Scope], _: &[Scope], d: &Scope) -> bool {
+        d.name != "secret"
+    }
 }
 
 impl LanguagePack for Fake {
@@ -88,6 +92,17 @@ impl PreparedPack for FakePrepared {
         for source in input.sources {
             let mut references = Vec::new();
             let mut declarations = Vec::new();
+            // The span of each declaration of the document, by name, for the lines that name one.
+            let mut spans: Vec<(&str, (u32, u32))> = Vec::new();
+            let mut at = 0u32;
+            for line in source.text.lines() {
+                let len = line.len() as u32;
+                if let Some(name) = line.strip_prefix("decl ") {
+                    spans.push((name, (at, at + len)));
+                }
+                at += len + 1;
+            }
+            let span_of = |name: &str| spans.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
             let mut at = 0u32;
             for line in source.text.lines() {
                 let len = line.len() as u32;
@@ -95,6 +110,53 @@ impl PreparedPack for FakePrepared {
                 at += len + 1;
                 let mut parts = line.split(' ');
                 match (parts.next(), parts.next()) {
+                    // `local <name>`: a reference to a declaration of the same document.
+                    (Some("local"), Some(name)) => references.push(NativeReference {
+                        span,
+                        role: ReferenceRole::Reference,
+                        targets: span_of(name)
+                            .map(|s| vec![NativeTarget::Declaration(source.path.clone(), s)])
+                            .unwrap_or_default(),
+                        target_skipped: false,
+                    }),
+                    // `skip <name>`: the pack skipped the target file. It gives no target.
+                    (Some("skip"), Some(_)) => references.push(NativeReference {
+                        span,
+                        role: ReferenceRole::Reference,
+                        targets: Vec::new(),
+                        target_skipped: true,
+                    }),
+                    // `lost <name>`: a target span that no declaration claims.
+                    (Some("lost"), Some(_)) => references.push(NativeReference {
+                        span,
+                        role: ReferenceRole::Reference,
+                        targets: vec![NativeTarget::Declaration(source.path.clone(), (500, 501))],
+                        target_skipped: false,
+                    }),
+                    // `both <name>`: two targets, a declaration and a file.
+                    (Some("both"), Some(name)) => references.push(NativeReference {
+                        span,
+                        role: ReferenceRole::Reference,
+                        targets: span_of(name)
+                            .into_iter()
+                            .map(|s| NativeTarget::Declaration(source.path.clone(), s))
+                            .chain([NativeTarget::Declaration(
+                                ProjectRelativePath::new("b.txt").unwrap(),
+                                (0, 0),
+                            )])
+                            .collect(),
+                        target_skipped: false,
+                    }),
+                    // `deny <name>`: a reference to the declaration `secret` of `b.txt`, which the pack refuses.
+                    (Some("deny"), Some(_)) => references.push(NativeReference {
+                        span,
+                        role: ReferenceRole::Reference,
+                        targets: vec![NativeTarget::Declaration(
+                            ProjectRelativePath::new("b.txt").unwrap(),
+                            (0, 11),
+                        )],
+                        target_skipped: false,
+                    }),
                     (Some("decl"), Some(name)) => declarations.push(NativeDeclaration {
                         span,
                         name: name.to_string(),
@@ -238,4 +300,70 @@ fn a_native_pack_declares_resolves_and_gets_external_and_stub_symbols() {
     let stub = doc("readme.png");
     assert_eq!(stub.language, "");
     assert_eq!(stub.occurrences.len(), 1);
+}
+
+/// The sorted trace lines of a native run, and its report.
+fn traced(dir: &Path) -> (IndexReport, Vec<String>) {
+    let mut request = IndexRequest::new(dir, dir.join("out.scip"));
+    request.trace = Some(dir.join("trace.txt"));
+    let report = index_to_file(&request, &[&Fake]).unwrap();
+    let trace = std::fs::read_to_string(dir.join("trace.txt")).unwrap();
+    (report, trace.lines().map(str::to_owned).collect())
+}
+
+/// The native reference outcomes, the report counters, and the trace lines.
+///
+/// The references are: an exact local target, a file target, a virtual target, a skipped target,
+/// an unresolved reference, a target that joins no declaration, a refused declaration, and a
+/// reference with two targets.
+///
+/// A native reference has no raw ends. It adds no multi-target statistic and no unjoined end. Its
+/// trace line has no `ends`, `shadowed`, or `unjoined` field. This is the D11 change of step M.
+#[test]
+fn native_outcomes_counters_and_trace_lines_are_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.txt"),
+        "decl head\nlocal head\nref b\ntag urgent\nskip gone\nref missing\nlost x\ndeny x\nboth head\n",
+    )
+    .unwrap();
+    // `deny` targets the declaration `secret`, at the span (0, 11).
+    std::fs::write(dir.path().join("b.txt"), "decl secret\n").unwrap();
+    let (report, trace) = traced(dir.path());
+    // An exact local target, a file target, and a virtual target resolve.
+    assert_eq!(report.references_resolved, 3);
+    assert_eq!(report.references_external, 1);
+    assert_eq!(report.references_ambiguous, 1);
+    // A skipped target, an unresolved reference, a lost target, and a refused target.
+    assert_eq!(report.references_unresolved, 4);
+    let reasons: Vec<_> = report.unresolved_reasons.iter().collect();
+    assert_eq!(
+        reasons,
+        [
+            (&"no-declaration", &1),
+            (&"no-path", &1),
+            (&"not-targetable", &1),
+            (&"target-skipped", &1),
+        ]
+    );
+    // D11: a native reference counts no multi-target statistic and no unjoined end.
+    assert_eq!(report.multi_target, MultiTargetStats::default());
+    assert!(report.unjoined_end_kinds.is_empty());
+    // Before step M each line ended `ends=N shadowed=0 joined=J unjoined=[..] targets=[..]`.
+    let head = "scippy fake p . `a.txt`/head.";
+    let file_b = "scippy fake p . `b.txt`/";
+    assert_eq!(
+        trace,
+        [
+            format!("a.txt:2:0\tresolved\t{head}\tjoined=1 targets=[a.txt:0]"),
+            format!("a.txt:3:0\tresolved\t{file_b}\tjoined=1 targets=[b.txt:0]"),
+            "a.txt:4:0\tresolved\tscippy fake tags . urgent/\tjoined=0 targets=[~<virtual>:0]"
+                .to_owned(),
+            "a.txt:5:0\tunresolved\ttarget-skipped\tjoined=0 targets=[]".to_owned(),
+            "a.txt:6:0\tunresolved\tno-path\tjoined=0 targets=[]".to_owned(),
+            "a.txt:7:0\tunresolved\tno-declaration\tjoined=0 targets=[]".to_owned(),
+            "a.txt:8:0\tunresolved\tnot-targetable\tjoined=0 targets=[]".to_owned(),
+            format!("a.txt:9:0\tambiguous\t{head} | {file_b}\tjoined=2 targets=[a.txt:0,b.txt:0]"),
+        ]
+    );
 }

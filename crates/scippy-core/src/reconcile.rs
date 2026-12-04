@@ -117,6 +117,28 @@ impl<'a> Targeting<'a> {
         }
     }
 
+    /// Drop each joined candidate that the language pack refuses as the target of a reference of
+    /// this kind. Return the count of dropped candidates. `place` gives the place of a candidate.
+    pub fn refuse<T>(
+        &self,
+        declarations: &DeclarationIndex,
+        reference: &SourceAnchor,
+        kind: ReferenceKind,
+        joined: &mut Vec<T>,
+        place: impl Fn(&T) -> &Place,
+    ) -> usize {
+        let before = joined.len();
+        if let Some(model) = self.model.filter(|_| !joined.is_empty()) {
+            let from = self.enclosing(reference.start_byte, reference.end_byte);
+            joined.retain(|candidate| {
+                declarations
+                    .entry(place(candidate))
+                    .is_none_or(|e| model.accepts_target(kind, &from, &e.scopes, &e.declaration))
+            });
+        }
+        before - joined.len()
+    }
+
     /// The containers that enclose the span, from the outermost to the innermost.
     fn enclosing(&self, start: u32, end: u32) -> Vec<Scope> {
         self.containers
@@ -206,36 +228,154 @@ fn test_scope() -> Scope {
     }
 }
 
-/// One reference location after the merge of its reference nodes.
+/// The outcome part of a reconciled reference. Both engines fill it.
 #[derive(Debug)]
-pub(crate) struct Reconciled {
-    pub reference: SourceAnchor,
-    /// How the reference names its target in the source.
-    pub kind: ReferenceKind,
+pub(crate) struct Resolution {
+    /// The target, the candidates, or the reason that the reference has none.
     pub outcome: BindingOutcome,
     /// The bound that stopped the search of a resolved reference. The nearest-binding rule kept
     /// the result, but the search did not find every end. It is `None` for any other outcome.
     pub limited: Option<Bound>,
+    /// True when the outcome is `Ambiguous` and the candidates are a true union: members of
+    /// classes with no inheritance relation. The finishing stage sets it, after it has read the
+    /// classes of every document. The index then holds one occurrence for each candidate.
+    pub union: bool,
+    /// Joined declarations in the project that the rules before the outcome left, counted by
+    /// anchor.
+    pub joined: usize,
+    /// Joined declarations that the language pack refused for the kind of the reference.
+    pub refused: usize,
+    /// The deciding declarations as `file:start`, for the trace. An external one has the prefix
+    /// `~`.
+    pub targets: Vec<String>,
+}
+
+/// The Stack Graphs part of a reconciled reference: the raw ends of the search.
+/// A native reference has no paths and no such part.
+#[derive(Debug)]
+pub(crate) struct GraphEnds {
     /// Distinct ends of the merged search.
     pub ends: usize,
     /// Ends that only shadowed paths reach. The reconciler ignores them.
     pub shadowed: usize,
     /// Ends in an external asset, such as the builtins.
     pub outside: usize,
-    /// Ends in the project that joined to a declaration, counted by anchor.
-    pub joined: usize,
     /// Joined ends that the nearest-binding rule dropped.
     pub value_flow_dropped: usize,
-    /// Joined ends that the language pack refused for the kind of the reference.
-    pub refused: usize,
     /// The ends that joined no declaration, as `syntax_type` or `-`.
     pub unjoined: Vec<String>,
-    /// The joined declarations as `file:start`, for the trace. An external end has the prefix `~`.
-    pub targets: Vec<String>,
-    /// True when the outcome is `Ambiguous` and the candidates are a true union: members of
-    /// classes with no inheritance relation. The finishing stage sets it, after it has read the
-    /// classes of every document. The index then holds one occurrence for each candidate.
-    pub union: bool,
+}
+
+/// One reference location after the merge of its reference nodes.
+/// It is the contract of both engines.
+#[derive(Debug)]
+pub(crate) struct Reconciled {
+    pub reference: SourceAnchor,
+    /// How the reference names its target in the source.
+    pub kind: ReferenceKind,
+    pub resolution: Resolution,
+    /// The raw ends. `None` for a native reference.
+    pub graph: Option<GraphEnds>,
+}
+
+/// What the rules before the outcome found for one reference.
+pub(crate) struct Evidence {
+    /// The search found at least one end, or the pack gave at least one target.
+    pub found: bool,
+    /// The count of joined declarations that the language pack refused.
+    pub refused: usize,
+    /// The count of joined declarations in the project, before the path rules.
+    pub joined: usize,
+    /// The bound that stopped the search.
+    pub bound: Option<Bound>,
+    /// The path rules found a nearest binding for a plain name.
+    pub nearest: bool,
+}
+
+/// Decide the outcome of one reference from its joined candidates. Both engines call it.
+///
+/// - A declaration of the project shadows a declaration of an external asset.
+/// - A document-local symbol is foreign in any other document.
+/// - A reference at the span of its own declaration names that declaration.
+/// - A bound makes the outcome `Bounded`, unless the nearest binding is exact.
+pub(crate) fn decide(
+    declarations: &DeclarationIndex,
+    reference: &SourceAnchor,
+    candidates: &[(&Place, &SymbolId)],
+    evidence: Evidence,
+) -> Resolution {
+    let Evidence {
+        found,
+        refused,
+        joined,
+        bound,
+        nearest,
+    } = evidence;
+    let in_project = candidates.iter().any(|(place, _)| !place.external);
+    let mut usable: BTreeSet<SymbolId> = BTreeSet::new();
+    let mut foreign = false;
+    let mut targets = Vec::new();
+    for (place, symbol) in candidates.iter().filter(|(p, _)| p.external != in_project) {
+        targets.push(format!(
+            "{}{}:{}",
+            if place.external { "~" } else { "" },
+            place.anchor.path.as_str(),
+            place.anchor.start_byte
+        ));
+        // A document-local symbol is valid only in the document that declares it.
+        if symbol.is_local() && place.anchor.path != reference.path {
+            foreign = true;
+        } else {
+            usable.insert((*symbol).clone());
+        }
+    }
+
+    // A bound stops the search before it has found every end. The kind of limit does not
+    // matter: work, queue length, and arena cells all stop the search early. A plain name
+    // that already has a nearest binding in this document keeps that result. The oracle
+    // runs show that these results are as exact as the unbounded ones. A rebind that reads
+    // itself, as in `left, right = f(left, right)`, reaches a bound often. A panic
+    // (`Failed`) gives no such guarantee, so it stays bounded.
+    let keeps_nearest = |bound: Bound| {
+        matches!(bound, Bound::Work | Bound::QueueLength | Bound::ArenaCells)
+            && nearest
+            && usable.len() == 1
+            && !foreign
+            && candidates
+                .iter()
+                .all(|(place, _)| !place.external && place.anchor.path == reference.path)
+    };
+
+    let own = declarations.project.get(reference).map(|e| &e.symbol);
+    let outcome = if let Some(own) = own {
+        BindingOutcome::Resolved(own.clone())
+    } else if let Some(bound) = bound.filter(|b| !keeps_nearest(*b)) {
+        BindingOutcome::Bounded(bound)
+    } else if !found {
+        BindingOutcome::Unresolved(UnresolvedReason::NoPath)
+    } else if candidates.is_empty() && refused > 0 {
+        BindingOutcome::Unresolved(UnresolvedReason::NotTargetable)
+    } else if candidates.is_empty() {
+        BindingOutcome::Unresolved(UnresolvedReason::NoDeclaration)
+    } else if usable.is_empty() {
+        BindingOutcome::Unresolved(UnresolvedReason::NotAddressable)
+    } else if usable.len() == 1 && !foreign {
+        BindingOutcome::Resolved(usable.into_iter().next().expect("one symbol"))
+    } else {
+        BindingOutcome::Ambiguous(usable.into_iter().collect())
+    };
+    let limited = match outcome {
+        BindingOutcome::Resolved(_) if own.is_none() => bound,
+        _ => None,
+    };
+    Resolution {
+        outcome,
+        limited,
+        union: false,
+        joined,
+        refused,
+        targets,
+    }
 }
 
 fn end_has_declaration(declarations: &DeclarationIndex, place: &Place) -> bool {
@@ -336,16 +476,7 @@ pub(crate) fn reconcile(
                 }
             }
             // The language pack can refuse a declaration for this kind of reference.
-            let before = joined.len();
-            if let Some(model) = targeting.model.filter(|_| !joined.is_empty()) {
-                let from = targeting.enclosing(reference.start_byte, reference.end_byte);
-                joined.retain(|(_, place, _)| {
-                    declarations.entry(place).is_none_or(|e| {
-                        model.accepts_target(kind, &from, &e.scopes, &e.declaration)
-                    })
-                });
-            }
-            let refused = before - joined.len();
+            let refused = targeting.refuse(declarations, &reference, kind, &mut joined, |j| j.1);
             let outside = groups
                 .iter()
                 .filter(|g| g.place.is_some_and(|p| p.external))
@@ -399,79 +530,33 @@ pub(crate) fn reconcile(
                 (nearest, dropped)
             };
 
-            // A definition in the project shadows a definition of an external asset.
-            let in_project = kept.iter().any(|(_, place, _)| !place.external);
-            let mut usable: BTreeSet<SymbolId> = BTreeSet::new();
-            let mut foreign = false;
-            let mut targets = Vec::new();
-            for (_, place, symbol) in kept.iter().filter(|(_, p, _)| p.external != in_project) {
-                targets.push(format!(
-                    "{}{}:{}",
-                    if place.external { "~" } else { "" },
-                    place.anchor.path.as_str(),
-                    place.anchor.start_byte
-                ));
-                // A document-local symbol is valid only in the document that declares it.
-                if symbol.is_local() && place.anchor.path != reference.path {
-                    foreign = true;
-                } else {
-                    usable.insert((*symbol).clone());
-                }
-            }
-
-            // A bound stops the search before it has found every end. The kind of limit does not
-            // matter: work, queue length, and arena cells all stop the search early. A plain name
-            // that already has a nearest binding in this document keeps that result. The oracle
-            // runs show that these results are as exact as the unbounded ones. A rebind that reads
-            // itself, as in `left, right = f(left, right)`, reaches a bound often. A panic
-            // (`Failed`) gives no such guarantee, so it stays bounded.
-            let keeps_nearest = |bound: Bound| {
-                matches!(bound, Bound::Work | Bound::QueueLength | Bound::ArenaCells)
-                    && had_nearest
-                    && !through_value
-                    && usable.len() == 1
-                    && !foreign
-                    && kept
-                        .iter()
-                        .all(|(_, place, _)| !place.external && place.anchor.path == reference.path)
-            };
-
-            let own = declarations.project.get(&reference).map(|e| &e.symbol);
-            let outcome = if let Some(own) = own {
-                BindingOutcome::Resolved(own.clone())
-            } else if let Some(bound) = bound.filter(|b| !keeps_nearest(*b)) {
-                BindingOutcome::Bounded(bound)
-            } else if groups.is_empty() {
-                BindingOutcome::Unresolved(UnresolvedReason::NoPath)
-            } else if joined.is_empty() && refused > 0 {
-                BindingOutcome::Unresolved(UnresolvedReason::NotTargetable)
-            } else if joined.is_empty() {
-                BindingOutcome::Unresolved(UnresolvedReason::NoDeclaration)
-            } else if usable.is_empty() {
-                BindingOutcome::Unresolved(UnresolvedReason::NotAddressable)
-            } else if usable.len() == 1 && !foreign {
-                BindingOutcome::Resolved(usable.into_iter().next().expect("one symbol"))
-            } else {
-                BindingOutcome::Ambiguous(usable.into_iter().collect())
-            };
-            let limited = match outcome {
-                BindingOutcome::Resolved(_) if own.is_none() => bound,
-                _ => None,
-            };
+            let candidates: Vec<(&Place, &SymbolId)> = kept
+                .iter()
+                .map(|(_, place, symbol)| (*place, *symbol))
+                .collect();
+            let resolution = decide(
+                declarations,
+                &reference,
+                &candidates,
+                Evidence {
+                    found: !groups.is_empty(),
+                    refused,
+                    joined: project_joined,
+                    bound,
+                    nearest: had_nearest && !through_value,
+                },
+            );
             Reconciled {
                 reference,
                 kind,
-                outcome,
-                limited,
-                ends: groups.len(),
-                shadowed,
-                outside,
-                joined: project_joined,
-                value_flow_dropped,
-                refused,
-                unjoined,
-                targets,
-                union: false,
+                resolution,
+                graph: Some(GraphEnds {
+                    ends: groups.len(),
+                    shadowed,
+                    outside,
+                    value_flow_dropped,
+                    unjoined,
+                }),
             }
         })
         .collect()
@@ -562,6 +647,7 @@ mod tests {
             &Targeting::accept_all(),
         )
         .remove(0)
+        .resolution
         .outcome
     }
 
@@ -592,9 +678,9 @@ mod tests {
             &Targeting::accept_all(),
         );
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].outcome, BindingOutcome::Resolved(sym(0)));
-        assert_eq!(all[0].ends, 2);
-        assert_eq!(all[0].joined, 1);
+        assert_eq!(all[0].resolution.outcome, BindingOutcome::Resolved(sym(0)));
+        assert_eq!(all[0].graph.as_ref().unwrap().ends, 2);
+        assert_eq!(all[0].resolution.joined, 1);
     }
 
     #[test]
@@ -630,6 +716,7 @@ mod tests {
                 &Targeting::accept_all(),
             )
             .remove(0)
+            .resolution
             .outcome
         };
         // A plain reference sees two definitions of other symbols on each path.
@@ -674,6 +761,7 @@ mod tests {
                 &Targeting::accept_all(),
             )
             .remove(0)
+            .resolution
             .outcome
         };
         let echoed = |store: (&str, u32)| RawEnd {
@@ -757,6 +845,7 @@ mod tests {
                 &Targeting::accept_all(),
             )
             .remove(0)
+            .resolution
             .outcome
         };
         let nearest = || end("a.py", 0, None);
@@ -811,12 +900,12 @@ mod tests {
             .remove(0)
         };
         let kept = run(Some(Bound::Work));
-        assert_eq!(kept.outcome, BindingOutcome::Resolved(sym(0)));
-        assert_eq!(kept.limited, Some(Bound::Work));
+        assert_eq!(kept.resolution.outcome, BindingOutcome::Resolved(sym(0)));
+        assert_eq!(kept.resolution.limited, Some(Bound::Work));
         // An exact search has no mark.
         let exact = run(None);
-        assert_eq!(exact.outcome, BindingOutcome::Resolved(sym(0)));
-        assert_eq!(exact.limited, None);
+        assert_eq!(exact.resolution.outcome, BindingOutcome::Resolved(sym(0)));
+        assert_eq!(exact.resolution.limited, None);
     }
 
     #[test]
@@ -838,13 +927,16 @@ mod tests {
         };
         for bound in [Bound::QueueLength, Bound::ArenaCells] {
             let kept = run(bound);
-            assert_eq!(kept.outcome, BindingOutcome::Resolved(sym(0)));
-            assert_eq!(kept.limited, Some(bound));
+            assert_eq!(kept.resolution.outcome, BindingOutcome::Resolved(sym(0)));
+            assert_eq!(kept.resolution.limited, Some(bound));
         }
         // A panic gives no result.
         let failed = run(Bound::Failed);
-        assert_eq!(failed.outcome, BindingOutcome::Bounded(Bound::Failed));
-        assert_eq!(failed.limited, None);
+        assert_eq!(
+            failed.resolution.outcome,
+            BindingOutcome::Bounded(Bound::Failed)
+        );
+        assert_eq!(failed.resolution.limited, None);
     }
 
     #[test]
@@ -922,6 +1014,7 @@ mod tests {
             &Targeting::accept_all(),
         )
         .remove(0)
+        .resolution
         .outcome
     }
 
@@ -1071,8 +1164,8 @@ mod tests {
             &HashSet::new(),
             &Targeting::accept_all(),
         );
-        assert_eq!(all[0].outcome, BindingOutcome::Resolved(sym(0)));
-        assert_eq!(all[0].outside, 1);
+        assert_eq!(all[0].resolution.outcome, BindingOutcome::Resolved(sym(0)));
+        assert_eq!(all[0].graph.as_ref().unwrap().outside, 1);
     }
 
     #[test]
@@ -1173,20 +1266,23 @@ mod tests {
     fn the_pack_can_drop_an_end_for_a_plain_reference() {
         let ends = vec![end("a.py", 0, None), end("a.py", 10, None)];
         let one = refusing_outcome(ends.clone(), &HashSet::new());
-        assert_eq!(one.outcome, BindingOutcome::Resolved(sym(1)));
-        assert_eq!(one.refused, 1);
+        assert_eq!(one.resolution.outcome, BindingOutcome::Resolved(sym(1)));
+        assert_eq!(one.resolution.refused, 1);
         // A member reference is not refused. Both ends stay.
         let members = HashSet::from([(50, 53)]);
         let two = refusing_outcome(ends, &members);
-        assert_eq!(two.outcome, BindingOutcome::Ambiguous(vec![sym(0), sym(1)]));
-        assert_eq!(two.refused, 0);
+        assert_eq!(
+            two.resolution.outcome,
+            BindingOutcome::Ambiguous(vec![sym(0), sym(1)])
+        );
+        assert_eq!(two.resolution.refused, 0);
     }
 
     #[test]
     fn a_reference_whose_every_end_is_refused_has_no_target() {
         let one = refusing_outcome(vec![end("a.py", 0, None)], &HashSet::new());
         assert_eq!(
-            one.outcome,
+            one.resolution.outcome,
             BindingOutcome::Unresolved(UnresolvedReason::NotTargetable)
         );
     }

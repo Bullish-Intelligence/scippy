@@ -251,14 +251,14 @@ pub struct AnalysisReference {
 impl AnalysisReference {
     /// `native` is true for a reference that a native pack gave.
     pub(crate) fn from_reconciled(r: &Reconciled, native: bool) -> Self {
-        let outcome = match &r.outcome {
+        let outcome = match &r.resolution.outcome {
             BindingOutcome::Resolved(s) => ReferenceOutcome::Resolved {
                 target: s.as_str().to_owned(),
-                limit: r.limited,
+                limit: r.resolution.limited,
             },
             BindingOutcome::Ambiguous(s) => ReferenceOutcome::Ambiguous {
                 candidates: s.iter().map(|s| s.as_str().to_owned()).collect(),
-                kind: if r.union {
+                kind: if r.resolution.union {
                     AmbiguityKind::Union
                 } else {
                     AmbiguityKind::Competing

@@ -75,7 +75,7 @@ pub(super) fn record_inheritance(
     }
     let resolved: HashMap<(u32, u32), &SymbolId> = reconciled
         .iter()
-        .filter_map(|r| match &r.outcome {
+        .filter_map(|r| match &r.resolution.outcome {
             BindingOutcome::Resolved(symbol) => {
                 Some(((r.reference.start_byte, r.reference.end_byte), symbol))
             }
@@ -114,12 +114,12 @@ pub(super) fn record_inheritance(
 /// of every document are in `inheritance`: a candidate can belong to a class of another document.
 pub(super) fn mark_unions(reconciled: &mut [Reconciled], inheritance: &Inheritance) {
     for r in reconciled {
-        if let BindingOutcome::Ambiguous(candidates) = &r.outcome {
+        if let BindingOutcome::Ambiguous(candidates) = &r.resolution.outcome {
             if let Some(pick) = inheritance.pick_attribute(candidates) {
-                r.outcome = BindingOutcome::Resolved(pick);
+                r.resolution.outcome = BindingOutcome::Resolved(pick);
                 continue;
             }
-            r.union = inheritance.is_union(candidates);
+            r.resolution.union = inheritance.is_union(candidates);
         }
     }
 }
@@ -141,7 +141,7 @@ pub(super) fn order_by_mro(
         if r.kind != ReferenceKind::Member {
             continue;
         }
-        let candidates: Vec<SymbolId> = match &r.outcome {
+        let candidates: Vec<SymbolId> = match &r.resolution.outcome {
             BindingOutcome::Resolved(symbol) => vec![symbol.clone()],
             BindingOutcome::Ambiguous(candidates) => candidates.clone(),
             _ => continue,
@@ -155,7 +155,7 @@ pub(super) fn order_by_mro(
                 .map(|c| &c.symbol)
                 .filter(|s| own && !s.is_local());
         if let Some(chosen) = inheritance.select(&candidates, enclosing, &is_external) {
-            r.outcome = BindingOutcome::Resolved(chosen);
+            r.resolution.outcome = BindingOutcome::Resolved(chosen);
         }
     }
 }
@@ -173,27 +173,32 @@ pub(super) fn lose(report: &mut IndexReport, path: &ProjectRelativePath, reason:
 }
 
 pub(super) fn count(report: &mut IndexReport, r: &Reconciled) {
-    for kind in &r.unjoined {
+    // A native reference has no raw ends, so it has no multi-target statistics.
+    let graph = r.graph.as_ref();
+    for kind in graph.map(|g| g.unjoined.as_slice()).unwrap_or_default() {
         *report.unjoined_end_kinds.entry(kind.clone()).or_default() += 1;
     }
-    let multi = r.ends + r.shadowed >= 2;
+    let (ends, shadowed, outside, value_flow_dropped) = graph.map_or((0, 0, 0, 0), |g| {
+        (g.ends, g.shadowed, g.outside, g.value_flow_dropped)
+    });
+    let multi = ends + shadowed >= 2;
     let stats: &mut MultiTargetStats = &mut report.multi_target;
     if multi {
         stats.raw += 1;
     }
-    match &r.outcome {
+    match &r.resolution.outcome {
         BindingOutcome::Resolved(_) => {
             report.references_resolved += 1;
             if multi {
-                if r.shadowed > 0 {
+                if shadowed > 0 {
                     stats.shadow_filtered += 1;
-                } else if r.refused > 0 {
+                } else if r.resolution.refused > 0 {
                     stats.pack_refused += 1;
-                } else if r.value_flow_dropped > 0 {
+                } else if value_flow_dropped > 0 {
                     stats.nearest_binding += 1;
-                } else if r.joined == 1 && r.outside > 0 {
+                } else if r.resolution.joined == 1 && outside > 0 {
                     stats.builtin_shadow += 1;
-                } else if r.joined == 1 {
+                } else if r.resolution.joined == 1 {
                     stats.alias_collapsed += 1;
                 } else {
                     stats.same_symbol += 1;
@@ -202,7 +207,7 @@ pub(super) fn count(report: &mut IndexReport, r: &Reconciled) {
         }
         BindingOutcome::Ambiguous(_) => {
             report.references_ambiguous += 1;
-            if r.union {
+            if r.resolution.union {
                 report.references_union += 1;
             }
             if multi {
@@ -250,11 +255,15 @@ pub(super) fn trace_line(lines: &LineIndex, r: &Reconciled) -> String {
         Ok(range) => format!("{}:{}", range.start_line + 1, range.start_character),
         Err(_) => format!("byte {}", r.reference.start_byte),
     };
-    let detail = match &r.outcome {
+    let detail = match &r.resolution.outcome {
         BindingOutcome::Resolved(symbol) => format!("resolved\t{}", symbol.as_str()),
         BindingOutcome::Ambiguous(symbols) => format!(
             "{}\t{}",
-            if r.union { "union" } else { "ambiguous" },
+            if r.resolution.union {
+                "union"
+            } else {
+                "ambiguous"
+            },
             symbols
                 .iter()
                 .map(SymbolId::as_str)
@@ -264,15 +273,24 @@ pub(super) fn trace_line(lines: &LineIndex, r: &Reconciled) -> String {
         BindingOutcome::Unresolved(reason) => format!("unresolved\t{}", reason_code(*reason)),
         BindingOutcome::Bounded(bound) => format!("bounded\t{}", bound.code()),
     };
-    format!(
-        "{}:{at}\t{detail}\tends={} shadowed={} joined={} unjoined=[{}] targets=[{}]",
-        r.reference.path.as_str(),
-        r.ends,
-        r.shadowed,
-        r.joined,
-        r.unjoined.join(","),
-        r.targets.join(",")
-    )
+    let joined = &r.resolution;
+    let rest = match &r.graph {
+        Some(g) => format!(
+            "ends={} shadowed={} joined={} unjoined=[{}] targets=[{}]",
+            g.ends,
+            g.shadowed,
+            joined.joined,
+            g.unjoined.join(","),
+            joined.targets.join(",")
+        ),
+        // A native reference has no raw ends.
+        None => format!(
+            "joined={} targets=[{}]",
+            joined.joined,
+            joined.targets.join(",")
+        ),
+    };
+    format!("{}:{at}\t{detail}\t{rest}", r.reference.path.as_str())
 }
 
 /// The finishing stage that both pack paths share. After a path reconciles a document, the
@@ -311,7 +329,7 @@ impl<'a> Finisher<'a> {
                     .references
                     .push(AnalysisReference::from_reconciled(r, self.native));
             }
-            if let BindingOutcome::Resolved(symbol) = &r.outcome
+            if let BindingOutcome::Resolved(symbol) = &r.resolution.outcome
                 && let Some(info) = self.externals.get(symbol)
             {
                 run.report.references_external += 1;
@@ -408,9 +426,9 @@ pub(super) fn build_document(language: &str, doc: Doc, reconciled: &[Reconciled]
     let imports: BTreeSet<(u32, u32)> = doc.facts.imports.iter().copied().collect();
     let hidden: BTreeSet<(u32, u32)> = doc.facts.hidden.iter().copied().collect();
     for r in reconciled {
-        let symbols: Vec<&SymbolId> = match &r.outcome {
+        let symbols: Vec<&SymbolId> = match &r.resolution.outcome {
             BindingOutcome::Resolved(symbol) => vec![symbol],
-            BindingOutcome::Ambiguous(candidates) if r.union => {
+            BindingOutcome::Ambiguous(candidates) if r.resolution.union => {
                 let mut sorted: Vec<&SymbolId> = candidates.iter().collect();
                 sorted.sort();
                 sorted

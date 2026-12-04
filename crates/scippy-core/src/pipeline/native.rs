@@ -5,30 +5,30 @@ use super::identities::{assign_identities, identity_builder};
 use super::load::read_source;
 use super::stagelog::StageLog;
 use super::{Doc, PackIndex, PackRun, SCHEME};
-use crate::bindings::{Place, RawBinding, RawEnd};
+use crate::bindings::Place;
 use crate::emit::SymbolInfo;
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts, SourceAnchor};
 use crate::identity::{IdentityBuilder, SymbolId};
 use crate::language::{
     DeclKind, NativeAnalysis, NativeDocument, NativeInput, NativeLink, NativeSource, NativeTarget,
-    ProjectFile, ReferenceRole, Scope, VirtualSymbol,
+    ProjectFile, ReferenceKind, ReferenceRole, Scope, VirtualSymbol,
 };
 use crate::project::ProjectRelativePath;
 use crate::reconcile::{
-    BindingOutcome, DeclarationIndex, Reconciled, Targeting, UnresolvedReason, reconcile,
+    BindingOutcome, DeclarationIndex, Evidence, Reconciled, Targeting, UnresolvedReason, decide,
 };
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
 use crate::snapshot::AnalysisEdge;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// Index the files of a native pack: the pack declares and resolves, the core finishes.
 ///
 /// The pack gives declarations and the targets of each reference. The core joins each target to a
 /// declaration by document and span, applies the policy of the project model, assigns the symbol
-/// identities, and builds the documents. The shadow, bounded, and nearest-binding rules of the
-/// reconciler have nothing to act on, because a native reference has no paths.
+/// identities, and builds the documents. The path rules of Stack Graphs have nothing to act on,
+/// because a native reference has no paths. The shared outcome function decides each reference.
 pub(super) fn index_native_pack(
     run: &mut PackRun,
     native: &dyn NativeAnalysis,
@@ -112,31 +112,14 @@ pub(super) fn index_native_pack(
     let (externals, virtual_anchors) =
         declare_virtual(&output.virtual_symbols, &mut index, run.report)?;
 
-    // Stage D replaced: the targets of the pack are the ends of the bindings.
-    let mut by_document: BTreeMap<ProjectRelativePath, Vec<RawBinding>> = BTreeMap::new();
-    for (_, native_doc) in &docs {
-        by_document.insert(
-            native_doc.path.clone(),
-            native_bindings(native_doc, &virtual_anchors),
-        );
-    }
-
     // Stage E: reconcile. Stage G: build the documents.
     let mark = stages.start();
     let mut finisher = Finisher::new(pack.scip_language().to_string(), true, &externals);
     let mut out = Vec::new();
     let mut stubs = Vec::new();
     for (doc, native_doc) in docs {
-        let bindings = by_document.remove(&doc.path).unwrap_or_default();
         let targeting = Targeting::new(&*model, Vec::new());
-        let mut reconciled = reconcile(
-            &index,
-            bindings,
-            &HashSet::new(),
-            &HashSet::new(),
-            &targeting,
-        );
-        mark_skipped_targets(&mut reconciled, native_doc);
+        let reconciled = reconcile_native(&index, &virtual_anchors, native_doc, &targeting);
         finisher.account(run, &doc, &reconciled);
         let built = finisher.build(doc, &reconciled, native_doc.stub);
         if native_doc.stub {
@@ -272,69 +255,78 @@ fn declare_virtual<'a>(
     Ok((externals, virtual_anchors))
 }
 
-/// The bindings of the references of a native document. The targets of the pack are the ends.
-fn native_bindings(
-    native_doc: &NativeDocument,
+/// Decide the outcome of each reference of a native document. The targets of the pack are the
+/// candidates. The core joins each target to a declaration by document and span.
+///
+/// References at one span merge. The result is sorted by span.
+fn reconcile_native(
+    declarations: &DeclarationIndex,
     virtual_anchors: &HashMap<&str, SourceAnchor>,
-) -> Vec<RawBinding> {
-    let place = |anchor: SourceAnchor, external: bool| Place { anchor, external };
-    native_doc
-        .references
-        .iter()
-        .map(|r| {
-            let ends = r
-                .targets
-                .iter()
-                .filter_map(|target| match target {
-                    NativeTarget::Declaration(path, span) => Some(place(
-                        SourceAnchor {
-                            path: path.clone(),
-                            start_byte: span.0,
-                            end_byte: span.1,
-                        },
-                        false,
-                    )),
-                    NativeTarget::Virtual(key) => virtual_anchors
-                        .get(key.as_str())
-                        .map(|anchor| place(anchor.clone(), true)),
-                })
-                .map(|place| RawEnd {
-                    place: Some(place),
-                    syntax_type: None,
-                    through: Vec::new(),
-                    echo: Vec::new(),
-                })
-                .collect();
-            RawBinding {
-                reference: SourceAnchor {
-                    path: native_doc.path.clone(),
-                    start_byte: r.span.0,
-                    end_byte: r.span.1,
+    native_doc: &NativeDocument,
+    targeting: &Targeting,
+) -> Vec<Reconciled> {
+    // The targets of one reference location, and whether the pack says a target file is skipped.
+    let mut merged: BTreeMap<SourceAnchor, (BTreeSet<Place>, bool)> = BTreeMap::new();
+    for r in &native_doc.references {
+        let reference = SourceAnchor {
+            path: native_doc.path.clone(),
+            start_byte: r.span.0,
+            end_byte: r.span.1,
+        };
+        let (places, skipped) = merged.entry(reference).or_default();
+        *skipped |= r.target_skipped;
+        places.extend(r.targets.iter().filter_map(|target| match target {
+            NativeTarget::Declaration(path, span) => Some(Place {
+                anchor: SourceAnchor {
+                    path: path.clone(),
+                    start_byte: span.0,
+                    end_byte: span.1,
                 },
-                ends,
-                shadowed_ends: Vec::new(),
-                bound: None,
+                external: false,
+            }),
+            NativeTarget::Virtual(key) => virtual_anchors.get(key.as_str()).map(|anchor| Place {
+                anchor: anchor.clone(),
+                external: true,
+            }),
+        }));
+    }
+    merged
+        .into_iter()
+        .map(|(reference, (places, skipped))| {
+            // A native reference has no syntax: it names its target in one way.
+            let kind = ReferenceKind::Plain;
+            let mut joined: Vec<(&Place, &SymbolId)> = places
+                .iter()
+                .filter_map(|place| declarations.get(place).map(|symbol| (place, symbol)))
+                .collect();
+            let refused = targeting.refuse(declarations, &reference, kind, &mut joined, |j| j.0);
+            let project_joined = joined.iter().filter(|(place, _)| !place.external).count();
+            let mut resolution = decide(
+                declarations,
+                &reference,
+                &joined,
+                Evidence {
+                    found: !places.is_empty(),
+                    refused,
+                    joined: project_joined,
+                    bound: None,
+                    nearest: false,
+                },
+            );
+            // A reference to a skipped file has no target. The pack says so, and the reason is
+            // more exact than the missing path.
+            if skipped && resolution.outcome == BindingOutcome::Unresolved(UnresolvedReason::NoPath)
+            {
+                resolution.outcome = BindingOutcome::Unresolved(UnresolvedReason::TargetSkipped);
+            }
+            Reconciled {
+                reference,
+                kind,
+                resolution,
+                graph: None,
             }
         })
         .collect()
-}
-
-/// A reference to a skipped file has no end. The pack says so, and the reason is more exact.
-fn mark_skipped_targets(reconciled: &mut [Reconciled], native_doc: &NativeDocument) {
-    let skipped: HashSet<(u32, u32)> = native_doc
-        .references
-        .iter()
-        .filter(|r| r.target_skipped)
-        .map(|r| r.span)
-        .collect();
-    for r in reconciled {
-        let span = (r.reference.start_byte, r.reference.end_byte);
-        if skipped.contains(&span)
-            && r.outcome == BindingOutcome::Unresolved(UnresolvedReason::NoPath)
-        {
-            r.outcome = BindingOutcome::Unresolved(UnresolvedReason::TargetSkipped);
-        }
-    }
 }
 
 /// The edge that a link or an embed of a native pack adds to the snapshot.
