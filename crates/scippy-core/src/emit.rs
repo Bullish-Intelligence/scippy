@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use protobuf::Message;
 use scip::types::{
@@ -123,6 +124,12 @@ pub fn write_scip(output: &Path, bytes: &[u8]) -> Result<(), ScippyError> {
     write_atomic(output, bytes)
 }
 
+/// How many temporary names `write_atomic` tries before it gives up.
+const TEMP_ATTEMPTS: u32 = 64;
+
+/// Count the temporary names of this process, so that two writes never pick one name.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ScippyError> {
     let io = |source| ScippyError::Io {
         path: path.to_path_buf(),
@@ -131,24 +138,41 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ScippyError> {
     let name = path
         .file_name()
         .ok_or_else(|| io(std::io::Error::other("output path has no file name")))?;
-    let temp = path.with_file_name(format!(
-        ".{}.scippy-tmp-{}",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
+    // `create_new` makes the file this call owns. Only an owned file gets removed.
+    let (mut file, temp) = create_temp(path, &name.to_string_lossy()).map_err(io)?;
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
         file.write_all(bytes)?;
+        file.flush()?;
         file.sync_all()?;
+        drop(file);
         fs::rename(&temp, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result.map_err(io)
+}
+
+/// Create a new temporary file next to `path`. Never open an existing file.
+fn create_temp(path: &Path, name: &str) -> std::io::Result<(fs::File, PathBuf)> {
+    for _ in 0..TEMP_ATTEMPTS {
+        let count = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp =
+            path.with_file_name(format!(".{name}.scippy-tmp-{}-{count}", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => return Ok((file, temp)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free temporary file name",
+    ))
 }
 
 fn build(mut index: IndexData) -> Result<Index, ScippyError> {
@@ -847,6 +871,98 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["index.scip"]);
+    }
+
+    fn dir_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn atomic_write_keeps_a_precreated_temporary_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("index.scip");
+        fs::write(&out, b"old").unwrap();
+        let old_name = dir
+            .path()
+            .join(format!(".index.scip.scippy-tmp-{}", std::process::id()));
+        fs::write(&old_name, b"sentinel").unwrap();
+        write_scip(&out, b"new").unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"new");
+        assert_eq!(fs::read(&old_name).unwrap(), b"sentinel");
+    }
+
+    #[test]
+    fn atomic_write_skips_a_taken_counter_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("index.scip");
+        let next = TEMP_COUNTER.load(Ordering::Relaxed);
+        // Take a few names ahead of the counter. Parallel tests may move it, so take a range.
+        let taken: Vec<_> = (next..next + 8)
+            .map(|n| {
+                let p = dir
+                    .path()
+                    .join(format!(".index.scip.scippy-tmp-{}-{n}", std::process::id()));
+                fs::write(&p, b"sentinel").unwrap();
+                p
+            })
+            .collect();
+        write_scip(&out, b"new").unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"new");
+        for p in taken {
+            assert_eq!(fs::read(&p).unwrap(), b"sentinel");
+        }
+    }
+
+    #[test]
+    fn a_failed_rename_keeps_the_destination_and_removes_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory cannot be replaced by a file, so the rename fails.
+        let out = dir.path().join("index.scip");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("keep"), b"old").unwrap();
+        assert!(matches!(
+            write_scip(&out, b"new"),
+            Err(ScippyError::Io { .. })
+        ));
+        assert_eq!(fs::read(out.join("keep")).unwrap(), b"old");
+        assert_eq!(dir_names(dir.path()), ["index.scip"]);
+    }
+
+    #[test]
+    fn concurrent_writes_each_give_one_complete_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let handles: Vec<_> = (0..16u8)
+            .map(|i| {
+                let out = dir.path().join(format!("out-{}.scip", i % 4));
+                std::thread::spawn(move || {
+                    let payload = vec![i; 64 * 1024];
+                    write_scip(&out, &payload).unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        for k in 0..4u8 {
+            let got = fs::read(dir.path().join(format!("out-{k}.scip"))).unwrap();
+            assert_eq!(got.len(), 64 * 1024);
+            assert!(got.iter().all(|b| *b == got[0]));
+            assert_eq!(got[0] % 4, k);
+        }
+        assert_eq!(dir_names(dir.path()).len(), 4);
+    }
+
+    #[test]
+    fn a_failed_open_removes_no_file_and_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("none").join("index.scip");
+        assert!(write_scip(&missing, b"x").is_err());
+        assert!(dir_names(dir.path()).is_empty());
     }
 
     #[test]
