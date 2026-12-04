@@ -255,3 +255,40 @@ fn a_block_that_moves_to_another_note_binds_by_m3() {
     assert_eq!(report.bound.get("M3"), Some(&1));
     assert_eq!(v.state("b.md^blk1"), (block, "moved:M3".to_string()));
 }
+
+#[test]
+fn a_literal_suffix_heading_is_a_separate_symbol_site_and_entity() {
+    let mut v = Vault::new();
+    v.write("n.md", "# A\n\n# A\n\n# A~2\n");
+    let snapshot = v.snapshot();
+    let doc = snapshot
+        .documents
+        .iter()
+        .find(|d| d.path == "n.md")
+        .unwrap();
+    let headings: Vec<_> = doc
+        .symbols
+        .iter()
+        .filter(|s| {
+            s.decl
+                .as_ref()
+                .and_then(|d| d.outline.as_ref())
+                .is_some_and(|o| o.kind == OutlineKind::Section)
+        })
+        .collect();
+    assert_eq!(headings.len(), 3);
+    let mut symbols: Vec<&str> = headings.iter().map(|s| s.symbol.as_str()).collect();
+    symbols.sort_unstable();
+    symbols.dedup();
+    assert_eq!(symbols.len(), 3);
+    let report = v.publish();
+    let db = rusqlite::Connection::open(v.identity_path()).unwrap();
+    let entities: i64 = db
+        .query_row(
+            "SELECT count(DISTINCT entity_id) FROM locator WHERE seq = 0 AND name LIKE 'A%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(entities, 3, "{report:?}");
+}

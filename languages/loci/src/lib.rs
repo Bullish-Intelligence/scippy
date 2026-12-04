@@ -451,14 +451,75 @@ fn span(range: (usize, usize)) -> (u32, u32) {
     (range.0 as u32, range.1 as u32)
 }
 
-/// A name that is unique in one note. The second use of a name gets `~2`, and so on.
-fn unique(seen: &mut HashMap<String, u32>, name: &str) -> String {
-    let count = seen.entry(name.to_string()).or_insert(0);
-    *count += 1;
-    if *count == 1 {
-        name.to_string()
-    } else {
-        format!("{name}~{count}")
+/// A kind of symbol name in one note. Each kind has its own occurrence counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Namespace {
+    Heading,
+    Block,
+    Footnote,
+    Element,
+    Alias,
+}
+
+impl Namespace {
+    const ALL: [Namespace; 5] = [
+        Namespace::Heading,
+        Namespace::Block,
+        Namespace::Footnote,
+        Namespace::Element,
+        Namespace::Alias,
+    ];
+
+    /// The reserved prefix of the namespace. A heading has none.
+    fn prefix(self) -> &'static str {
+        match self {
+            Namespace::Heading => "",
+            Namespace::Block => "^",
+            Namespace::Footnote => "fn:",
+            Namespace::Element => "id:",
+            Namespace::Alias => "alias:",
+        }
+    }
+}
+
+/// The symbol name of literal text. It is injective in (namespace, text, occurrence).
+///
+/// - Each literal `~` becomes `~~`.
+/// - The second use of a name in the namespace appends `~` and the decimal occurrence.
+/// - A heading text that begins with the prefix of another namespace gets a leading `~`.
+///   Heading text that begins with `~` is escaped by the first rule already, so `~` followed
+///   by a character other than `~` and a digit marks this escape.
+fn symbol_name(namespace: Namespace, text: &str, occurrence: u32) -> String {
+    let escaped = text.replace('~', "~~");
+    let mut name = String::with_capacity(escaped.len() + 8);
+    if namespace == Namespace::Heading
+        && Namespace::ALL
+            .iter()
+            .any(|n| !n.prefix().is_empty() && escaped.starts_with(n.prefix()))
+    {
+        name.push('~');
+    }
+    name.push_str(namespace.prefix());
+    name.push_str(&escaped);
+    if occurrence > 1 {
+        name.push('~');
+        name.push_str(&occurrence.to_string());
+    }
+    name
+}
+
+/// The occurrence counters of one note, one set for each namespace.
+#[derive(Default)]
+struct SymbolNames {
+    seen: HashMap<(Namespace, String), u32>,
+}
+
+impl SymbolNames {
+    /// The name of the next use of the text in the namespace.
+    fn unique(&mut self, namespace: Namespace, text: &str) -> String {
+        let count = self.seen.entry((namespace, text.to_string())).or_insert(0);
+        *count += 1;
+        symbol_name(namespace, text, *count)
     }
 }
 
@@ -487,11 +548,7 @@ fn build_output(
         let mut declarations = Vec::new();
         let records = ident::anchor_records(note, texts.get(path.as_str()).copied().unwrap_or(""));
         let sections = ident::section_ranges(note);
-        let mut headings = HashMap::new();
-        let mut blocks = HashMap::new();
-        let mut aliases = HashMap::new();
-        let mut footnotes = HashMap::new();
-        let mut elements = HashMap::new();
+        let mut names = SymbolNames::default();
         let mut spans: HashSet<(usize, usize)> = HashSet::new();
         for anchor in &note.anchors {
             // One tag can give two ids. One span has one declaration.
@@ -499,18 +556,21 @@ fn build_output(
                 continue;
             }
             let (kind, name) = match anchor.kind {
-                AnchorKind::Heading => (DeclKind::Section, unique(&mut headings, &anchor.text)),
+                AnchorKind::Heading => (
+                    DeclKind::Section,
+                    names.unique(Namespace::Heading, &anchor.text),
+                ),
                 AnchorKind::Block => (
                     DeclKind::Anchor,
-                    unique(&mut blocks, &format!("^{}", anchor.text)),
+                    names.unique(Namespace::Block, &anchor.text),
                 ),
                 AnchorKind::Footnote => (
                     DeclKind::Anchor,
-                    unique(&mut footnotes, &format!("fn:{}", anchor.text)),
+                    names.unique(Namespace::Footnote, &anchor.text),
                 ),
                 AnchorKind::Html => (
                     DeclKind::Anchor,
-                    unique(&mut elements, &format!("id:{}", anchor.text)),
+                    names.unique(Namespace::Element, &anchor.text),
                 ),
             };
             declarations.push(NativeDeclaration {
@@ -535,7 +595,7 @@ fn build_output(
             }
             declarations.push(NativeDeclaration {
                 span: span((*start, *end)),
-                name: unique(&mut aliases, &format!("alias:{alias}")),
+                name: names.unique(Namespace::Alias, alias),
                 kind: DeclKind::Alias,
                 of_module: true,
                 outline: None,
@@ -808,4 +868,149 @@ pub fn export_workspace(root: &Path) -> Result<Vec<Record>, String> {
         let real = Listing::real_path(&settings, path).unwrap_or_else(|| root.join(path));
         std::fs::read(real).ok()
     }))
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    /// The inverse of `symbol_name`.
+    fn decode(name: &str) -> (Namespace, String, u32) {
+        let mut rest = name;
+        let mut namespace = Namespace::Heading;
+        let mut text = String::new();
+        let mut escaped_prefix = false;
+        let mut chars = rest.chars();
+        if chars.next() == Some('~')
+            && chars
+                .next()
+                .is_some_and(|c| c != '~' && !c.is_ascii_digit())
+        {
+            escaped_prefix = true;
+            rest = &rest[1..];
+        }
+        if !escaped_prefix {
+            for n in Namespace::ALL {
+                if !n.prefix().is_empty() && rest.starts_with(n.prefix()) {
+                    namespace = n;
+                    rest = &rest[n.prefix().len()..];
+                    break;
+                }
+            }
+        }
+        let mut occurrence = 1;
+        let mut chars = rest.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if c != '~' {
+                text.push(c);
+            } else if rest[i + 1..].starts_with('~') {
+                text.push('~');
+                chars.next();
+            } else {
+                occurrence = rest[i + 1..].parse().unwrap();
+                break;
+            }
+        }
+        (namespace, text, occurrence)
+    }
+
+    #[test]
+    fn plain_names_do_not_change() {
+        assert_eq!(symbol_name(Namespace::Heading, "Top", 1), "Top");
+        assert_eq!(symbol_name(Namespace::Heading, "Top", 2), "Top~2");
+        assert_eq!(symbol_name(Namespace::Block, "x", 1), "^x");
+        assert_eq!(symbol_name(Namespace::Footnote, "1", 3), "fn:1~3");
+        assert_eq!(symbol_name(Namespace::Element, "a", 1), "id:a");
+        assert_eq!(symbol_name(Namespace::Alias, "b", 2), "alias:b~2");
+        assert_eq!(symbol_name(Namespace::Heading, "a/b é #", 1), "a/b é #");
+    }
+
+    #[test]
+    fn a_literal_suffix_differs_from_an_occurrence() {
+        let mut names = SymbolNames::default();
+        let all: Vec<String> = ["A", "A", "A~2"]
+            .iter()
+            .map(|t| names.unique(Namespace::Heading, t))
+            .collect();
+        assert_eq!(all, ["A", "A~2", "A~~2"]);
+    }
+
+    #[test]
+    fn a_heading_with_a_reserved_prefix_differs_from_the_other_namespace() {
+        let mut names = SymbolNames::default();
+        assert_eq!(names.unique(Namespace::Block, "x"), "^x");
+        assert_eq!(names.unique(Namespace::Heading, "^x"), "~^x");
+        assert_eq!(names.unique(Namespace::Footnote, "y"), "fn:y");
+        assert_eq!(names.unique(Namespace::Heading, "fn:y"), "~fn:y");
+        // The counters are separate: the second heading `^x` is not the second block `^x`.
+        assert_eq!(names.unique(Namespace::Heading, "^x"), "~^x~2");
+        assert_eq!(names.unique(Namespace::Block, "x"), "^x~2");
+    }
+
+    #[test]
+    fn special_text_round_trips() {
+        for text in [
+            "~",
+            "~~",
+            "~2",
+            "^",
+            "#",
+            "/",
+            "é",
+            "日本語",
+            "^x",
+            "fn:",
+            "id:a",
+            "alias:z",
+            "a~",
+            "~a",
+            "",
+            "2",
+            "~^x",
+            "A~2",
+            "😀~~3",
+        ] {
+            for namespace in Namespace::ALL {
+                for occurrence in [1, 2, 10] {
+                    let name = symbol_name(namespace, text, occurrence);
+                    assert_eq!(
+                        decode(&name),
+                        (namespace, text.to_string(), occurrence),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Different (namespace, text, occurrence) values give different names. The test builds every
+    /// text of up to four characters from an alphabet of the special characters.
+    #[test]
+    fn different_values_give_different_names() {
+        let alphabet = ['~', '^', '2', 'a', ':', 'f', 'n', '/', '#', 'é'];
+        let mut texts = vec![String::new()];
+        let mut layer = vec![String::new()];
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for t in &layer {
+                for c in alphabet {
+                    next.push(format!("{t}{c}"));
+                }
+            }
+            texts.extend(next.iter().cloned());
+            layer = next;
+        }
+        let mut seen: HashMap<String, (Namespace, String, u32)> = HashMap::new();
+        for text in &texts {
+            for namespace in Namespace::ALL {
+                for occurrence in 1..=3 {
+                    let name = symbol_name(namespace, text, occurrence);
+                    let value = (namespace, text.clone(), occurrence);
+                    if let Some(old) = seen.insert(name.clone(), value.clone()) {
+                        panic!("{name}: {old:?} and {value:?}");
+                    }
+                }
+            }
+        }
+    }
 }
