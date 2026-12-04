@@ -108,7 +108,7 @@ This table says only what the tests cover.
 | Output | SCIP. `scip lint`, `scip snapshot`, and `scip test` check it in `opt:slow`. |
 | Graph cache | On by default. It is disposable. |
 | Platform | Linux x86_64, built and tested in the devenv. No other platform is built or tested. |
-| Rust toolchain | The devenv provides rustc 1.99.0. `Cargo.toml` declares `rust-version = 1.85` and edition 2024. Only the devenv toolchain is tested. |
+| Rust toolchain | The devenv provides rustc 1.99.0. `Cargo.toml` declares `rust-version = 1.88` and edition 2024. Only the devenv toolchain is tested. |
 | `scip` CLI | v0.10.0. The tests use it. |
 | Stack Graphs fork | `Bullish-Intelligence/stack-graphs` at rev `f051ca6f0f4f67786cb90f5907ef44c2052f0a8e`. Four crates use one pin. |
 
