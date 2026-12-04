@@ -49,14 +49,14 @@
         "-": 5
       },
       "multi_target": {
-        "raw": 4,
+        "raw": 3,
         "shadow_filtered": 0,
         "pack_refused": 0,
         "nearest_binding": 0,
         "alias_collapsed": 2,
         "builtin_shadow": 0,
         "same_symbol": 0,
-        "ambiguous": 2,
+        "ambiguous": 1,
         "unresolved": 0,
         "bounded": 0
       }
