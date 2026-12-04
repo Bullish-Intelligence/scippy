@@ -130,8 +130,8 @@ use std::path::Path;
 
 use scippy_core::{
     Analysis, BindingRules, Builtins, DeclKind, Descriptor, Diagnostic, Dialect, ExtractionSpec,
-    Identity, LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath, Reach,
-    ReferenceKind, RootMode, Scope, Severity, Stage, SupportFile, SymbolKind,
+    HierarchyFailure, Identity, LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath,
+    Reach, ReferenceKind, RootMode, Scope, Severity, Stage, SupportFile, SymbolKind,
 };
 use tree_sitter_stack_graphs::FileAnalyzer;
 use tree_sitter_stack_graphs_typescript as rules;
@@ -298,6 +298,11 @@ impl Analysis for TypeScriptPack {
 
     fn extraction_spec(&self) -> ExtractionSpec {
         ExtractionSpec { query: QUERY }
+    }
+
+    /// TypeScript work is deferred: keep the depth-first order of the current behavior.
+    fn hierarchy_failure(&self) -> HierarchyFailure {
+        HierarchyFailure::DepthFirst
     }
 
     fn default_package(&self) -> Package {

@@ -165,6 +165,9 @@ impl Analysis for BadRules {
             query: "(function_definition name: (identifier) @name) @definition.function",
         }
     }
+    fn hierarchy_failure(&self) -> scippy_core::HierarchyFailure {
+        scippy_core::HierarchyFailure::Unordered
+    }
     fn default_package(&self) -> Package {
         Package {
             manager: "test".into(),
@@ -281,6 +284,9 @@ impl Analysis for Minimal {
         ExtractionSpec {
             query: "(function_definition name: (identifier) @name) @definition.function",
         }
+    }
+    fn hierarchy_failure(&self) -> scippy_core::HierarchyFailure {
+        scippy_core::HierarchyFailure::Unordered
     }
     fn default_package(&self) -> Package {
         Package {

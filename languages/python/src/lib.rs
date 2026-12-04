@@ -174,8 +174,8 @@ use std::path::Path;
 
 use scippy_core::{
     Analysis, BindingRules, DeclKind, Descriptor, Diagnostic, ExternalIdentity, ExtractionSpec,
-    Identity, LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath, Reach,
-    ReferenceKind, Scope, Severity, Stage, SymbolKind,
+    HierarchyFailure, Identity, LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath,
+    Reach, ReferenceKind, Scope, Severity, Stage, SymbolKind,
 };
 
 mod manifest;
@@ -255,6 +255,11 @@ impl Analysis for PythonPack {
 
     fn repair_syntax(&self, source: &str) -> Option<String> {
         repair::repair(source)
+    }
+
+    /// An inconsistent hierarchy raises an error in Python, so no order exists.
+    fn hierarchy_failure(&self) -> HierarchyFailure {
+        HierarchyFailure::Unordered
     }
 
     fn default_package(&self) -> Package {

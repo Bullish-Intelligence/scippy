@@ -2274,6 +2274,65 @@ fn related_owners_are_an_override_chain_with_one_occurrence_for_each_override() 
     );
 }
 
+/// The classes that got a `hierarchy-inconsistent` diagnostic, as (file, byte range).
+fn inconsistent_classes(indexed: &Indexed) -> Vec<(String, (u32, u32))> {
+    indexed
+        .report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "hierarchy-inconsistent")
+        .map(|d| (d.file.clone().expect("a file"), d.range.expect("a range")))
+        .collect()
+}
+
+#[test]
+fn an_inconsistent_hierarchy_gives_a_diagnostic_and_chooses_no_order() {
+    let indexed = index("inconsistent_hierarchy");
+    // Only `Z(X, Y)` has no C3 order. The diagnostic names its file and its name.
+    let (line, column) = indexed.locate("classes.py", "class Z(X, Y):", "Z");
+    let source = fs::read_to_string(indexed.root.join("classes.py")).unwrap();
+    let start: usize = source
+        .split_inclusive('\n')
+        .take(line as usize - 1)
+        .map(str::len)
+        .sum::<usize>()
+        + column as usize;
+    assert_eq!(
+        inconsistent_classes(&indexed),
+        [("classes.py".to_string(), (start as u32, start as u32 + 1))]
+    );
+    // `self.m()` in `Z` needs the order, so no order picks one method. The reference keeps both
+    // candidates as a union. The old output chose `X.m`, the first class of the depth-first
+    // order. In `Fine(Y)`, the order is consistent.
+    assert_eq!(
+        indexed.symbols_of(
+            "classes.py",
+            "class Z(X, Y):\n    def run(self):\n        return self.m()",
+            "m"
+        ),
+        [global("classes/X#m()."), global("classes/Y#m().")]
+    );
+    assert_eq!(
+        indexed.symbols_of(
+            "classes.py",
+            "class Fine(Y):\n    def run(self):\n        return self.m()",
+            "m"
+        ),
+        [global("classes/Y#m().")]
+    );
+}
+
+#[test]
+fn a_cycle_of_supertypes_ends_and_gives_the_diagnostic() {
+    let (_scratch, indexed) = index_files(&[
+        ("a.py", "from b import B\n\n\nclass A(B):\n    pass\n"),
+        ("b.py", "from a import A\n\n\nclass B(A):\n    pass\n"),
+        ("c.py", "from b import B\n\n\nclass C(B):\n    pass\n"),
+    ]);
+    // `A` and `B` form the cycle. `C` has a failed supertype, so it has no order either.
+    assert_eq!(inconsistent_classes(&indexed).len(), 3);
+}
+
 #[test]
 fn a_set_above_the_cap_stays_ambiguous() {
     let indexed = index("unions");

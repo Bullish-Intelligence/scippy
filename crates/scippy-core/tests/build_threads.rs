@@ -85,6 +85,9 @@ impl Analysis for Pack {
             query: "(function_definition name: (identifier) @name) @definition.function",
         }
     }
+    fn hierarchy_failure(&self) -> scippy_core::HierarchyFailure {
+        scippy_core::HierarchyFailure::Unordered
+    }
     fn default_package(&self) -> Package {
         Package {
             manager: "test".into(),

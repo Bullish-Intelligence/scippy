@@ -798,6 +798,17 @@ pub trait NativeAnalysis: Send + Sync {
     fn analyze(&self, input: &NativeInput) -> NativeOutput;
 }
 
+/// What the core does with a class whose C3 order fails: an inconsistent hierarchy or a cycle.
+///
+/// Each pack sets the behavior with [`Analysis::hierarchy_failure`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HierarchyFailure {
+    /// Report the inconsistent hierarchy and choose no order.
+    Unordered,
+    /// Use the depth-first, left-to-right order.
+    DepthFirst,
+}
+
 /// What a pack supplies so that the core can extract, resolve, and identify.
 pub trait Analysis: Send + Sync {
     /// Return a key for all runtime inputs that affect the file graph.
@@ -825,6 +836,8 @@ pub trait Analysis: Send + Sync {
         let _ = (tree, source);
         Vec::new()
     }
+    /// What the core does with a class that has no C3 method resolution order.
+    fn hierarchy_failure(&self) -> HierarchyFailure;
     /// The file name of the manifest that the project model reads, such as `pyproject.toml`.
     /// The core reads it in the project root and in each shard. The default is none.
     fn manifest_name(&self) -> Option<&'static str> {

@@ -19,13 +19,15 @@
 //! (MRO) of the receiver class. See [`Inheritance::select`] for the combined policy.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::identity::SymbolId;
+use crate::language::HierarchyFailure;
 
 /// The classes of a project: their supertypes and their methods.
-#[derive(Default)]
 pub(crate) struct Inheritance {
+    /// What `mro` does for a class that has no C3 order.
+    failure: HierarchyFailure,
     /// For each class, the symbols of its resolved supertypes in header order.
     supertypes: BTreeMap<SymbolId, Vec<SymbolId>>,
     /// For each class, its methods by name.
@@ -43,6 +45,20 @@ pub(crate) struct Inheritance {
     names: BTreeMap<SymbolId, String>,
     /// Tables that `select` derives from the maps above. A change to the maps clears them.
     derived: Mutex<Derived>,
+    /// Test seam: how many C3 computations ran. It counts the classes that completed.
+    #[cfg(test)]
+    c3_runs: std::sync::atomic::AtomicUsize,
+}
+
+/// The stored C3 result of one class.
+#[derive(Clone)]
+enum Linearization {
+    /// The computation of the class runs. A second visit is a cycle.
+    InProgress,
+    /// The C3 order. It starts with the class itself.
+    Order(Arc<[SymbolId]>),
+    /// The supertypes have a cycle or no consistent order.
+    Failed,
 }
 
 /// What `select` derives from the classes. It is a cache: it holds no fact of its own.
@@ -54,12 +70,33 @@ struct Derived {
     owner_classes: Option<BTreeSet<SymbolId>>,
     /// The class that the owners of a candidate set lead to, by sorted owner list.
     leads: HashMap<Vec<SymbolId>, Option<SymbolId>>,
+    /// The C3 result of each class that a lookup or a check reached.
+    orders: HashMap<SymbolId, Linearization>,
+    /// The depth-first order of each failed class, for [`HierarchyFailure::DepthFirst`].
+    fallbacks: HashMap<SymbolId, Arc<[SymbolId]>>,
 }
 
 /// The most candidates that an ambiguous reference can have and still count as a union.
 pub(crate) const UNION_CAP: usize = 4;
 
 impl Inheritance {
+    /// An empty model. `failure` says what `mro` does for a class that has no C3 order.
+    pub fn new(failure: HierarchyFailure) -> Self {
+        Self {
+            failure,
+            supertypes: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            owners: BTreeMap::new(),
+            method_symbols: BTreeSet::new(),
+            annotated: BTreeSet::new(),
+            named: BTreeMap::new(),
+            names: BTreeMap::new(),
+            derived: Mutex::new(Derived::default()),
+            #[cfg(test)]
+            c3_runs: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
     /// Drop the derived tables. Call it before a change to the supertypes or the owners.
     fn forget_derived(&mut self) {
         *self.derived.get_mut().unwrap_or_else(|e| e.into_inner()) = Derived::default();
@@ -173,14 +210,49 @@ impl Inheritance {
 
     /// The method resolution order of `class`: the C3 linearization of Python. The order starts
     /// with the class itself. A supertype that the project does not know is a class without
-    /// supertypes. When the hierarchy is inconsistent or has a cycle, C3 fails. The order is then
-    /// the depth-first, left-to-right order, with each class once.
-    pub fn mro(&self, class: &SymbolId) -> Vec<SymbolId> {
-        self.c3(class, &mut Vec::new()).unwrap_or_else(|| {
-            let mut out = Vec::new();
-            self.depth_first(class, &mut out);
-            out
-        })
+    /// supertypes. The model computes the C3 order of each class once and stores the result.
+    ///
+    /// When the hierarchy is inconsistent or has a cycle, C3 fails. For
+    /// [`HierarchyFailure::DepthFirst`], the order is then the depth-first, left-to-right order,
+    /// with each class once. For [`HierarchyFailure::Unordered`], there is no order: the result
+    /// is `None`.
+    pub fn mro(&self, class: &SymbolId) -> Option<Arc<[SymbolId]>> {
+        let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
+        let Derived {
+            orders, fallbacks, ..
+        } = &mut *derived;
+        if let Some(order) = self.linearize(class, orders) {
+            return Some(order);
+        }
+        match self.failure {
+            HierarchyFailure::Unordered => None,
+            HierarchyFailure::DepthFirst => Some(
+                fallbacks
+                    .entry(class.clone())
+                    .or_insert_with(|| {
+                        let mut out = Vec::new();
+                        self.depth_first(class, &mut out);
+                        out.into()
+                    })
+                    .clone(),
+            ),
+        }
+    }
+
+    /// The classes that have no C3 order, when the failure is [`HierarchyFailure::Unordered`].
+    /// A class with a failed supertype fails too. The result is sorted. It is empty for
+    /// [`HierarchyFailure::DepthFirst`]: that policy has an order for every class.
+    pub fn unordered(&self) -> Vec<SymbolId> {
+        if self.failure != HierarchyFailure::Unordered {
+            return Vec::new();
+        }
+        let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
+        let orders = &mut derived.orders;
+        self.supertypes
+            .keys()
+            .filter(|class| self.linearize(class, orders).is_none())
+            .cloned()
+            .collect()
     }
 
     fn depth_first(&self, class: &SymbolId, out: &mut Vec<SymbolId>) {
@@ -193,24 +265,52 @@ impl Inheritance {
         }
     }
 
-    /// The C3 linearization, or `None` for a cycle or an inconsistent hierarchy.
-    fn c3(&self, class: &SymbolId, visiting: &mut Vec<SymbolId>) -> Option<Vec<SymbolId>> {
-        if visiting.contains(class) {
-            return None;
+    /// The stored C3 result of `class`. It computes and stores the result, and the results of
+    /// the supertypes, on the first request. `None` stands for a cycle or an inconsistent
+    /// hierarchy.
+    fn linearize(
+        &self,
+        class: &SymbolId,
+        orders: &mut HashMap<SymbolId, Linearization>,
+    ) -> Option<Arc<[SymbolId]>> {
+        match orders.get(class) {
+            Some(Linearization::Order(order)) => return Some(order.clone()),
+            // A second visit while the class is in progress is a cycle.
+            Some(Linearization::InProgress | Linearization::Failed) => return None,
+            None => {}
         }
+        orders.insert(class.clone(), Linearization::InProgress);
+        let result = self.merge(class, orders);
+        #[cfg(test)]
+        self.c3_runs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        orders.insert(
+            class.clone(),
+            match &result {
+                Some(order) => Linearization::Order(order.clone()),
+                None => Linearization::Failed,
+            },
+        );
+        result
+    }
+
+    /// The C3 merge of the stored orders of the supertypes of `class`.
+    fn merge(
+        &self,
+        class: &SymbolId,
+        orders: &mut HashMap<SymbolId, Linearization>,
+    ) -> Option<Arc<[SymbolId]>> {
         let bases: &[SymbolId] = self.supertypes.get(class).map_or(&[], |v| v.as_slice());
-        visiting.push(class.clone());
         let mut lists: Vec<Vec<SymbolId>> = Vec::new();
         for base in bases {
-            lists.push(self.c3(base, visiting)?);
+            lists.push(self.linearize(base, orders)?.to_vec());
         }
-        visiting.pop();
         lists.push(bases.to_vec());
         let mut out = vec![class.clone()];
         loop {
             lists.retain(|l| !l.is_empty());
             if lists.is_empty() {
-                return Some(out);
+                return Some(out.into());
             }
             // The first head that no list holds in its tail.
             let head = lists
@@ -290,9 +390,10 @@ impl Inheritance {
                 self.lead_class(&owners)?
             }
         };
-        let order = self.mro(&receiver);
+        // Without an order, the choice stays open.
+        let order = self.mro(&receiver)?;
         // Policy 1: an annotated declaration of the member.
-        for class in &order {
+        for class in order.iter() {
             let Some(symbols) = self.named.get(class).and_then(|m| m.get(name)) else {
                 continue;
             };
@@ -305,7 +406,7 @@ impl Inheritance {
             }
         }
         // Policy 2: the most derived class that owns a candidate.
-        for class in &order {
+        for class in order.iter() {
             let mut here = owned.iter().filter(|(_, o)| *o == class);
             if let Some((c, _)) = here.next() {
                 return if here.next().is_none() {
@@ -343,6 +444,7 @@ impl Inheritance {
             subclasses,
             owner_classes,
             leads: memo,
+            ..
         } = &mut *derived;
         if let Some(found) = memo.get(&key) {
             return found.clone();
@@ -530,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_method_overrides_the_method_of_its_base() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "Base", &[], &["run", "stop"]);
         class(&mut i, "Child", &["Base"], &["run", "extra"]);
         assert_eq!(
@@ -541,7 +643,7 @@ mod tests {
 
     #[test]
     fn the_nearest_class_that_has_the_method_wins() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "A", &[], &["run"]);
         class(&mut i, "B", &["A"], &["run"]);
         // `C` has no `run`. `D` overrides the `run` of `B`, not the `run` of `A`.
@@ -558,7 +660,7 @@ mod tests {
 
     #[test]
     fn each_branch_of_several_supertypes_gives_a_base_method() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "Left", &[], &["run"]);
         class(&mut i, "Right", &[], &["run"]);
         class(&mut i, "Both", &["Left", "Right"], &["run"]);
@@ -573,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_diamond_and_a_cycle_end() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "Top", &[], &["run"]);
         class(&mut i, "L", &["Top"], &[]);
         class(&mut i, "R", &["Top"], &[]);
@@ -590,7 +692,7 @@ mod tests {
 
     #[test]
     fn members_of_unrelated_classes_are_a_union() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "ListExpr", &[], &["items"]);
         class(&mut i, "TupleExpr", &[], &["items"]);
         let both = [member("ListExpr", "items"), member("TupleExpr", "items")];
@@ -601,7 +703,7 @@ mod tests {
 
     #[test]
     fn related_owners_are_an_override_chain_and_form_a_union() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "Base", &[], &["run"]);
         class(&mut i, "Child", &["Base"], &["run"]);
         class(&mut i, "Grand", &["Child"], &["run"]);
@@ -631,7 +733,7 @@ mod tests {
         ]));
         assert!(i.is_union(&[member("Left", "run"), member("Right", "run")]));
         // Related attributes are no union.
-        let mut a = Inheritance::default();
+        let mut a = Inheritance::new(HierarchyFailure::Unordered);
         attrs(&mut a, "Node", &[], &["parent"]);
         attrs(&mut a, "Attr", &["Node"], &["parent"]);
         assert!(!a.is_union(&[member("Node", "parent"), member("Attr", "parent")]));
@@ -651,7 +753,7 @@ mod tests {
 
     #[test]
     fn an_attribute_chain_picks_the_annotated_declaration_else_the_most_derived() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         attrs(&mut i, "Base", &[], &["t"]);
         attrs(&mut i, "Mid", &["Base"], &["t"]);
         attrs(&mut i, "Leaf", &["Mid"], &["t"]);
@@ -671,7 +773,7 @@ mod tests {
             None
         );
         // A method chain gives no pick.
-        let mut m = Inheritance::default();
+        let mut m = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut m, "Base", &[], &["run"]);
         class(&mut m, "Child", &["Base"], &["run"]);
         assert_eq!(
@@ -682,14 +784,14 @@ mod tests {
 
     #[test]
     fn two_members_of_one_class_are_no_union() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "A", &[], &["x", "y"]);
         assert!(!i.is_union(&[member("A", "x"), member("A", "y")]));
     }
 
     #[test]
     fn a_candidate_that_no_class_owns_is_no_union() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "A", &[], &["run"]);
         // `loose` is a symbol that no class owns: a module-level name, or an external member.
         assert!(!i.is_union(&[member("A", "run"), sym("loose")]));
@@ -699,7 +801,7 @@ mod tests {
 
     #[test]
     fn a_set_above_the_cap_is_no_union() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         let names = ["A", "B", "C", "D", "E"];
         for name in names {
             class(&mut i, name, &[], &["run"]);
@@ -712,7 +814,7 @@ mod tests {
 
     #[test]
     fn a_cycle_of_supertypes_ends() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "X", &["Y"], &["go"]);
         class(&mut i, "Y", &["X"], &["go"]);
         assert_eq!(i.ancestors(&sym("X")).len(), 2);
@@ -736,6 +838,7 @@ mod tests {
 
     fn mro_names(i: &Inheritance, class: &str) -> Vec<String> {
         i.mro(&sym(class))
+            .expect("an order")
             .iter()
             .map(|s| {
                 s.as_str()
@@ -750,7 +853,7 @@ mod tests {
 
     /// A diamond: `D(B, C)`, `B(A)`, `C(A)`.
     fn diamond() -> Inheritance {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "A", &[], &[]);
         class(&mut i, "B", &["A"], &[]);
         class(&mut i, "C", &["A"], &[]);
@@ -784,7 +887,7 @@ mod tests {
     #[test]
     fn a_member_of_the_second_base_is_found() {
         // The argparse shape: the first base has no member, the second has it.
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "H", &[], &[]);
         class(&mut i, "C", &[], &[]);
         class(&mut i, "P", &["H", "C"], &[]);
@@ -797,7 +900,7 @@ mod tests {
 
     #[test]
     fn object_comes_last() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "H", &["object"], &[]);
         class(&mut i, "C", &["object"], &[]);
         class(&mut i, "P", &["H", "C"], &[]);
@@ -814,7 +917,7 @@ mod tests {
 
     #[test]
     fn an_annotated_base_wins_over_a_derived_store() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "A", &[], &[]);
         class(&mut i, "B", &["A"], &[]);
         let base = named(&mut i, "A", "x", true);
@@ -836,7 +939,7 @@ mod tests {
 
     #[test]
     fn an_annotated_derived_store_wins_over_a_plain_base() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "A", &[], &[]);
         class(&mut i, "B", &["A"], &[]);
         let base = named(&mut i, "A", "x", false);
@@ -849,7 +952,7 @@ mod tests {
 
     #[test]
     fn the_most_derived_candidate_wins_without_a_receiver() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "A", &[], &[]);
         class(&mut i, "B", &["A"], &[]);
         class(&mut i, "C", &["B"], &[]);
@@ -858,13 +961,21 @@ mod tests {
         assert_eq!(i.select(&[a, c.clone()], None, &none_external), Some(c));
     }
 
-    #[test]
-    fn an_inconsistent_hierarchy_falls_back_to_depth_first() {
-        let mut i = Inheritance::default();
+    /// `Z(X, Y)` with `Y(X)` has no C3 order: `X` stands before its subclass `Y`. `P` and `Q`
+    /// inherit each other.
+    fn broken(failure: HierarchyFailure) -> Inheritance {
+        let mut i = Inheritance::new(failure);
         class(&mut i, "X", &[], &[]);
         class(&mut i, "Y", &["X"], &[]);
-        // `Z(X, Y)` has no C3 order: `X` stands before its subclass `Y`.
         class(&mut i, "Z", &["X", "Y"], &[]);
+        class(&mut i, "P", &["Q"], &[]);
+        class(&mut i, "Q", &["P"], &[]);
+        i
+    }
+
+    #[test]
+    fn an_inconsistent_hierarchy_falls_back_to_depth_first() {
+        let mut i = broken(HierarchyFailure::DepthFirst);
         assert_eq!(mro_names(&i, "Z"), ["Z", "X", "Y"]);
         let y = named(&mut i, "Y", "m", false);
         assert_eq!(
@@ -872,9 +983,105 @@ mod tests {
             Some(y)
         );
         // A cycle ends too.
-        class(&mut i, "P", &["Q"], &[]);
-        class(&mut i, "Q", &["P"], &[]);
         assert_eq!(mro_names(&i, "P"), ["P", "Q"]);
+        // This policy reports no class.
+        assert!(i.unordered().is_empty());
+    }
+
+    #[test]
+    fn an_unordered_hierarchy_has_no_order_and_chooses_no_member() {
+        let mut i = broken(HierarchyFailure::Unordered);
+        assert_eq!(i.mro(&sym("Z")), None);
+        assert_eq!(i.mro(&sym("P")), None);
+        // A consistent class keeps its order.
+        assert_eq!(mro_names(&i, "Y"), ["Y", "X"]);
+        let x = named(&mut i, "X", "m", false);
+        let y = named(&mut i, "Y", "m", false);
+        // `self.m` in `Z`: the order decides, so nothing is chosen.
+        assert_eq!(
+            i.select(&[x.clone(), y.clone()], Some(&sym("Z")), &none_external),
+            None
+        );
+        assert_eq!(
+            i.select(std::slice::from_ref(&y), Some(&sym("Z")), &none_external),
+            None
+        );
+        // A receiver with a consistent order still chooses.
+        assert_eq!(
+            i.select(&[x, y.clone()], Some(&sym("Y")), &none_external),
+            Some(y)
+        );
+    }
+
+    #[test]
+    fn a_failed_class_makes_its_subclasses_fail_and_a_cycle_ends() {
+        let mut i = broken(HierarchyFailure::Unordered);
+        class(&mut i, "W", &["Z"], &[]);
+        class(&mut i, "Loop", &["Loop"], &[]);
+        let names: Vec<String> = i
+            .unordered()
+            .iter()
+            .map(|s| {
+                s.as_str()
+                    .rsplit(' ')
+                    .next()
+                    .unwrap()
+                    .trim_end_matches('.')
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names, ["Loop", "P", "Q", "W", "Z"]);
+    }
+
+    /// Each class inherits the previous two: `C(n)` has the supertypes `C(n-1)` and `C(n-2)`.
+    fn fibonacci_hierarchy(classes: usize) -> Inheritance {
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
+        for n in 1..classes {
+            class(&mut i, &format!("C{n}"), &[&format!("C{}", n - 1)], &[]);
+            if n >= 2 {
+                i.add_supertype(&sym(&format!("C{n}")), sym(&format!("C{}", n - 2)));
+            }
+        }
+        i
+    }
+
+    fn c3_runs(i: &Inheritance) -> usize {
+        i.c3_runs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn each_class_completes_its_c3_order_once() {
+        let classes = 29;
+        let mut i = fibonacci_hierarchy(classes);
+        let last = format!("C{}", classes - 1);
+        // The 29-class hierarchy of R08 ends at once: the count is not exponential.
+        assert_eq!(i.mro(&sym(&last)).expect("an order").len(), classes);
+        // `C0` has no supertype entry, and it is still a class that completes.
+        assert_eq!(c3_runs(&i), classes);
+        // Repeated requests, for any class, do not compute again.
+        for _ in 0..3 {
+            for n in 0..classes {
+                assert!(i.mro(&sym(&format!("C{n}"))).is_some());
+            }
+        }
+        assert_eq!(c3_runs(&i), classes);
+        // Member lookups read the stored order too.
+        let m0 = named(&mut i, "C0", "m", false);
+        let m5 = named(&mut i, "C5", "m", false);
+        let before = c3_runs(&i);
+        for _ in 0..3 {
+            assert_eq!(
+                i.select(&[m0.clone(), m5.clone()], Some(&sym(&last)), &none_external),
+                Some(m5.clone())
+            );
+        }
+        // `named` clears the derived tables once. The lookups then compute each class once.
+        assert!(c3_runs(&i) <= before + classes);
+        let after = c3_runs(&i);
+        for _ in 0..3 {
+            i.select(&[m0.clone(), m5.clone()], Some(&sym(&last)), &none_external);
+        }
+        assert_eq!(c3_runs(&i), after);
     }
 
     /// A method `name.member` of the class `name`, as a method and as a named member.
@@ -900,7 +1107,7 @@ mod tests {
     #[test]
     fn a_receiver_typed_as_a_base_with_overrides_is_a_union() {
         // `r: Base` then `r.run()`: the receiver can have the class of any override. No pick.
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "Base", &[], &[]);
         class(&mut i, "Child", &["Base"], &[]);
         class(&mut i, "Grand", &["Child"], &[]);
@@ -913,7 +1120,7 @@ mod tests {
         assert_eq!(i.select(&all, None, &none_external), None);
         // A method chain above the cap stays open too: no most derived pick.
         let names = ["A", "B", "C", "D", "E"];
-        let mut j = Inheritance::default();
+        let mut j = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut j, "A", &[], &[]);
         for pair in names.windows(2) {
             class(&mut j, pair[1], &[pair[0]], &[]);
@@ -930,7 +1137,7 @@ mod tests {
 
     #[test]
     fn an_attribute_chain_with_an_annotated_base_gives_the_annotated_declaration() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "Base", &[], &[]);
         class(&mut i, "Leaf", &["Base"], &[]);
         let base = named(&mut i, "Base", "t", true);
@@ -940,7 +1147,7 @@ mod tests {
             Some(base.clone())
         );
         // Without an annotation, the most derived store wins.
-        let mut j = Inheritance::default();
+        let mut j = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut j, "Base", &[], &[]);
         class(&mut j, "Leaf", &["Base"], &[]);
         let plain_base = named(&mut j, "Base", "t", false);
@@ -955,7 +1162,7 @@ mod tests {
     fn a_base_class_name_in_a_subclass_body_gives_the_base_member() {
         // The scrapy shape: `attributes = Request.attributes + (...)` in `JsonRequest`. The
         // reference has no own object, so only the member of `Request` is a candidate.
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "Request", &[], &[]);
         class(&mut i, "JsonRequest", &["Request"], &[]);
         let base = named(&mut i, "Request", "attributes", true);
@@ -977,7 +1184,7 @@ mod tests {
 
     #[test]
     fn unrelated_owners_without_a_receiver_stay_open() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "ListExpr", &[], &[]);
         class(&mut i, "TupleExpr", &[], &[]);
         let a = named(&mut i, "ListExpr", "items", false);
@@ -988,7 +1195,7 @@ mod tests {
 
     #[test]
     fn a_candidate_without_an_owner_keeps_the_choice_open() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "A", &[], &[]);
         let a = named(&mut i, "A", "x", false);
         assert_eq!(i.select(&[a, sym("loose")], None, &none_external), None);
@@ -996,7 +1203,7 @@ mod tests {
 
     #[test]
     fn a_supertype_outside_the_project_gives_nothing() {
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         class(&mut i, "Child", &["Exception"], &["run"]);
         assert!(overrides(&i).is_empty());
     }
@@ -1032,7 +1239,7 @@ mod tests {
             ((state >> 33) as usize) % n
         };
         let count = 24;
-        let mut i = Inheritance::default();
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
         for c in 0..count {
             let supers: Vec<String> = (0..next(3)).map(|_| format!("K{}", next(count))).collect();
             let supers: Vec<&str> = supers.iter().map(String::as_str).collect();

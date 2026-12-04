@@ -207,9 +207,11 @@ pub(super) fn index_pack(
 
     // Stage E: reconcile.
     let mut out = Vec::with_capacity(docs.len());
-    let mut inheritance = Inheritance::default();
+    let mut inheritance = Inheritance::new(analysis.hierarchy_failure());
     // The document that defines each method that can override another.
     let mut method_documents: BTreeMap<SymbolId, usize> = BTreeMap::new();
+    // The file and the name span of each class, for the hierarchy diagnostics.
+    let mut class_sites: BTreeMap<SymbolId, (String, (u32, u32))> = BTreeMap::new();
     let mut finisher = Finisher::new(pack.scip_language().to_string(), false, &externals);
     // The classes of every document must be known before a union can be told from other
     // ambiguity, so the documents wait here between the two loops.
@@ -253,8 +255,36 @@ pub(super) fn index_pack(
         for d in doc.declared.iter().filter(|d| is_method(d)) {
             method_documents.insert(d.symbol.clone(), staged.len());
         }
+        for d in doc.declared.iter().filter(|d| d.fact.kind.is_class_like()) {
+            class_sites.entry(d.symbol.clone()).or_insert_with(|| {
+                (
+                    doc.path.as_str().to_owned(),
+                    (d.fact.anchor.start_byte, d.fact.anchor.end_byte),
+                )
+            });
+        }
         staged.push((doc, reconciled));
         stages.add("inheritance_record", mark);
+    }
+    // A class that has no C3 order gets a diagnostic, and no order: see `HierarchyFailure`.
+    for class in inheritance.unordered() {
+        let (file, range) = class_sites
+            .get(&class)
+            .map_or((None, None), |(file, range)| {
+                (Some(file.clone()), Some(*range))
+            });
+        run.report.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            stage: Stage::Reconcile,
+            file,
+            range,
+            code: "hierarchy-inconsistent",
+            message:
+                "no consistent method resolution order: the supertypes of the class conflict, \
+                      or they form a cycle. The index chooses no order, so a member reference that \
+                      needs it keeps its graph target or stays ambiguous"
+                    .to_string(),
+        });
     }
     for (doc, mut reconciled) in staged {
         let mark = stages.start();

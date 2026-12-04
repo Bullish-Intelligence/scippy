@@ -502,6 +502,9 @@ impl Analysis for Tuned {
     fn extraction_spec(&self) -> ExtractionSpec {
         PythonPack.extraction_spec()
     }
+    fn hierarchy_failure(&self) -> scippy_core::HierarchyFailure {
+        PythonPack.hierarchy_failure()
+    }
     fn default_package(&self) -> Package {
         PythonPack.default_package()
     }
