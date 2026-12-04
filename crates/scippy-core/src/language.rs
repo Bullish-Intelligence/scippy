@@ -4,10 +4,11 @@
 //! A pack that supports indexing also supplies an [`Analysis`]:
 //! - the grammar, the binding rules, and the optional builtins source of the resolver;
 //! - one Tree-sitter query that marks declarations and import sites;
+//! - the byte spans of the receiver expressions of a document;
 //! - a project model that maps a file to resolver globals and a declaration to a symbol identity.
 //!
 //! The core never reads the syntax of a language. It runs the query, reads the capture names,
-//! and asks the project model for every language decision.
+//! and asks the pack for every language decision: the project model and the receiver hook.
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -434,6 +435,10 @@ pub struct Builtins {
 /// the project, a method of the subclass that has the name of a method of the supertype overrides
 /// that method.
 ///
+/// A match with `@own.member` and `@own.object` marks a member and its object. The member is a
+/// member of the own object of a method when [`Analysis::receiver_spans`] lists the span of the
+/// object.
+///
 /// Other captures are ignored.
 pub struct ExtractionSpec {
     pub query: &'static str,
@@ -809,6 +814,17 @@ pub trait Analysis: Send + Sync {
     fn extraction_spec(&self) -> ExtractionSpec;
     /// The package identity that a project without a manifest uses.
     fn default_package(&self) -> Package;
+    /// The byte spans of the receiver expressions in a document.
+    ///
+    /// A receiver expression denotes the object that a method acts on, such as `self` in
+    /// `self.x`. The core treats a member of such an expression as a member of the own object of
+    /// the enclosing class. The query marks the member and its object with `@own.member` and
+    /// `@own.object`. The member is a member of the own object when the span of its object is in
+    /// this list. `tree` is the syntax tree of `source`. The default is no receiver.
+    fn receiver_spans(&self, tree: &tree_sitter::Tree, source: &str) -> Vec<(u32, u32)> {
+        let _ = (tree, source);
+        Vec::new()
+    }
     /// The file name of the manifest that the project model reads, such as `pyproject.toml`.
     /// The core reads it in the project root and in each shard. The default is none.
     fn manifest_name(&self) -> Option<&'static str> {

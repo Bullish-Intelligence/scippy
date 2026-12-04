@@ -179,6 +179,7 @@ use scippy_core::{
 };
 
 mod manifest;
+mod receiver;
 mod repair;
 mod rules;
 
@@ -246,6 +247,10 @@ impl Analysis for PythonPack {
 
     fn extraction_spec(&self) -> ExtractionSpec {
         ExtractionSpec { query: QUERY }
+    }
+
+    fn receiver_spans(&self, tree: &tree_sitter::Tree, source: &str) -> Vec<(u32, u32)> {
+        receiver::receiver_spans(tree, source)
     }
 
     fn repair_syntax(&self, source: &str) -> Option<String> {

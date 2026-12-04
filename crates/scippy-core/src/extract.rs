@@ -77,9 +77,9 @@ pub(crate) struct Facts {
     /// Spans of the names of declarations that carry a type annotation, such as the `x` in
     /// `x: int = 0` or in `self.x: int = 0`.
     pub annotated: Vec<(u32, u32)>,
-    /// Spans of the members of the own object of a method: the `x` in `self.x`, in `cls.x`, and in
-    /// `super().x`. `self` and `cls` are the first parameter of the method that holds the
-    /// reference. Any other object, such as the `Request` in `Request.x`, is not in this list.
+    /// Spans of the members of the own object of a method, such as the `x` in `self.x`. The pack
+    /// names the receiver expressions of the document. Any other object, such as the `Request` in
+    /// `Request.x`, is not in this list.
     pub own_members: Vec<(u32, u32)>,
     /// Extents of the nodes that hold declarations and have no name, such as arrow functions.
     pub scopes: Vec<(u32, u32)>,
@@ -226,7 +226,17 @@ impl Extractor {
     }
 
     /// Run the query on a tree without syntax errors.
-    pub fn facts(&self, path: &ProjectRelativePath, source: &str, tree: &Tree) -> Facts {
+    ///
+    /// `receivers` holds the sorted byte spans of the receiver expressions of the document. The
+    /// pack gives them through [`Analysis::receiver_spans`]. A member whose object has one of
+    /// these spans is a member of the own object.
+    pub fn facts(
+        &self,
+        path: &ProjectRelativePath,
+        source: &str,
+        tree: &Tree,
+        receivers: &[(u32, u32)],
+    ) -> Facts {
         let mut by_anchor: BTreeMap<(u32, u32), Vec<DeclarationFact>> = BTreeMap::new();
         let mut imports = Vec::new();
         let mut members = Vec::new();
@@ -299,7 +309,9 @@ impl Extractor {
             if let (Some(attribute), Some(object)) = (
                 self.own_member.and_then(node),
                 self.own_object.and_then(node),
-            ) && is_own_object(object, source)
+            ) && receivers
+                .binary_search(&(object.start_byte() as u32, object.end_byte() as u32))
+                .is_ok()
             {
                 own_members.push((attribute.start_byte() as u32, attribute.end_byte() as u32));
             }
@@ -587,57 +599,4 @@ fn first_error(tree: &Tree) -> Option<SyntaxError> {
             }
         }
     }
-}
-
-/// True when `object` is the own object of a method: a call of `super()`, or a name that is the
-/// first parameter of a method (`self`, `cls`) around the node. Python names only: other
-/// languages have no capture of this kind.
-fn is_own_object(object: tree_sitter::Node, source: &str) -> bool {
-    let text = |n: tree_sitter::Node| source.get(n.start_byte()..n.end_byte()).unwrap_or("");
-    match object.kind() {
-        "call" => object
-            .child_by_field_name("function")
-            .is_some_and(|f| f.kind() == "identifier" && text(f) == "super"),
-        "identifier" => {
-            let name = text(object);
-            let mut node = object.parent();
-            while let Some(n) = node {
-                if n.kind() == "function_definition"
-                    && is_method_node(n)
-                    && first_parameter(n, source).is_some_and(|p| p == name)
-                {
-                    return true;
-                }
-                node = n.parent();
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-/// True when the function sits directly in a class body, possibly under decorators.
-fn is_method_node(function: tree_sitter::Node) -> bool {
-    let mut parent = function.parent();
-    if parent.is_some_and(|p| p.kind() == "decorated_definition") {
-        parent = parent.and_then(|p| p.parent());
-    }
-    parent
-        .filter(|p| p.kind() == "block")
-        .and_then(|b| b.parent())
-        .is_some_and(|c| c.kind() == "class_definition")
-}
-
-/// The name of the first parameter of a function.
-fn first_parameter<'a>(function: tree_sitter::Node, source: &'a str) -> Option<&'a str> {
-    let parameters = function.child_by_field_name("parameters")?;
-    let first = parameters.named_child(0)?;
-    let name = match first.kind() {
-        "identifier" => first,
-        "typed_parameter" | "default_parameter" | "typed_default_parameter" => {
-            first.named_child(0).filter(|n| n.kind() == "identifier")?
-        }
-        _ => return None,
-    };
-    source.get(name.start_byte()..name.end_byte())
 }

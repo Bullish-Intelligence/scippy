@@ -2178,6 +2178,76 @@ fn a_base_class_in_a_class_body_gives_its_own_member() {
     );
 }
 
+/// The receiver rule of the Python pack. Each test compares the final references of the fixture.
+///
+/// Before step F, the core took the first parameter of every method as the receiver. It ignored
+/// `@staticmethod`. The old output (D1): `value.x` in `Child.read` resolved to `Child#x`, the
+/// member of the enclosing class. The new output: `Base#x`, the member that the annotation
+/// names.
+#[test]
+fn a_static_method_has_no_receiver_so_its_annotation_decides() {
+    let indexed = index("receivers");
+    assert_eq!(
+        indexed.symbols_of("a.py", "return value.x", "x"),
+        [global("a/Base#x.")],
+        "the old output was a/Child#x."
+    );
+    // The first parameter of a static method has any name. It is an ordinary parameter.
+    assert_eq!(
+        indexed.symbols_of("a.py", "return stat.x", "x"),
+        [global("a/Base#x.")]
+    );
+}
+
+#[test]
+fn an_instance_method_a_class_method_and_a_property_keep_their_receiver() {
+    let indexed = index("receivers");
+    for context in ["return inst.x", "return kls.x", "return prp.x"] {
+        assert_eq!(
+            indexed.symbols_of("a.py", context, "x"),
+            [global("a/Child#x.")],
+            "{context}"
+        );
+    }
+}
+
+#[test]
+fn super_in_a_method_selects_the_member_through_the_order_of_the_class() {
+    let indexed = index("receivers");
+    // `Both(Right, Left)`: `Right` comes first.
+    assert_eq!(
+        indexed.symbols_of("a.py", "return super().x\n\n    @staticmethod", "x"),
+        [global("a/Right#x.")]
+    );
+    assert_eq!(
+        indexed.symbols_of("a.py", "return self.x", "x"),
+        [global("a/Right#x.")]
+    );
+}
+
+#[test]
+fn super_in_a_static_method_is_not_the_receiver() {
+    let indexed = index("receivers");
+    let found = indexed.symbols_of("a.py", "def no_super():\n        return super().x", "x");
+    // The member has no receiver, so the order of the class does not choose.
+    assert_ne!(found, [global("a/Right#x.")]);
+}
+
+#[test]
+fn a_nested_function_that_binds_the_receiver_name_hides_the_receiver() {
+    let indexed = index("receivers");
+    // `inner(o1: Base)` binds `o1` again. The annotation decides.
+    assert_eq!(
+        indexed.symbols_of("a.py", "return o1.x", "x"),
+        [global("a/Base#x.")]
+    );
+    // `inner()` binds nothing. `o2` is still the receiver.
+    assert_eq!(
+        indexed.symbols_of("a.py", "return o2.x", "x"),
+        [global("a/Child#x.")]
+    );
+}
+
 #[test]
 fn related_owners_are_an_override_chain_with_one_occurrence_for_each_override() {
     let indexed = index("unions");

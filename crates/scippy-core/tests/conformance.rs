@@ -217,3 +217,118 @@ fn binding_rules_that_do_not_compile_fail_the_run_and_write_no_file() {
     );
     assert!(!output.exists(), "the run wrote a file");
 }
+
+/// Each function definition defines its name at the root. Each call refers to a name at the root.
+const MINIMAL_TSG: &str = r#"
+global FILE_PATH
+global ROOT_NODE
+(function_definition name: (identifier) @n) {
+  node def
+  attr (def) type = "pop_symbol", symbol = (source-text @n), is_definition, source_node = @n
+  edge ROOT_NODE -> def
+}
+(call function: (identifier) @n) {
+  node ref
+  attr (ref) type = "push_symbol", symbol = (source-text @n), is_reference, source_node = @n
+  edge ref -> ROOT_NODE
+}
+"#;
+
+/// The project model of the minimal pack. The namespace of a symbol is the stem of the file.
+struct MinimalModel;
+
+impl ProjectModel for MinimalModel {
+    fn resolver_globals(&self, _: &ProjectRelativePath) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn identity(
+        &self,
+        path: &ProjectRelativePath,
+        _: &[Scope],
+        d: &Scope,
+        _: &[Scope],
+    ) -> Identity {
+        Identity {
+            reach: Reach::Global,
+            descriptors: vec![
+                Descriptor::Namespace(path.as_str().split('.').next().unwrap().to_string()),
+                Descriptor::Term(d.name.clone()),
+            ],
+            kind: SymbolKind::Variable,
+            display_name: d.name.clone(),
+        }
+    }
+}
+
+/// A minimal synthetic pack. It has no receiver hook and no own-member captures.
+struct Minimal;
+
+impl Analysis for Minimal {
+    fn grammar(&self) -> tree_sitter::Language {
+        tree_sitter_python::LANGUAGE.into()
+    }
+    fn binding_rules(&self) -> BindingRules {
+        BindingRules {
+            tsg_path: "minimal.tsg",
+            tsg_source: MINIMAL_TSG,
+            builtins: None,
+            assets: Vec::new(),
+            shadow_aware_similar_paths: false,
+            prebuilt_assets: None,
+        }
+    }
+    fn extraction_spec(&self) -> ExtractionSpec {
+        ExtractionSpec {
+            query: "(function_definition name: (identifier) @name) @definition.function",
+        }
+    }
+    fn default_package(&self) -> Package {
+        Package {
+            manager: "test".into(),
+            name: "minimal".into(),
+            version: "1".into(),
+        }
+    }
+    fn project_model(
+        &self,
+        _: &Path,
+        _: &[ProjectRelativePath],
+        _: &[Manifest],
+    ) -> Box<dyn ProjectModel> {
+        Box::new(MinimalModel)
+    }
+}
+
+impl LanguagePack for Minimal {
+    fn id(&self) -> &'static str {
+        "minimal"
+    }
+    fn scip_language(&self) -> &'static str {
+        "Minimal"
+    }
+    fn accepts(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|e| e == "min")
+    }
+    fn analysis(&self) -> Option<&dyn Analysis> {
+        Some(self)
+    }
+}
+
+#[test]
+fn a_minimal_pack_runs_through_the_core_with_no_receiver_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    // The class and the method hold a first parameter. The core reads no receiver from it.
+    fs::write(
+        root.join("a.min"),
+        "class A:\n    def m(self):\n        return self.m\n\ndef f():\n    return 1\n\nf()\n",
+    )
+    .unwrap();
+    let output = dir.path().join("index.scip");
+    let report = index_project(&IndexRequest::new(&root, &output), &[&Minimal]).unwrap();
+    assert_eq!(report.files_indexed, 1, "{report}");
+    assert_eq!(report.files_skipped, 0, "{report}");
+    assert!(report.references_resolved >= 1, "{report}");
+    assert!(output.exists());
+}

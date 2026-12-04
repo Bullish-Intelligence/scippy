@@ -350,7 +350,8 @@ pub(super) fn declare_asset(
             return;
         }
     };
-    let facts = extractor.facts(&path, asset.source, &tree);
+    // An asset holds declarations only. No reference of it needs a receiver.
+    let facts = extractor.facts(&path, asset.source, &tree, &[]);
     let declarations = &facts.declarations;
     let containers = container_indexes(declarations);
     // The module of the asset is a declaration too. Its name is the stem of the file name.

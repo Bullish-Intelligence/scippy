@@ -151,7 +151,10 @@ pub(super) fn parse_file(
         }
     };
     let text = parsed_text.as_deref().unwrap_or(&source);
-    let facts = extractor.facts(&file.path, text, &tree);
+    let mut receivers = analysis.receiver_spans(&tree, text);
+    receivers.sort_unstable();
+    receivers.dedup();
+    let facts = extractor.facts(&file.path, text, &tree, &receivers);
     drop(tree);
     Some(Parsed {
         source,
