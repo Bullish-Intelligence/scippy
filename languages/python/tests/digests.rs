@@ -29,7 +29,7 @@ fn symbols(source: &str) -> BTreeMap<String, AnalysisSymbol> {
     fs::write(root.join("m.py"), source).unwrap();
     let request = IndexRequest::new(&root, scratch.path().join("index.scip"));
     let (_, snapshot) = index_project_with_snapshot(&request, &[&PythonPack]).unwrap();
-    snapshot.documents[0]
+    snapshot.documents()[0]
         .symbols
         .iter()
         .map(|s| (s.display_name.clone(), s.clone()))
@@ -171,7 +171,7 @@ fn a_warm_graph_cache_run_reports_the_same_records() {
         // This test counts the file graph cache. Root reuse would skip the file graphs.
         request.reuse_unchanged_roots = false;
         let (report, snapshot) = index_project_with_snapshot(&request, &[&PythonPack]).unwrap();
-        let decls: Vec<_> = snapshot.documents[0]
+        let decls: Vec<_> = snapshot.documents()[0]
             .symbols
             .iter()
             .map(|s| (s.symbol.clone(), s.decl.clone()))

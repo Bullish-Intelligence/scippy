@@ -116,17 +116,17 @@ pub fn index_and_publish(
 ) -> Result<IndexRun, IndexFailure> {
     let mut stages = scippy_core::StageLog::new();
     let mark = stages.start();
-    let (report, snapshot) = index_project_for_publish(request, packs)?;
+    let (_, snapshot) = index_project_for_publish(request, packs)?;
     stages.add("index_project", mark);
     let mark = stages.start();
     let mut strict_scope = None;
     match strictness {
         Strictness::Off => {}
         Strictness::Run => {
-            if !snapshot.input_complete {
+            if !snapshot.input_complete() {
                 return Err(IndexFailure {
                     error: ScippyError::Incomplete,
-                    diagnostics: report.diagnostics,
+                    diagnostics: snapshot.report().diagnostics.clone(),
                     strict_scope: None,
                 });
             }
@@ -136,7 +136,7 @@ pub fn index_and_publish(
             if !result.complete() {
                 return Err(IndexFailure {
                     error: ScippyError::Incomplete,
-                    diagnostics: report.diagnostics,
+                    diagnostics: snapshot.report().diagnostics.clone(),
                     strict_scope: Some(Box::new(result)),
                 });
             }
@@ -144,10 +144,15 @@ pub fn index_and_publish(
         }
     }
     stages.add("strict_check", mark);
+    // Encode once. The publisher and the file writer share the bytes.
+    let mark = stages.start();
+    let scip = snapshot.encode_scip()?;
+    stages.add("encode_scip", mark);
     let mark = stages.start();
     let publication = match target {
         Some(target) => Some(publish(
             &snapshot,
+            &scip,
             matches!(strictness, Strictness::Run),
             target,
         )?),
@@ -155,7 +160,7 @@ pub fn index_and_publish(
     };
     stages.add("publish", mark);
     let mark = stages.start();
-    let written = write_scip(&request.output, &snapshot.scip);
+    let written = write_scip(&request.output, &scip);
     stages.add("write_scip", mark);
     stages.print("index");
     written.map_err(|e| match &publication {
@@ -166,21 +171,22 @@ pub fn index_and_publish(
         None => e,
     })?;
     let facts = SnapshotFacts {
-        input_complete: snapshot.input_complete,
-        analysis_exact: snapshot.analysis_exact,
-        lost_files: snapshot.lost_files,
-        root_mode: snapshot.root_mode,
+        input_complete: snapshot.input_complete(),
+        analysis_exact: snapshot.analysis_exact(),
+        lost_files: snapshot.lost_files().to_vec(),
+        root_mode: snapshot.root_mode(),
         strict_scope,
     };
     Ok(IndexRun {
-        report,
+        report: snapshot.into_report(),
         facts,
         publication,
     })
 }
 
 fn publish(
-    snapshot: &scippy_core::AnalysisSnapshot,
+    snapshot: &scippy_core::AnalysisResult,
+    scip: &[u8],
     strict: bool,
     target: &PublishTarget,
 ) -> Result<Publication, ScippyError> {
@@ -194,8 +200,8 @@ fn publish(
     stages.add("open", mark);
     stages.print("publish");
     let published = match &target.identity {
-        Some(store) => layer.publish_with_identity(snapshot, &options, Path::new(store))?,
-        None => layer.publish(snapshot, &options)?,
+        Some(store) => layer.publish_with_identity(snapshot, scip, &options, Path::new(store))?,
+        None => layer.publish(snapshot, scip, &options)?,
     };
     Ok(Publication {
         database: target.database.clone(),

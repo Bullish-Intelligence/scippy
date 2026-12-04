@@ -6,7 +6,7 @@ use common::copy_tree;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisSnapshot, IndexRequest, ReferenceOutcome, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, ReferenceOutcome, index_project_with_snapshot};
 use scippy_loci::LociPack;
 use scippy_metalayer::{Metalayer, PublishOptions, RelationQuery};
 use scippy_python::PythonPack;
@@ -22,7 +22,7 @@ fn run(
     root: &Path,
     output: PathBuf,
     cache: Option<PathBuf>,
-) -> (scippy_core::IndexReport, AnalysisSnapshot) {
+) -> (scippy_core::IndexReport, AnalysisResult) {
     let mut request = IndexRequest::new(root, output);
     request.graph_cache = cache;
     request.jobs = 4;
@@ -115,9 +115,13 @@ fn supports(layer: &mut Metalayer, path: &str, part: &str) -> Option<u32> {
         .map(|r| r.supports)
 }
 
-fn publish(layer: &mut Metalayer, snapshot: &AnalysisSnapshot) -> i64 {
+fn publish(layer: &mut Metalayer, snapshot: &AnalysisResult) -> i64 {
     layer
-        .publish(snapshot, &PublishOptions::default())
+        .publish(
+            snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap()
         .revision
 }
@@ -168,20 +172,20 @@ fn cached_graphs_follow_transitive_repository_dependencies() {
 }
 
 fn outcome<'a>(
-    snapshot: &'a AnalysisSnapshot,
+    snapshot: &'a AnalysisResult,
     file: &str,
     text: &str,
     token: &str,
 ) -> &'a ReferenceOutcome {
     let source = &snapshot
-        .documents
+        .documents()
         .iter()
         .find(|d| d.path == file)
         .unwrap()
         .source;
     let start = source.find(text).unwrap() + text.rfind(token).unwrap();
     &snapshot
-        .references
+        .references()
         .iter()
         .find(|r| {
             r.path == file && r.start == start as u32 && r.end == (start + token.len()) as u32
@@ -244,7 +248,7 @@ fn cached_graphs_and_published_relations_match_clean_runs_after_edits() {
         assert_eq!(cached, clean, "cached analysis at step {step}");
         assert_eq!(
             fs::read(scratch.path().join("cached.scip")).unwrap(),
-            cached.scip
+            cached.encode_scip().unwrap()
         );
         (report, cached)
     };
@@ -273,10 +277,10 @@ fn cached_graphs_and_published_relations_match_clean_runs_after_edits() {
         let view = layer.view().unwrap().unwrap();
         assert_eq!(view.revision().id, 1);
         // The facts of the published revision equal the facts of the warm run.
-        assert_eq!(view.files(None).unwrap().len(), unchanged.documents.len());
+        assert_eq!(view.files(None).unwrap().len(), unchanged.documents().len());
         assert_eq!(
             view.references(Default::default()).unwrap().len(),
-            unchanged.references.len()
+            unchanged.references().len()
         );
     }
 
@@ -325,16 +329,16 @@ fn cached_graphs_and_published_relations_match_clean_runs_after_edits() {
     assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
     assert_eq!(
         count("SELECT count(*) FROM file"),
-        removed.documents.len() as i64
+        removed.documents().len() as i64
     );
     assert_eq!(
         count("SELECT count(*) FROM reference"),
-        removed.references.len() as i64
+        removed.references().len() as i64
     );
     assert_eq!(
         count("SELECT count(*) FROM occurrence"),
         removed
-            .documents
+            .documents()
             .iter()
             .map(|d| d.occurrences.len())
             .sum::<usize>() as i64

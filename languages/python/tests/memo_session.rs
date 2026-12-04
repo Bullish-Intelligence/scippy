@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use scippy_core::{
-    Analysis, AnalysisSnapshot, BindingRules, Dialect, ExtractionSpec, IndexMode, IndexRequest,
+    Analysis, AnalysisResult, BindingRules, Dialect, ExtractionSpec, IndexMode, IndexRequest,
     LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath, ResolveLimits, Session,
     ShardRun, index,
 };
@@ -49,32 +49,32 @@ fn totals(runs: &[ShardRun]) -> Totals {
     t
 }
 
-fn describe_diff(clean: &AnalysisSnapshot, other: &AnalysisSnapshot) -> String {
+fn describe_diff(clean: &AnalysisResult, other: &AnalysisResult) -> String {
     let mut out = Vec::new();
-    if clean.scip != other.scip {
+    if clean.encode_scip().unwrap() != other.encode_scip().unwrap() {
         out.push("the SCIP bytes differ".to_string());
     }
-    if clean.references.len() != other.references.len() {
+    if clean.references().len() != other.references().len() {
         out.push(format!(
             "reference count {} against {}",
-            clean.references.len(),
-            other.references.len()
+            clean.references().len(),
+            other.references().len()
         ));
     }
     if let Some((x, y)) = clean
-        .references
+        .references()
         .iter()
-        .zip(&other.references)
+        .zip(other.references())
         .find(|(x, y)| x != y)
     {
         out.push(format!(
             "first reference: clean {x:.300?}, session {y:.300?}"
         ));
     }
-    if clean.bounded_references != other.bounded_references {
+    if clean.bounded_references() != other.bounded_references() {
         out.push("the bounded counts differ".to_string());
     }
-    if clean.diagnostics != other.diagnostics {
+    if clean.diagnostics() != other.diagnostics() {
         out.push("the diagnostics differ".to_string());
     }
     if out.is_empty() {

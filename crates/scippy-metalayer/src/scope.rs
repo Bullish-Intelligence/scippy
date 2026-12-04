@@ -10,7 +10,7 @@
 //! A selection is a list of path prefixes. A prefix matches whole path segments: `1_Projects`
 //! matches `1_Projects/a.md` and does not match `1_Projects2/a.md`.
 
-use scippy_core::{AnalysisSnapshot, InputLoss, ScippyError, lost_inside};
+use scippy_core::{AnalysisResult, InputLoss, ScippyError, lost_inside};
 
 use crate::View;
 use crate::records::FileStatus;
@@ -227,15 +227,15 @@ fn evaluate<'a>(
 }
 
 /// Check a snapshot of one run against a selection.
-pub fn check_snapshot(scope: &Scope, snapshot: &AnalysisSnapshot) -> ScopeResult {
+pub fn check_snapshot(scope: &Scope, snapshot: &AnalysisResult) -> ScopeResult {
     evaluate(
         scope,
-        &snapshot.lost_input,
+        snapshot.lost_input(),
         snapshot
-            .lost_files
+            .lost_files()
             .iter()
             .map(|f| (f.path.as_str(), f.status.as_str(), f.reason.as_str())),
-        snapshot.diagnostics.iter().map(|d| Diag {
+        snapshot.diagnostics().iter().map(|d| Diag {
             code: &d.code,
             path: d.file.as_deref(),
             message: &d.message,

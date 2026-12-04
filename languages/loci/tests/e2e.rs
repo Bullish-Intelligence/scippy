@@ -1087,7 +1087,11 @@ fn published(root: &Path) -> (tempfile::TempDir, Metalayer) {
     let (_, snapshot) = index_project_with_snapshot(&request, &[&LociPack]).unwrap();
     let mut layer = Metalayer::open(scratch.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(&snapshot, &PublishOptions::default())
+        .publish(
+            &snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap();
     (scratch, layer)
 }

@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use scippy_core::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile,
-    AnalysisOccurrence, AnalysisReference, AnalysisSnapshot, AnalysisSymbol, InputLoss,
+    AnalysisOccurrence, AnalysisReference, AnalysisResult, AnalysisSymbol, InputLoss,
     ReferenceOutcome, ScippyError,
 };
 
@@ -95,55 +95,44 @@ fn ambiguous(candidates: &[&str], kind: AmbiguityKind) -> ReferenceOutcome {
     }
 }
 
-fn empty() -> AnalysisSnapshot {
-    AnalysisSnapshot {
-        documents: Vec::new(),
-        lost_files: Vec::new(),
-        references: Vec::new(),
-        edges: Vec::new(),
-        external_symbols: Vec::new(),
-        diagnostics: Vec::new(),
-        input_complete: true,
-        analysis_exact: true,
-        bounded_references: 0,
-        scip: b"scip".to_vec(),
-        tool_version: "test".into(),
-        project_root: "/project".into(),
-        shards: Vec::new(),
-        options: "options".into(),
-        support_inputs: Vec::new(),
-        root_mode: scippy_core::RootMode::All,
-        lost_input: Vec::new(),
-    }
+fn empty() -> AnalysisResult {
+    AnalysisResult::synthetic()
 }
 
 /// One document and one reference to `target`.
-fn snapshot(target: &str) -> AnalysisSnapshot {
+fn snapshot(target: &str) -> AnalysisResult {
     let mut s = empty();
-    s.documents = vec![document("a.py", "x = 1\n")];
-    s.references = vec![reference("a.py", 0, 1, resolved(target))];
+    *s.documents_mut() = vec![document("a.py", "x = 1\n")];
+    *s.references_mut() = vec![reference("a.py", 0, 1, resolved(target))];
     s
 }
 
 /// Give the snapshot the losses that the result constructor gives: one for each lost file that
 /// is not shadowed. The snapshot is complete when it has none.
-pub(crate) fn derive_losses(s: &mut AnalysisSnapshot) {
-    s.lost_input = s
-        .lost_files
+pub(crate) fn derive_losses(s: &mut AnalysisResult) {
+    let losses: Vec<InputLoss> = s
+        .lost_files()
         .iter()
         .filter(|f| f.status != "shadowed")
         .map(|f| InputLoss::at_text(&f.path, &f.reason))
         .collect();
-    s.input_complete = s.lost_input.is_empty();
+    *s.lost_input_mut() = losses;
 }
 
 pub(crate) fn layer(dir: &Path) -> Metalayer {
     Metalayer::open(dir.join("layer.sqlite")).unwrap()
 }
 
-pub(crate) fn publish(layer: &mut Metalayer, s: &AnalysisSnapshot) -> i64 {
+/// The SCIP bytes of a test. A synthetic result has no encoding, so the tests publish these.
+pub(crate) const SCIP: &[u8] = b"scip";
+
+pub(crate) fn publish(layer: &mut Metalayer, s: &AnalysisResult) -> i64 {
+    publish_with(layer, s, SCIP)
+}
+
+pub(crate) fn publish_with(layer: &mut Metalayer, s: &AnalysisResult, scip: &[u8]) -> i64 {
     layer
-        .publish(s, &PublishOptions::default())
+        .publish(s, scip, &PublishOptions::default())
         .unwrap()
         .revision
 }
@@ -156,7 +145,7 @@ fn count(layer: &Metalayer, table: &str) -> i64 {
 }
 
 /// A fixture with a local symbol, a definition site, an import, and a limited reference.
-pub(crate) fn rich() -> AnalysisSnapshot {
+pub(crate) fn rich() -> AnalysisResult {
     let mut s = empty();
     let mut a = document("a.py", "def f(): pass\nf()\nlocal\nimp\n");
     a.symbols = vec![symbol("g f()."), symbol("local 0")];
@@ -169,10 +158,10 @@ pub(crate) fn rich() -> AnalysisSnapshot {
     let mut b = document("b.py", "x = 1\n");
     b.symbols = vec![symbol("local 0")];
     b.occurrences = vec![occurrence(0, 1, "local 0", "reference")];
-    s.documents = vec![a, b];
-    s.external_symbols = vec![symbol("g ext.")];
+    *s.documents_mut() = vec![a, b];
+    *s.external_symbols_mut() = vec![symbol("g ext.")];
     let limited = reference("a.py", 30, 31, kept("g f().", Bound::Work));
-    s.references = vec![
+    *s.references_mut() = vec![
         // A write at the definition site resolves to its own declaration.
         reference("a.py", 4, 5, resolved("g f().")),
         reference("a.py", 14, 15, resolved("g f().")),
@@ -194,8 +183,6 @@ pub(crate) fn rich() -> AnalysisSnapshot {
         ),
         reference("b.py", 0, 1, resolved("local 0")),
     ];
-    s.analysis_exact = false;
-    s.bounded_references = 2;
     s
 }
 
@@ -231,7 +218,7 @@ fn the_relation_drops_local_targets_and_definition_sites() {
 
 /// A union: the index has one occurrence for each candidate at one range, and the reference
 /// stays ambiguous with both candidates. SCIP allows several occurrences at one range.
-fn union() -> AnalysisSnapshot {
+fn union() -> AnalysisResult {
     let mut s = empty();
     let mut a = document("a.py", "e.items\n");
     a.symbols = vec![symbol("g A#items."), symbol("g B#items.")];
@@ -240,8 +227,8 @@ fn union() -> AnalysisSnapshot {
         occurrence(2, 7, "g B#items.", "reference"),
         occurrence(2, 7, "g A#items.", "reference"),
     ];
-    s.documents = vec![a];
-    s.references = vec![reference(
+    *s.documents_mut() = vec![a];
+    *s.references_mut() = vec![reference(
         "a.py",
         2,
         7,
@@ -362,11 +349,11 @@ fn the_rows_equal_the_snapshot_and_hold_no_dangling_key() {
     let mut layer = layer(dir.path());
     let s = rich();
     publish(&mut layer, &s);
-    assert_eq!(count(&layer, "file"), s.documents.len() as i64);
-    assert_eq!(count(&layer, "reference"), s.references.len() as i64);
+    assert_eq!(count(&layer, "file"), s.documents().len() as i64);
+    assert_eq!(count(&layer, "reference"), s.references().len() as i64);
     assert_eq!(
         count(&layer, "occurrence"),
-        s.documents
+        s.documents()
             .iter()
             .map(|d| d.occurrences.len())
             .sum::<usize>() as i64
@@ -407,7 +394,7 @@ fn a_declaration_edge_keeps_its_source_and_target() {
     child.implements = vec!["g B#m().".into()];
     child.references = vec!["g alias.".into()];
     a.symbols = vec![symbol("g B#m()."), child, symbol("g alias.")];
-    s.documents = vec![a];
+    *s.documents_mut() = vec![a];
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
     let edges = view.edges(Some(EdgeKind::Override)).unwrap();
@@ -423,7 +410,7 @@ fn diagnostics_keep_their_codes_and_spans() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("t");
-    s.diagnostics = vec![
+    *s.diagnostics_mut() = vec![
         AnalysisDiagnostic {
             severity: "Warning".into(),
             stage: "Parse".into(),
@@ -454,9 +441,9 @@ fn a_bounded_search_publishes_and_keeps_its_marks() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("s");
-    s.references
+    s.references_mut()
         .push(reference("a.py", 2, 3, kept("s", Bound::Work)));
-    s.references.push(reference(
+    s.references_mut().push(reference(
         "a.py",
         4,
         5,
@@ -464,8 +451,6 @@ fn a_bounded_search_publishes_and_keeps_its_marks() {
             bound: Bound::QueueLength,
         },
     ));
-    s.analysis_exact = false;
-    s.bounded_references = 2;
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
     let all = view.references(ReferenceQuery::default()).unwrap();
@@ -492,7 +477,7 @@ fn a_failed_file_publishes_and_the_input_is_incomplete() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("s");
-    s.lost_files = vec![lost("bad.py", "syntax-error")];
+    *s.lost_files_mut() = vec![lost("bad.py", "syntax-error")];
     derive_losses(&mut s);
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
@@ -523,7 +508,7 @@ fn a_skipped_file_makes_the_input_incomplete_and_a_shadowed_file_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut shadowed = snapshot("s");
-    shadowed.lost_files = vec![lost("a/__init__.py", "shadowed-file")];
+    *shadowed.lost_files_mut() = vec![lost("a/__init__.py", "shadowed-file")];
     publish(&mut layer, &shadowed);
     let view = layer.view().unwrap().unwrap();
     assert!(view.revision().input_complete);
@@ -531,7 +516,7 @@ fn a_skipped_file_makes_the_input_incomplete_and_a_shadowed_file_does_not() {
     assert_eq!(rows[0].reason.as_deref(), Some("shadowed-file"));
     drop(view);
     let mut skipped = snapshot("s");
-    skipped.lost_files = vec![lost("link.py", "symlink-skipped")];
+    *skipped.lost_files_mut() = vec![lost("link.py", "symlink-skipped")];
     derive_losses(&mut skipped);
     publish(&mut layer, &skipped);
     let view = layer.view().unwrap().unwrap();
@@ -545,14 +530,14 @@ fn a_strict_publish_rejects_incomplete_input_and_keeps_the_database() {
     let mut layer = layer(dir.path());
     publish(&mut layer, &snapshot("first"));
     let mut bad = snapshot("second");
-    bad.lost_files = vec![lost("bad.py", "syntax-error")];
+    *bad.lost_files_mut() = vec![lost("bad.py", "syntax-error")];
     derive_losses(&mut bad);
     let strict = PublishOptions {
         strict: true,
         replace_root_set: false,
     };
     assert!(matches!(
-        layer.publish(&bad, &strict),
+        layer.publish(&bad, SCIP, &strict),
         Err(ScippyError::Incomplete)
     ));
     let view = layer.view().unwrap().unwrap();
@@ -564,29 +549,31 @@ fn a_strict_publish_rejects_incomplete_input_and_keeps_the_database() {
 }
 
 #[test]
-fn the_flags_must_agree_with_the_rows() {
+fn the_flags_follow_the_content() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
-    // The snapshot claims complete input, but it holds a loss.
-    let mut liar = snapshot("s");
-    liar.lost_files = vec![lost("bad.py", "bind-error")];
-    liar.lost_input = vec![InputLoss::at_text("bad.py", "bind-error")];
-    assert!(layer.publish(&liar, &PublishOptions::default()).is_err());
-    // The snapshot claims exactness over a bounded reference.
-    let mut liar = snapshot("s");
-    liar.references = vec![reference(
+    // A loss with no file row makes the input incomplete.
+    let mut lossy = snapshot("s");
+    *lossy.lost_input_mut() = vec![InputLoss::at_text("pyproject.toml", "manifest-error")];
+    assert!(!lossy.input_complete());
+    assert!(lossy.analysis_exact());
+    publish(&mut layer, &lossy);
+    let info = layer.view().unwrap().unwrap().revision().clone();
+    assert!(!info.input_complete && info.analysis_exact);
+    // A bounded reference makes the analysis inexact. It does not touch completeness.
+    let mut bounded = snapshot("s");
+    *bounded.references_mut() = vec![reference(
         "a.py",
         0,
         1,
         ReferenceOutcome::Bounded { bound: Bound::Work },
     )];
-    assert!(layer.publish(&liar, &PublishOptions::default()).is_err());
-    // A loss that no file row holds makes the input incomplete.
-    let mut liar = snapshot("s");
-    liar.lost_input = vec![InputLoss::at_text("pyproject.toml", "manifest-error")];
-    assert!(layer.publish(&liar, &PublishOptions::default()).is_err());
-    liar.input_complete = false;
-    publish(&mut layer, &liar);
+    assert!(bounded.input_complete());
+    assert!(!bounded.analysis_exact());
+    assert_eq!(bounded.bounded_references(), 1);
+    publish(&mut layer, &bounded);
+    let info = layer.view().unwrap().unwrap().revision().clone();
+    assert!(info.input_complete && !info.analysis_exact);
 }
 
 #[test]
@@ -599,10 +586,10 @@ fn a_lost_file_keeps_the_facts_of_its_document() {
     note.pack = Some("loci".into());
     note.symbols = vec![symbol("g note.")];
     note.occurrences = vec![occurrence(0, 0, "g note.", "definition")];
-    s.documents = vec![note];
+    *s.documents_mut() = vec![note];
     let mut row = lost("note.md", "invalid-utf8");
     row.pack = Some("loci".into());
-    s.lost_files = vec![row];
+    *s.lost_files_mut() = vec![row];
     derive_losses(&mut s);
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
@@ -619,7 +606,7 @@ fn the_digest_covers_the_status_and_the_reason() {
     let mut layer = layer(dir.path());
     let digest = |layer: &mut Metalayer, reason: &str| {
         let mut s = snapshot("a");
-        s.lost_files = vec![lost("x.py", reason)];
+        *s.lost_files_mut() = vec![lost("x.py", reason)];
         derive_losses(&mut s);
         publish(layer, &s);
         layer
@@ -648,7 +635,7 @@ fn a_failed_publication_keeps_the_previous_revision_and_relations() {
         .unwrap();
     assert!(
         layer
-            .publish(&snapshot("second"), &PublishOptions::default())
+            .publish(&snapshot("second"), SCIP, &PublishOptions::default())
             .is_err()
     );
     let view = layer.view().unwrap().unwrap();
@@ -674,6 +661,7 @@ fn a_revision_follows_the_highest_id_and_older_revisions_go() {
     let published = layer
         .publish(
             &snapshot("b"),
+            SCIP,
             &PublishOptions {
                 strict: true,
                 replace_root_set: false,
@@ -696,7 +684,7 @@ fn a_revision_follows_the_highest_id_and_older_revisions_go() {
 fn the_input_digest_follows_the_input_and_ignores_the_facts() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
-    let digest = |layer: &mut Metalayer, s: &AnalysisSnapshot| {
+    let digest = |layer: &mut Metalayer, s: &AnalysisResult| {
         publish(layer, s);
         layer
             .view()
@@ -709,10 +697,10 @@ fn the_input_digest_follows_the_input_and_ignores_the_facts() {
     let first = digest(&mut layer, &snapshot("a"));
     assert_eq!(digest(&mut layer, &snapshot("b")), first);
     let mut other_options = snapshot("a");
-    other_options.options = "other".into();
+    *other_options.options_mut() = "other".into();
     assert_ne!(digest(&mut layer, &other_options), first);
     let mut other_file = snapshot("a");
-    other_file.documents[0] = document("a.py", "x = 2\n");
+    other_file.documents_mut()[0] = document("a.py", "x = 2\n");
     assert_ne!(digest(&mut layer, &other_file), first);
 }
 
@@ -722,8 +710,8 @@ fn a_second_root_set_is_refused_and_the_flag_replaces_it() {
     let mut layer = layer(dir.path());
     publish(&mut layer, &snapshot("a"));
     let mut other = snapshot("b");
-    other.project_root = "/other".into();
-    match layer.publish(&other, &PublishOptions::default()) {
+    other.set_project_root("/other");
+    match layer.publish(&other, SCIP, &PublishOptions::default()) {
         Err(ScippyError::RootSetMismatch { stored, requested }) => {
             assert_eq!(
                 (stored.as_str(), requested.as_str()),
@@ -736,6 +724,7 @@ fn a_second_root_set_is_refused_and_the_flag_replaces_it() {
     let replaced = layer
         .publish(
             &other,
+            SCIP,
             &PublishOptions {
                 strict: false,
                 replace_root_set: true,
@@ -753,13 +742,13 @@ fn a_shard_change_publishes_without_a_flag_and_rewrites_the_members() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("a");
-    s.shards = vec!["app".into(), "lib".into()];
+    *s.shards_mut() = vec!["app".into(), "lib".into()];
     publish(&mut layer, &s);
     assert_eq!(
         layer.view().unwrap().unwrap().root_set().unwrap().shards,
         vec!["app", "lib"]
     );
-    s.shards = vec!["lib".into()];
+    *s.shards_mut() = vec!["lib".into()];
     publish(&mut layer, &s);
     let root = layer.view().unwrap().unwrap().root_set().unwrap();
     assert_eq!(root.shards, vec!["lib"]);
@@ -783,7 +772,7 @@ fn eight_concurrent_publishers_all_succeed_with_distinct_revisions() {
                 let s = snapshot(&format!("t{i}"));
                 barrier.wait();
                 layer
-                    .publish(&s, &PublishOptions::default())
+                    .publish(&s, SCIP, &PublishOptions::default())
                     .map(|p| p.revision)
             })
         })
@@ -805,7 +794,11 @@ fn a_reader_sees_one_revision_while_a_writer_publishes() {
     let handle = std::thread::spawn(move || {
         for i in 0..100 {
             writer
-                .publish(&snapshot(&format!("t{i}")), &PublishOptions::default())
+                .publish(
+                    &snapshot(&format!("t{i}")),
+                    SCIP,
+                    &PublishOptions::default(),
+                )
                 .unwrap();
         }
     });
@@ -949,7 +942,7 @@ fn a_read_only_open_never_writes_or_rebuilds() {
     assert_eq!(reader.view().unwrap().unwrap().revision().id, 1);
     assert!(
         reader
-            .publish(&snapshot("b"), &PublishOptions::default())
+            .publish(&snapshot("b"), SCIP, &PublishOptions::default())
             .is_err()
     );
     drop(reader);
@@ -976,7 +969,7 @@ fn the_source_is_verified_by_its_hash() {
     let mut s = snapshot("t");
     let mut far = document("virtual/b.py", "y = 2\n");
     far.real_path = Some(outside.to_string_lossy().into_owned());
-    s.documents.push(far);
+    s.documents_mut().push(far);
     let mut layer = layer(dir.path());
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
@@ -1000,9 +993,9 @@ fn a_reference_in_an_unknown_file_fails_the_publish() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("t");
-    s.references
+    s.references_mut()
         .push(reference("missing.py", 0, 1, resolved("t")));
-    assert!(layer.publish(&s, &PublishOptions::default()).is_err());
+    assert!(layer.publish(&s, SCIP, &PublishOptions::default()).is_err());
     assert!(layer.view().unwrap().is_none());
 }
 
@@ -1048,14 +1041,14 @@ fn link(span: (u32, u32), state: &str, anchor_state: &str) -> AnalysisEdge {
 }
 
 /// A source note with links of every state, and the target notes.
-pub(crate) fn vault() -> AnalysisSnapshot {
+pub(crate) fn vault() -> AnalysisResult {
     let mut s = empty();
     let mut src = note("src.md");
     src.occurrences = vec![occurrence(0, 0, "g src.md/", "definition")];
     src.symbols = vec![symbol("g src.md/")];
-    s.documents = vec![src, note("t.md"), note("u.md")];
+    *s.documents_mut() = vec![src, note("t.md"), note("u.md")];
     let reference = |start, end, outcome| reference("src.md", start, end, outcome);
-    s.references = vec![
+    *s.references_mut() = vec![
         // [[t#Heading]] at 10..22: the target part and the anchor part have a reference each.
         reference(12, 13, resolved("g t.md/")),
         reference(14, 21, resolved("g t.md/Heading.")),
@@ -1084,7 +1077,7 @@ pub(crate) fn vault() -> AnalysisSnapshot {
     embed.link_kind = Some("embed".into());
     embed.state = Some("resolved".into());
     embed.anchor_state = Some("none".into());
-    s.edges = vec![
+    *s.edges_mut() = vec![
         anchored,
         link((30, 40), "resolved", "missing"),
         embed,
@@ -1218,15 +1211,15 @@ fn an_inheritance_edge_keeps_the_class_and_the_supertype() {
         "class A: pass\nclass B: pass\nclass C(A, B): pass\n",
     );
     a.symbols = vec![symbol("g A#"), symbol("g B#"), symbol("g C#")];
-    s.documents = vec![a];
-    s.references = vec![
+    *s.documents_mut() = vec![a];
+    *s.references_mut() = vec![
         reference("a.py", 36, 37, resolved("g A#")),
         reference("a.py", 39, 40, resolved("g B#")),
     ];
     for (span, _) in [((36, 37), "A"), ((39, 40), "B")] {
         let mut e = edge("inheritance", "a.py", span);
         e.source = Some("g C#".into());
-        s.edges.push(e);
+        s.edges_mut().push(e);
     }
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
@@ -1255,8 +1248,8 @@ fn an_edge_that_names_no_reference_fails_the_publish() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("t");
-    s.edges = vec![edge("inheritance", "a.py", (7, 8))];
-    assert!(layer.publish(&s, &PublishOptions::default()).is_err());
+    *s.edges_mut() = vec![edge("inheritance", "a.py", (7, 8))];
+    assert!(layer.publish(&s, SCIP, &PublishOptions::default()).is_err());
     assert!(layer.view().unwrap().is_none());
 }
 
@@ -1273,7 +1266,7 @@ fn the_reference_kind_round_trips() {
     for (n, kind) in all.into_iter().enumerate() {
         let mut r = reference("a.py", 10 + n as u32, 11 + n as u32, resolved("t"));
         r.kind = Some(kind);
-        s.references.push(r);
+        s.references_mut().push(r);
     }
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
@@ -1307,10 +1300,8 @@ fn every_bound_round_trips_through_publish_and_view() {
     ];
     for (n, bound) in all.into_iter().enumerate() {
         let r = reference("a.py", 10 + n as u32, 11 + n as u32, kept("t", bound));
-        s.references.push(r);
+        s.references_mut().push(r);
     }
-    s.analysis_exact = false;
-    s.bounded_references = 4;
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
     let limited: Vec<_> = view
@@ -1349,9 +1340,7 @@ fn an_unknown_stored_bound_or_kind_is_rejected() {
     let mut s = snapshot("t");
     let mut r = reference("a.py", 10, 11, kept("t", Bound::Work));
     r.kind = Some(ReferenceKind::Plain);
-    s.references.push(r);
-    s.analysis_exact = false;
-    s.bounded_references = 1;
+    s.references_mut().push(r);
     publish(&mut layer, &s);
 
     // The CHECK constraints refuse an unknown value.
@@ -1489,15 +1478,15 @@ fn a_support_file_is_part_of_the_input_digest() {
     let mut s = snapshot("a");
     publish(&mut layer, &s);
     let plain = digest_of(&mut layer);
-    s.support_inputs = vec![input("pyproject.toml", Some("aa"))];
+    *s.support_inputs_mut() = vec![input("pyproject.toml", Some("aa"))];
     publish(&mut layer, &s);
     let with = digest_of(&mut layer);
     assert_ne!(plain, with);
-    s.support_inputs = vec![input("pyproject.toml", Some("bb"))];
+    *s.support_inputs_mut() = vec![input("pyproject.toml", Some("bb"))];
     publish(&mut layer, &s);
     assert_ne!(digest_of(&mut layer), with);
     // The same file that did not exist is another input than a file with a hash.
-    s.support_inputs = vec![input("pyproject.toml", None)];
+    *s.support_inputs_mut() = vec![input("pyproject.toml", None)];
     publish(&mut layer, &s);
     let absent = digest_of(&mut layer);
     assert_ne!(absent, plain);
@@ -1524,7 +1513,7 @@ fn a_support_file_is_checked_against_the_disk() {
     let file = root.join("pyproject.toml");
     std::fs::write(&file, "[project]\n").unwrap();
     let mut s = snapshot("a");
-    s.support_inputs = vec![
+    *s.support_inputs_mut() = vec![
         input("pyproject.toml", Some(&sha256_of("[project]\n"))),
         input("tsconfig.json", None),
     ];
@@ -1597,7 +1586,7 @@ fn a_republish_replaces_the_facts_with_the_same_facts() {
         for round in 1..=2 {
             // A new tool version changes the key and no fact row, so the publish runs in full.
             let mut again = s.clone();
-            again.tool_version = format!("test-{round}");
+            again.set_tool_version(&format!("test-{round}"));
             assert_eq!(publish(&mut layer, &again), first + round, "{name}");
             assert_eq!(dump_facts(&layer), facts, "{name}: round {round}");
             assert_eq!(count(&layer, "revision"), 1, "{name}");
@@ -1657,10 +1646,11 @@ fn dump_revision(layer: &Metalayer) -> Vec<String> {
     .collect()
 }
 
-fn publish_with(layer: &mut Metalayer, s: &AnalysisSnapshot, strict: bool) -> Published {
+fn publish_strict(layer: &mut Metalayer, s: &AnalysisResult, strict: bool) -> Published {
     layer
         .publish(
             s,
+            SCIP,
             &PublishOptions {
                 strict,
                 replace_root_set: false,
@@ -1674,7 +1664,7 @@ fn an_unchanged_rerun_skips_the_publish_and_keeps_every_row() {
     for (name, s) in [("rich", rich()), ("vault", vault())] {
         let dir = tempfile::tempdir().unwrap();
         let mut layer = layer(dir.path());
-        let first = publish_with(&mut layer, &s, false);
+        let first = publish_strict(&mut layer, &s, false);
         assert!(!first.skipped, "{name}");
         // Fix the time, so that a new row would show.
         layer
@@ -1687,7 +1677,7 @@ fn an_unchanged_rerun_skips_the_publish_and_keeps_every_row() {
         let facts = dump_facts(&layer);
         let revision = dump_revision(&layer);
         for _ in 0..2 {
-            let again = publish_with(&mut layer, &s, false);
+            let again = publish_strict(&mut layer, &s, false);
             assert!(again.skipped, "{name}");
             assert_eq!(again.revision, first.revision, "{name}");
             assert_eq!(again.scip_sha256, first.scip_sha256, "{name}");
@@ -1708,49 +1698,52 @@ fn a_skipped_publish_still_checks_the_root_set() {
     let mut layer = layer(dir.path());
     publish(&mut layer, &snapshot("a"));
     let mut other = snapshot("a");
-    other.project_root = "/other".into();
-    let refused = layer.publish(&other, &PublishOptions::default());
+    other.set_project_root("/other");
+    let refused = layer.publish(&other, SCIP, &PublishOptions::default());
     assert!(matches!(refused, Err(ScippyError::RootSetMismatch { .. })));
 }
 
 /// Each case changes one thing that a publish writes. The next publish must run in full.
 #[test]
 fn any_change_of_what_a_publish_writes_publishes_again() {
-    type Change = fn(&mut AnalysisSnapshot);
+    type Change = fn(&mut AnalysisResult);
     let changes: Vec<(&str, Change)> = vec![
         ("source", |s| {
-            s.documents[0].source = "x = 22\n".into();
-            s.documents[0].sha256 = Some(sha256_hex(b"x = 22\n"));
+            s.documents_mut()[0].source = "x = 22\n".into();
+            s.documents_mut()[0].sha256 = Some(sha256_hex(b"x = 22\n"));
         }),
-        ("source size only", |s| s.documents[0].source.push('#')),
+        ("source size only", |s| {
+            let d = &mut s.documents_mut()[0];
+            d.source = format!("{}#", d.source).into();
+        }),
         ("document language", |s| {
-            s.documents[0].language = "Other".into()
+            s.documents_mut()[0].language = "Other".into()
         }),
-        ("document pack", |s| s.documents[0].pack = None),
+        ("document pack", |s| s.documents_mut()[0].pack = None),
         ("real path", |s| {
-            s.documents[0].real_path = Some("/real/a.py".into())
+            s.documents_mut()[0].real_path = Some("/real/a.py".into())
         }),
-        ("stale", |s| s.documents[0].stale = true),
+        ("stale", |s| s.documents_mut()[0].stale = true),
         ("occurrence", |s| {
-            s.documents[0]
+            s.documents_mut()[0]
                 .occurrences
                 .push(occurrence(0, 1, "g a.", "reference"))
         }),
         ("declared symbol", |s| {
-            s.documents[0].symbols.push(symbol("g f()."))
+            s.documents_mut()[0].symbols.push(symbol("g f()."))
         }),
         ("symbol kind", |s| {
             let mut declared = symbol("g f().");
             declared.kind = "Class".into();
-            s.documents[0].symbols.push(declared);
+            s.documents_mut()[0].symbols.push(declared);
         }),
         ("symbol edge", |s| {
             let mut declared = symbol("g f().");
             declared.implements = vec!["g base.".into()];
-            s.documents[0].symbols.push(declared);
+            s.documents_mut()[0].symbols.push(declared);
         }),
         ("site", |s| {
-            s.documents[0].sites.push(scippy_core::AnalysisSite {
+            s.documents_mut()[0].sites.push(scippy_core::AnalysisSite {
                 symbol: "g f().".into(),
                 kind: "function".into(),
                 name: "f".into(),
@@ -1761,28 +1754,28 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
             })
         }),
         ("reference target", |s| {
-            s.references[0].outcome = resolved("b")
+            s.references_mut()[0].outcome = resolved("b")
         }),
-        ("reference span", |s| s.references[0].end = 2),
+        ("reference span", |s| s.references_mut()[0].end = 2),
         ("reference kind", |s| {
-            s.references[0].kind = Some(scippy_core::ReferenceKind::Member)
+            s.references_mut()[0].kind = Some(scippy_core::ReferenceKind::Member)
         }),
         ("reference limit", |s| {
-            s.references[0].outcome = kept("a", Bound::Work);
-            s.analysis_exact = false;
+            s.references_mut()[0].outcome = kept("a", Bound::Work);
         }),
         ("reference outcome", |s| {
-            s.references[0].outcome = unresolved("no-path")
+            s.references_mut()[0].outcome = unresolved("no-path")
         }),
         ("extra reference", |s| {
-            s.references.push(reference("a.py", 2, 3, resolved("a")))
+            s.references_mut()
+                .push(reference("a.py", 2, 3, resolved("a")))
         }),
-        ("edge", |s| s.edges.push(edge("link", "a.py", (0, 1)))),
+        ("edge", |s| s.edges_mut().push(edge("link", "a.py", (0, 1)))),
         ("external symbol", |s| {
-            s.external_symbols.push(symbol("g ext."))
+            s.external_symbols_mut().push(symbol("g ext."))
         }),
         ("diagnostic", |s| {
-            s.diagnostics.push(AnalysisDiagnostic {
+            s.diagnostics_mut().push(AnalysisDiagnostic {
                 severity: "Warning".into(),
                 stage: "Discover".into(),
                 file: None,
@@ -1792,51 +1785,64 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
             })
         }),
         ("lost file", |s| {
-            s.lost_files.push(lost("b.py", "file-too-large"));
+            s.lost_files_mut().push(lost("b.py", "file-too-large"));
             derive_losses(s);
         }),
         ("support input", |s| {
-            s.support_inputs = vec![input("pyproject.toml", Some("aa"))]
+            *s.support_inputs_mut() = vec![input("pyproject.toml", Some("aa"))]
         }),
         ("support input path", |s| {
-            s.support_inputs = vec![scippy_core::AnalysisInput {
+            *s.support_inputs_mut() = vec![scippy_core::AnalysisInput {
                 path: "pyproject.toml".into(),
                 real_path: Some("/real/pyproject.toml".into()),
                 sha256: None,
             }]
         }),
-        ("options", |s| s.options = "other".into()),
-        ("tool version", |s| s.tool_version = "other".into()),
-        ("scip bytes", |s| s.scip = b"other scip".to_vec()),
-        ("shards", |s| s.shards = vec!["root".into()]),
+        ("options", |s| *s.options_mut() = "other".into()),
+        ("tool version", |s| s.set_tool_version("other")),
+        ("shards", |s| *s.shards_mut() = vec!["root".into()]),
         ("project root only", |s| {
-            s.root_mode = scippy_core::RootMode::ProjectOnly
+            s.set_root_mode(scippy_core::RootMode::ProjectOnly)
         }),
         ("roots links only", |s| {
-            s.root_mode = scippy_core::RootMode::LinksOnly
+            s.set_root_mode(scippy_core::RootMode::LinksOnly)
         }),
     ];
     for (name, change) in changes {
         let dir = tempfile::tempdir().unwrap();
         let mut layer = layer(dir.path());
-        let first = publish_with(&mut layer, &snapshot("a"), false);
+        let first = publish_strict(&mut layer, &snapshot("a"), false);
         let mut changed = snapshot("a");
         change(&mut changed);
-        let second = publish_with(&mut layer, &changed, false);
+        let second = publish_strict(&mut layer, &changed, false);
         assert!(!second.skipped, "{name}: the change must publish");
         assert_eq!(second.revision, first.revision + 1, "{name}");
         assert_eq!(count(&layer, "revision"), 1, "{name}");
         // The same change again is an unchanged rerun.
-        let third = publish_with(&mut layer, &changed, false);
+        let third = publish_strict(&mut layer, &changed, false);
         assert!(third.skipped, "{name}: the rerun must skip");
         assert_eq!(third.revision, second.revision, "{name}");
     }
 }
 
+#[test]
+fn a_change_of_only_the_scip_bytes_publishes_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let s = snapshot("a");
+    let first = publish_with(&mut layer, &s, SCIP);
+    let again = publish_with(&mut layer, &s, b"other scip");
+    assert_eq!(again, first + 1);
+    let info = layer.view().unwrap().unwrap().revision().clone();
+    assert_eq!(info.scip_sha256, sha256_hex(b"other scip"));
+    // The same bytes again are an unchanged rerun.
+    assert_eq!(publish_with(&mut layer, &s, b"other scip"), again);
+}
+
 /// Two snapshots that differ only in the ambiguity kind of one reference.
-fn ambiguity_snapshot(kind: AmbiguityKind) -> AnalysisSnapshot {
+fn ambiguity_snapshot(kind: AmbiguityKind) -> AnalysisResult {
     let mut s = snapshot("a");
-    s.references
+    s.references_mut()
         .push(reference("a.py", 2, 3, ambiguous(&["g a.", "g b."], kind)));
     s
 }
@@ -1845,16 +1851,16 @@ fn ambiguity_snapshot(kind: AmbiguityKind) -> AnalysisSnapshot {
 fn a_change_of_only_the_ambiguity_kind_publishes_again() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
-    let first = publish_with(
+    let first = publish_strict(
         &mut layer,
         &ambiguity_snapshot(AmbiguityKind::Competing),
         false,
     );
     let union = ambiguity_snapshot(AmbiguityKind::Union);
-    let second = publish_with(&mut layer, &union, false);
+    let second = publish_strict(&mut layer, &union, false);
     assert!(!second.skipped, "the new kind must publish");
     assert_eq!(second.revision, first.revision + 1);
-    assert!(publish_with(&mut layer, &union, false).skipped);
+    assert!(publish_strict(&mut layer, &union, false).skipped);
     let view = layer.view().unwrap().unwrap();
     let rows = view.references(ReferenceQuery::default()).unwrap();
     let kinds: Vec<_> = rows
@@ -1872,8 +1878,9 @@ fn the_database_requires_the_ambiguity_for_ambiguous_rows_only() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = ambiguity_snapshot(AmbiguityKind::Competing);
-    s.references.push(reference("a.py", 4, 5, resolved("g a.")));
-    s.references
+    s.references_mut()
+        .push(reference("a.py", 4, 5, resolved("g a.")));
+    s.references_mut()
         .push(reference("a.py", 6, 7, unresolved("no-path")));
     publish(&mut layer, &s);
     let set = |start: i64, value: &str| {
@@ -1896,13 +1903,13 @@ fn the_flags_of_the_run_decide_the_key() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let s = snapshot("a");
-    let first = publish_with(&mut layer, &s, false);
+    let first = publish_strict(&mut layer, &s, false);
     // `--strict` is a flag that the revision records.
-    let strict = publish_with(&mut layer, &s, true);
+    let strict = publish_strict(&mut layer, &s, true);
     assert!(!strict.skipped);
     assert_eq!(strict.revision, first.revision + 1);
-    assert!(publish_with(&mut layer, &s, true).skipped);
-    let not_strict = publish_with(&mut layer, &s, false);
+    assert!(publish_strict(&mut layer, &s, true).skipped);
+    let not_strict = publish_strict(&mut layer, &s, false);
     assert!(!not_strict.skipped);
     assert_eq!(not_strict.revision, strict.revision + 1);
 }
@@ -1913,10 +1920,10 @@ fn a_change_that_the_facts_do_not_hold_still_skips() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("a");
-    s.documents[0].symbols = vec![symbol("g f().")];
-    let first = publish_with(&mut layer, &s, false);
-    s.documents[0].symbols[0].decl = Some(scippy_core::DeclRecord::default());
-    let again = publish_with(&mut layer, &s, false);
+    s.documents_mut()[0].symbols = vec![symbol("g f().")];
+    let first = publish_strict(&mut layer, &s, false);
+    s.documents_mut()[0].symbols[0].decl = Some(scippy_core::DeclRecord::default());
+    let again = publish_strict(&mut layer, &s, false);
     assert!(again.skipped);
     assert_eq!(again.revision, first.revision);
 }
@@ -1938,10 +1945,10 @@ fn a_database_of_the_previous_format_publishes() {
         .unwrap();
     let mut layer = Metalayer::open(&path).unwrap();
     assert!(layer.view().unwrap().is_none());
-    let published = publish_with(&mut layer, &s, false);
+    let published = publish_strict(&mut layer, &s, false);
     assert!(!published.skipped);
     assert_eq!(published.revision, 1);
-    assert!(publish_with(&mut layer, &s, false).skipped);
+    assert!(publish_strict(&mut layer, &s, false).skipped);
 }
 
 #[test]
@@ -1954,12 +1961,12 @@ fn a_skipped_publish_keeps_the_identity_binding_of_an_equal_digest() {
     let s = rich();
     let options = PublishOptions::default();
     let first = layer
-        .publish_with_identity_ids(&s, &options, &identity, &ids)
+        .publish_with_identity_ids(&s, SCIP, &options, &identity, &ids)
         .unwrap();
     assert!(!first.skipped);
     assert!(!first.rebind.as_ref().unwrap().skipped);
     let again = layer
-        .publish_with_identity_ids(&s, &options, &identity, &ids)
+        .publish_with_identity_ids(&s, SCIP, &options, &identity, &ids)
         .unwrap();
     assert!(again.skipped);
     assert_eq!(again.revision, first.revision);
@@ -1997,9 +2004,13 @@ fn a_publish_keeps_every_index_and_a_failed_publish_rolls_the_indexes_back() {
     assert_eq!(index_names(&layer), fresh);
     // A reference in an unknown file fails the publish after the indexes went.
     let mut bad = rich();
-    bad.references
+    bad.references_mut()
         .push(reference("none.py", 0, 1, resolved("g f().")));
-    assert!(layer.publish(&bad, &PublishOptions::default()).is_err());
+    assert!(
+        layer
+            .publish(&bad, SCIP, &PublishOptions::default())
+            .is_err()
+    );
     assert_eq!(index_names(&layer), fresh);
     assert_eq!(count(&layer, "revision"), 1);
 }

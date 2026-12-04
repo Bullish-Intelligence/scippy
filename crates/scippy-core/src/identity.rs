@@ -24,6 +24,12 @@ impl SymbolId {
         Self(format_symbol(Symbol::new_local(id as usize)))
     }
 
+    /// The symbol with this text. The text comes from a symbol that this module made, as an
+    /// analysis result keeps it.
+    pub fn from_text(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

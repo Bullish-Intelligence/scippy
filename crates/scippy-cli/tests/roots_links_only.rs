@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisSnapshot, IndexRequest, RootMode, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, RootMode, index_project_with_snapshot};
 use scippy_loci::LociPack;
 use scippy_python::PythonPack;
 use serde_json::Value;
@@ -63,7 +63,7 @@ fn workspace() -> Workspace {
     }
 }
 
-fn snapshot(vault: &Path, output: &Path, links_only: bool) -> AnalysisSnapshot {
+fn snapshot(vault: &Path, output: &Path, links_only: bool) -> AnalysisResult {
     let mut request = IndexRequest::new(vault, output);
     request.root_mode = if links_only {
         RootMode::LinksOnly
@@ -75,15 +75,19 @@ fn snapshot(vault: &Path, output: &Path, links_only: bool) -> AnalysisSnapshot {
         .1
 }
 
-fn paths(snapshot: &AnalysisSnapshot) -> BTreeSet<String> {
-    snapshot.documents.iter().map(|d| d.path.clone()).collect()
+fn paths(snapshot: &AnalysisResult) -> BTreeSet<String> {
+    snapshot
+        .documents()
+        .iter()
+        .map(|d| d.path.clone())
+        .collect()
 }
 
 /// The state of the link edges of `Home.md`, by the text of the link.
-fn link_states(snapshot: &AnalysisSnapshot, vault: &Path) -> Vec<(String, String)> {
+fn link_states(snapshot: &AnalysisResult, vault: &Path) -> Vec<(String, String)> {
     let text = fs::read_to_string(vault.join("Home.md")).unwrap();
     let mut states: Vec<(u32, String, String)> = snapshot
-        .edges
+        .edges()
         .iter()
         .filter(|e| e.path == "Home.md" && e.kind == "link")
         .map(|e| {
@@ -115,12 +119,12 @@ fn the_links_into_a_root_resolve_and_no_python_document_of_the_root_exists() {
     let links = snapshot(&ws.vault, &ws.base.join("links.scip"), true);
 
     // The flags: the mode is on, and the other mode is off.
-    assert_eq!(links.root_mode, RootMode::LinksOnly);
-    assert_eq!(all.root_mode, RootMode::All);
-    assert_ne!(links.options, all.options);
+    assert_eq!(links.root_mode(), RootMode::LinksOnly);
+    assert_eq!(all.root_mode(), RootMode::All);
+    assert_ne!(links.options(), all.options());
     // The run keeps the root names: each root file has the root of a full run.
-    assert_eq!(links.shards, ["code"]);
-    assert_eq!(all.shards, ["code"]);
+    assert_eq!(links.shards(), ["code"]);
+    assert_eq!(all.shards(), ["code"]);
 
     // Every link has the state of the full run.
     let full = link_states(&all, &ws.vault);
@@ -136,7 +140,7 @@ fn the_links_into_a_root_resolve_and_no_python_document_of_the_root_exists() {
     assert!(!found.contains("code/other.py"), "{found:?}");
     for path in ["code/lib.py", "code/pkg/util.py"] {
         let doc = links
-            .documents
+            .documents()
             .iter()
             .find(|d| d.path == path)
             .unwrap_or_else(|| panic!("no stub for {path}: {found:?}"));
@@ -160,7 +164,7 @@ fn the_links_into_a_root_resolve_and_no_python_document_of_the_root_exists() {
     let full_paths = paths(&all);
     assert!(full_paths.contains("code/other.py"));
     assert!(
-        all.documents
+        all.documents()
             .iter()
             .any(|d| d.path == "code/lib.py" && !d.language.is_empty() && d.pack.is_some())
     );
@@ -174,13 +178,13 @@ fn the_mode_loses_no_input_on_its_own() {
     let all = snapshot(&ws.vault, &ws.base.join("all.scip"), false);
     let links = snapshot(&ws.vault, &ws.base.join("links.scip"), true);
     assert!(
-        all.lost_files.iter().any(|f| f.path == "code/broken.py"),
+        all.lost_files().iter().any(|f| f.path == "code/broken.py"),
         "{:?}",
-        all.lost_files
+        all.lost_files()
     );
-    assert!(links.lost_files.is_empty(), "{:?}", links.lost_files);
-    assert!(links.input_complete);
-    assert!(links.analysis_exact);
+    assert!(links.lost_files().is_empty(), "{:?}", links.lost_files());
+    assert!(links.input_complete());
+    assert!(links.analysis_exact());
 }
 
 fn index(args: &[&str], vault: &Path, output: &Path, database: &Path) -> std::process::Output {

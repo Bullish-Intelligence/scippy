@@ -21,6 +21,7 @@ use crate::error::ScippyError;
 use crate::identity::SymbolId;
 use crate::positions::{LineIndex, Range};
 use crate::project::ProjectRelativePath;
+use crate::result::AnalysisResult;
 
 /// Why an occurrence exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,6 +31,29 @@ pub(crate) enum Role {
     Import,
     /// The occurrence reads the content of the symbol, as an embed does.
     ReadAccess,
+}
+
+impl Role {
+    /// The stable text of the role, as the analysis result keeps it.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Reference => "reference",
+            Self::Definition => "definition",
+            Self::Import => "import",
+            Self::ReadAccess => "read",
+        }
+    }
+
+    /// The role with this text, or `None` for an unknown text.
+    pub(crate) fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "reference" => Some(Self::Reference),
+            "definition" => Some(Self::Definition),
+            "import" => Some(Self::Import),
+            "read" => Some(Self::ReadAccess),
+            _ => None,
+        }
+    }
 }
 
 /// A symbol occurrence. The span is in bytes of the document source.
@@ -64,6 +88,59 @@ pub enum SymbolKind {
     Key,
 }
 
+impl SymbolKind {
+    /// Every kind, in declaration order.
+    const ALL: [SymbolKind; 18] = [
+        Self::Unspecified,
+        Self::Module,
+        Self::Class,
+        Self::Function,
+        Self::Method,
+        Self::Variable,
+        Self::Constant,
+        Self::Field,
+        Self::Parameter,
+        Self::Interface,
+        Self::Enum,
+        Self::EnumMember,
+        Self::TypeAlias,
+        Self::Namespace,
+        Self::TypeParameter,
+        Self::Property,
+        Self::File,
+        Self::Key,
+    ];
+
+    /// The stable name of the kind. It is the name of the variant.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Unspecified => "Unspecified",
+            Self::Module => "Module",
+            Self::Class => "Class",
+            Self::Function => "Function",
+            Self::Method => "Method",
+            Self::Variable => "Variable",
+            Self::Constant => "Constant",
+            Self::Field => "Field",
+            Self::Parameter => "Parameter",
+            Self::Interface => "Interface",
+            Self::Enum => "Enum",
+            Self::EnumMember => "EnumMember",
+            Self::TypeAlias => "TypeAlias",
+            Self::Namespace => "Namespace",
+            Self::TypeParameter => "TypeParameter",
+            Self::Property => "Property",
+            Self::File => "File",
+            Self::Key => "Key",
+        }
+    }
+
+    /// The kind with this name, or `None` for an unknown name.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
 /// Metadata of a symbol that the document defines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SymbolInfo {
@@ -94,9 +171,10 @@ pub(crate) struct Document {
     pub sites: Vec<crate::snapshot::AnalysisSite>,
 }
 
-/// Everything the emitter writes.
+/// What the encoder reads. [`AnalysisResult::encode_scip`] builds it from the result, and it
+/// lives only for one call of the encoder.
 #[derive(Clone, Debug)]
-pub(crate) struct IndexData {
+pub(crate) struct ScipInput {
     /// The absolute project root. The emitter writes it as a `file://` URI.
     pub project_root: PathBuf,
     pub documents: Vec<Document>,
@@ -105,17 +183,15 @@ pub(crate) struct IndexData {
 }
 
 /// Check, sort, and serialize the index.
-pub(crate) fn encode(index: IndexData) -> Result<Vec<u8>, ScippyError> {
+pub(crate) fn encode(index: ScipInput) -> Result<Vec<u8>, ScippyError> {
     build(index)?
         .write_to_bytes()
         .map_err(|e| ScippyError::Serialize(e.to_string()))
 }
 
-/// Serialize the index and write it to `output` through a temporary file and a rename.
-/// A failure leaves no truncated file at `output`.
-pub(crate) fn write_index(index: IndexData, output: &Path) -> Result<(), ScippyError> {
-    let bytes = encode(index)?;
-    write_atomic(output, &bytes)
+/// Encode the SCIP index of an analysis result.
+pub(crate) fn encode_result(result: &AnalysisResult) -> Result<Vec<u8>, ScippyError> {
+    encode(result.scip_input()?)
 }
 
 /// Write SCIP bytes to `output` through a temporary file and a rename.
@@ -175,7 +251,7 @@ fn create_temp(path: &Path, name: &str) -> std::io::Result<(fs::File, PathBuf)> 
     ))
 }
 
-fn build(mut index: IndexData) -> Result<Index, ScippyError> {
+fn build(mut index: ScipInput) -> Result<Index, ScippyError> {
     index.documents.sort_by(|a, b| a.path.cmp(&b.path));
     if let Some(pair) = index.documents.windows(2).find(|w| w[0].path == w[1].path) {
         return Err(ScippyError::DuplicateDocument {
@@ -490,12 +566,35 @@ mod tests {
         }
     }
 
-    fn data(documents: Vec<Document>) -> IndexData {
-        IndexData {
+    fn data(documents: Vec<Document>) -> ScipInput {
+        ScipInput {
             project_root: "/proj/root".into(),
             documents,
             external_symbols: vec![],
         }
+    }
+
+    /// Encode `index` and write it, as a publication does.
+    fn write_index(index: ScipInput, output: &Path) -> Result<(), ScippyError> {
+        write_scip(output, &encode(index)?)
+    }
+
+    #[test]
+    fn kind_names_and_role_codes_round_trip() {
+        for kind in SymbolKind::ALL {
+            assert_eq!(SymbolKind::from_name(kind.name()), Some(kind));
+            assert_eq!(kind.name(), format!("{kind:?}"));
+        }
+        assert_eq!(SymbolKind::from_name("Nope"), None);
+        for role in [
+            Role::Reference,
+            Role::Definition,
+            Role::Import,
+            Role::ReadAccess,
+        ] {
+            assert_eq!(Role::from_code(role.code()), Some(role));
+        }
+        assert_eq!(Role::from_code("nope"), None);
     }
 
     fn parse(bytes: &[u8]) -> Index {

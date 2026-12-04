@@ -222,7 +222,7 @@ fn a_run_prepares_each_enabled_pack_once() {
     assert_eq!(pack.prepared.load(Ordering::SeqCst), 1);
 }
 
-fn snapshot_of(pack: &Probe) -> scippy_core::AnalysisSnapshot {
+fn snapshot_of(pack: &Probe) -> scippy_core::AnalysisResult {
     let dir = project(&[("n.txt", "head\n")]);
     let out = dir.path().join("index.scip");
     index_project_with_snapshot(&IndexRequest::new(dir.path(), &out), &[pack])
@@ -237,8 +237,11 @@ fn an_error_with_no_producer_record_still_makes_the_input_incomplete() {
         ..Probe::new()
     };
     let snapshot = snapshot_of(&pack);
-    assert!(!snapshot.input_complete);
-    assert_eq!(snapshot.lost_input, [InputLoss::run("unclassified-error")]);
+    assert!(!snapshot.input_complete());
+    assert_eq!(
+        snapshot.lost_input(),
+        [InputLoss::run("unclassified-error")]
+    );
 }
 
 #[test]
@@ -250,15 +253,15 @@ fn a_producer_record_explains_its_error() {
         ..Probe::new()
     };
     let snapshot = snapshot_of(&pack);
-    assert!(!snapshot.input_complete);
-    assert_eq!(snapshot.lost_input.len(), 1);
-    assert_eq!(snapshot.lost_input[0].reason, "probe-failure");
-    assert!(matches!(snapshot.lost_input[0].scope, LossScope::Path(_)));
+    assert!(!snapshot.input_complete());
+    assert_eq!(snapshot.lost_input().len(), 1);
+    assert_eq!(snapshot.lost_input()[0].reason, "probe-failure");
+    assert!(matches!(snapshot.lost_input()[0].scope, LossScope::Path(_)));
 }
 
 #[test]
 fn a_run_without_a_loss_is_complete() {
     let snapshot = snapshot_of(&Probe::new());
-    assert!(snapshot.input_complete);
-    assert!(snapshot.lost_input.is_empty());
+    assert!(snapshot.input_complete());
+    assert!(snapshot.lost_input().is_empty());
 }

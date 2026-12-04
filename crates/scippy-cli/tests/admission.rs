@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use scippy_core::{AnalysisSnapshot, IndexRequest, ReferenceOutcome, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, ReferenceOutcome, index_project_with_snapshot};
 use scippy_loci::LociPack;
 use scippy_metalayer::Metalayer;
 use scippy_python::PythonPack;
@@ -20,7 +20,7 @@ fn write(root: &Path, path: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn snapshot(vault: &Path) -> AnalysisSnapshot {
+fn snapshot(vault: &Path) -> AnalysisResult {
     let out = tempfile::tempdir().unwrap();
     let request = IndexRequest::new(vault, out.path().join("index.scip"));
     index_project_with_snapshot(&request, &[&PythonPack, &LociPack])
@@ -89,9 +89,9 @@ fn collision(vault_extra: &str, app_extra: &str) -> Collision {
     Collision { _dir: dir, vault }
 }
 
-fn collisions(snapshot: &AnalysisSnapshot) -> Vec<(Option<&str>, &str)> {
+fn collisions(snapshot: &AnalysisResult) -> Vec<(Option<&str>, &str)> {
     snapshot
-        .diagnostics
+        .diagnostics()
         .iter()
         .filter(|d| d.code == "root-name-collision")
         .map(|d| (d.file.as_deref(), d.message.as_str()))
@@ -99,9 +99,9 @@ fn collisions(snapshot: &AnalysisSnapshot) -> Vec<(Option<&str>, &str)> {
 }
 
 /// The symbols that the references of `path` resolve to.
-fn resolved_in<'a>(snapshot: &'a AnalysisSnapshot, path: &str) -> Vec<&'a str> {
+fn resolved_in<'a>(snapshot: &'a AnalysisResult, path: &str) -> Vec<&'a str> {
     snapshot
-        .references
+        .references()
         .iter()
         .filter(|r| r.path == path)
         .filter_map(|r| match &r.outcome {
@@ -123,7 +123,7 @@ fn without_an_alias_the_collision_drops_the_link_and_names_the_declaring_root() 
         [Some("app/pyproject.toml"), Some("app2/pyproject.toml")]
     );
     assert!(found[0].1.contains("one, two"), "{}", found[0].1);
-    assert!(!snapshot.input_complete);
+    assert!(!snapshot.input_complete());
     assert!(
         !resolved_in(&snapshot, "app/main.py")
             .iter()
@@ -140,9 +140,9 @@ fn a_vault_alias_settles_the_name_for_every_root() {
     assert!(
         collisions(&snapshot).is_empty(),
         "{:?}",
-        snapshot.diagnostics
+        snapshot.diagnostics()
     );
-    assert!(snapshot.input_complete);
+    assert!(snapshot.input_complete());
     for app in ["app/main.py", "app2/main.py"] {
         let symbols = resolved_in(&snapshot, app);
         assert!(
@@ -204,15 +204,19 @@ fn nested(inner_name: &str, via_link: bool) -> (tempfile::TempDir, PathBuf) {
     (dir, vault)
 }
 
-fn paths(snapshot: &AnalysisSnapshot) -> Vec<&str> {
-    let mut all: Vec<&str> = snapshot.documents.iter().map(|d| d.path.as_str()).collect();
+fn paths(snapshot: &AnalysisResult) -> Vec<&str> {
+    let mut all: Vec<&str> = snapshot
+        .documents()
+        .iter()
+        .map(|d| d.path.as_str())
+        .collect();
     all.sort_unstable();
     all
 }
 
-fn overlaps(snapshot: &AnalysisSnapshot) -> Vec<&str> {
+fn overlaps(snapshot: &AnalysisResult) -> Vec<&str> {
     snapshot
-        .diagnostics
+        .diagnostics()
         .iter()
         .filter(|d| d.code == "root-overlap")
         .map(|d| d.message.as_str())
@@ -224,14 +228,14 @@ fn a_nested_root_warns_and_keeps_each_shared_file_in_the_inner_root_only() {
     let (_dir, vault) = nested("inner", false);
     let snapshot = snapshot(&vault);
     let found = overlaps(&snapshot);
-    assert_eq!(found.len(), 1, "{:?}", snapshot.diagnostics);
+    assert_eq!(found.len(), 1, "{:?}", snapshot.diagnostics());
     assert!(
         found[0].contains("inner") && found[0].contains("outer"),
         "{}",
         found[0]
     );
     let warning = snapshot
-        .diagnostics
+        .diagnostics()
         .iter()
         .find(|d| d.code == "root-overlap")
         .unwrap();
@@ -242,14 +246,14 @@ fn a_nested_root_warns_and_keeps_each_shared_file_in_the_inner_root_only() {
         ["Home.md", "inner/code.py", "inner/deep.md", "outer/top.md"]
     );
     // A warning does not make the input incomplete.
-    assert!(snapshot.input_complete, "{:?}", snapshot.diagnostics);
+    assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
 }
 
 #[test]
 fn a_root_reached_by_a_symbolic_link_overlaps_by_its_real_path() {
     let (_dir, vault) = nested("linked", true);
     let snapshot = snapshot(&vault);
-    assert_eq!(overlaps(&snapshot).len(), 1, "{:?}", snapshot.diagnostics);
+    assert_eq!(overlaps(&snapshot).len(), 1, "{:?}", snapshot.diagnostics());
     assert_eq!(
         paths(&snapshot),
         [

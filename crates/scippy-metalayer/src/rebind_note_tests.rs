@@ -5,11 +5,12 @@
 
 use rusqlite::Connection;
 use scippy_core::{
-    AnalysisDocument, AnalysisSnapshot, AnalysisSymbol, DeclRecord, IdentityFamily, OutlineKind,
+    AnalysisDocument, AnalysisResult, AnalysisSymbol, DeclRecord, IdentityFamily, OutlineKind,
     OutlineRecord,
 };
 
 use crate::publish::sha256_hex;
+use crate::tests::SCIP;
 use crate::*;
 
 /// One note of a test run.
@@ -137,7 +138,7 @@ fn document(n: &Note) -> AnalysisDocument {
         identity: IdentityFamily::Notes,
         real_path: None,
         sha256: Some(sha256_hex(n.text.as_bytes())),
-        source: n.text.clone(),
+        source: n.text.as_str().into(),
         stale: false,
         occurrences: Vec::new(),
         symbols,
@@ -169,6 +170,15 @@ impl Row {
     }
 }
 
+/// A result of the vault with these documents.
+fn synthetic(documents: Vec<AnalysisDocument>) -> AnalysisResult {
+    let mut s = AnalysisResult::synthetic();
+    *s.documents_mut() = documents;
+    s.set_project_root("/vault");
+    s.options_mut().clear();
+    s
+}
+
 struct World {
     dir: tempfile::TempDir,
     layer: Metalayer,
@@ -187,28 +197,16 @@ impl World {
     }
 
     fn publish(&mut self, notes: &[Note]) -> RebindReport {
-        let snapshot = AnalysisSnapshot {
-            documents: notes.iter().map(document).collect(),
-            lost_files: Vec::new(),
-            references: Vec::new(),
-            edges: Vec::new(),
-            external_symbols: Vec::new(),
-            diagnostics: Vec::new(),
-            input_complete: true,
-            analysis_exact: true,
-            bounded_references: 0,
-            scip: b"scip".to_vec(),
-            tool_version: "test".into(),
-            project_root: "/vault".into(),
-            shards: Vec::new(),
-            options: String::new(),
-            support_inputs: Vec::new(),
-            root_mode: scippy_core::RootMode::All,
-            lost_input: Vec::new(),
-        };
+        let snapshot = synthetic(notes.iter().map(document).collect());
         let identity = self.dir.path().join("layer.identity.db");
         self.layer
-            .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &self.ids)
+            .publish_with_identity_ids(
+                &snapshot,
+                SCIP,
+                &PublishOptions::default(),
+                &identity,
+                &self.ids,
+            )
             .unwrap()
             .rebind
             .expect("a rebind report")
@@ -710,28 +708,16 @@ fn the_children_of_a_removed_note_are_orphaned() {
 fn code_and_notes_publish_together() {
     // A note document does not make a code entity.
     let mut w = World::new();
-    let snapshot = AnalysisSnapshot {
-        documents: vec![document(&note("a.md", "# A\n"))],
-        lost_files: Vec::new(),
-        references: Vec::new(),
-        edges: Vec::new(),
-        external_symbols: Vec::new(),
-        diagnostics: Vec::new(),
-        input_complete: true,
-        analysis_exact: true,
-        bounded_references: 0,
-        scip: b"scip".to_vec(),
-        tool_version: "test".into(),
-        project_root: "/vault".into(),
-        shards: Vec::new(),
-        options: String::new(),
-        support_inputs: Vec::new(),
-        root_mode: scippy_core::RootMode::All,
-        lost_input: Vec::new(),
-    };
+    let snapshot = synthetic(vec![document(&note("a.md", "# A\n"))]);
     let identity = w.dir.path().join("layer.identity.db");
     w.layer
-        .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &w.ids)
+        .publish_with_identity_ids(
+            &snapshot,
+            SCIP,
+            &PublishOptions::default(),
+            &identity,
+            &w.ids,
+        )
         .unwrap();
     let db = Connection::open(identity).unwrap();
     let code: i64 = db
@@ -755,25 +741,7 @@ fn the_rebind_selects_the_family_by_the_declared_identity() {
         for doc in &mut documents {
             doc.identity = identity;
         }
-        AnalysisSnapshot {
-            documents,
-            lost_files: Vec::new(),
-            references: Vec::new(),
-            edges: Vec::new(),
-            external_symbols: Vec::new(),
-            diagnostics: Vec::new(),
-            input_complete: true,
-            analysis_exact: true,
-            bounded_references: 0,
-            scip: b"scip".to_vec(),
-            tool_version: "test".into(),
-            project_root: "/vault".into(),
-            shards: Vec::new(),
-            options: String::new(),
-            support_inputs: Vec::new(),
-            root_mode: scippy_core::RootMode::All,
-            lost_input: Vec::new(),
-        }
+        synthetic(documents)
     };
     // A document of the notes family feeds the notes input and not the code input.
     let declared = snapshot(IdentityFamily::Notes);

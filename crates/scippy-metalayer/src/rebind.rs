@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
-use scippy_core::{AnalysisSnapshot, IdentityFamily, OutlineKind, OutlineRecord, ScippyError};
+use scippy_core::{AnalysisResult, IdentityFamily, OutlineKind, OutlineRecord, ScippyError};
 
 use crate::identity::{
     BindOutcome, EntityKind, Family, IdSource, IdentityStore, Locator, OutcomeRow, Tier,
@@ -164,17 +164,17 @@ pub(crate) struct RebindInput {
 impl RebindInput {
     /// The input of the code family from a snapshot.
     pub fn from_snapshot(
-        snapshot: &AnalysisSnapshot,
+        snapshot: &AnalysisResult,
         input_digest: &str,
         old_files: Option<BTreeMap<String, String>>,
     ) -> Self {
         let mut items = Vec::new();
         let mut seen: HashSet<(Option<String>, String)> = HashSet::new();
         let mut files = BTreeMap::new();
-        for lost in &snapshot.lost_files {
+        for lost in snapshot.lost_files() {
             files.insert(lost.path.clone(), lost.sha256.clone());
         }
-        for doc in &snapshot.documents {
+        for doc in snapshot.documents() {
             files.insert(doc.path.clone(), doc.sha256.clone());
             // The pack of a document declares its identity family. The notes family reads the
             // documents of the notes family.
@@ -264,13 +264,13 @@ impl RebindInput {
     /// The input of the note family from a snapshot: the notes, and their headings and blocks.
     ///
     /// An external id that two notes carry is ignored: both notes get a path key.
-    pub fn notes_from_snapshot(snapshot: &AnalysisSnapshot, input_digest: &str) -> Self {
+    pub fn notes_from_snapshot(snapshot: &AnalysisResult, input_digest: &str) -> Self {
         let record = |sym: &scippy_core::AnalysisSymbol| {
             sym.decl.as_ref().and_then(|d| d.outline.as_ref()).cloned()
         };
         let documents = || {
             snapshot
-                .documents
+                .documents()
                 .iter()
                 .filter(|doc| doc.identity == IdentityFamily::Notes)
         };

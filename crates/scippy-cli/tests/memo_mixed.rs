@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use scippy_core::{
-    AnalysisSnapshot, IndexMode, IndexRequest, LanguagePack, Session, ShardRun, index,
+    AnalysisResult, IndexMode, IndexRequest, LanguagePack, Session, ShardRun, index,
 };
 use scippy_python::PythonPack;
 use scippy_typescript::TypeScriptPack;
@@ -60,11 +60,11 @@ fn fixture(root: &Path) {
 }
 
 struct Run {
-    snapshot: AnalysisSnapshot,
+    snapshot: AnalysisResult,
     shards: Vec<ShardRun>,
 }
 
-fn clean(root: &Path, packs: &[&dyn LanguagePack]) -> AnalysisSnapshot {
+fn clean(root: &Path, packs: &[&dyn LanguagePack]) -> AnalysisResult {
     let request = IndexRequest::new(root, "");
     index(&request, packs, IndexMode::SnapshotOnly)
         .unwrap()

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use scippy_core::{
-    AnalysisSnapshot, IndexReport, IndexRequest, LanguagePack, ReferenceOutcome, RootMode,
+    AnalysisResult, IndexReport, IndexRequest, LanguagePack, ReferenceOutcome, RootMode,
     index_project_with_snapshot,
 };
 use scippy_loci::LociPack;
@@ -26,7 +26,7 @@ fn write(root: &Path, path: &str, text: &str) {
 fn snapshot(
     root: &Path,
     configure: impl FnOnce(&mut IndexRequest),
-) -> (IndexReport, AnalysisSnapshot) {
+) -> (IndexReport, AnalysisResult) {
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(root, out.path().join("index.scip"));
     configure(&mut request);
@@ -34,9 +34,9 @@ fn snapshot(
 }
 
 /// The rows as (path, status, reason).
-fn rows(snapshot: &AnalysisSnapshot) -> Vec<(&str, &str, &str)> {
+fn rows(snapshot: &AnalysisResult) -> Vec<(&str, &str, &str)> {
     snapshot
-        .lost_files
+        .lost_files()
         .iter()
         .map(|f| (f.path.as_str(), f.status.as_str(), f.reason.as_str()))
         .collect()
@@ -72,10 +72,10 @@ fn every_loss_has_a_file_row_and_the_counts_agree() {
     }
     expected.sort_unstable();
     assert_eq!(rows(&snapshot), expected);
-    assert!(!snapshot.input_complete);
+    assert!(!snapshot.input_complete());
     // Every skipped or failed file has a row, and a shadowed file counts apart.
     let lossy = snapshot
-        .lost_files
+        .lost_files()
         .iter()
         .filter(|f| f.status != "shadowed")
         .count();
@@ -85,7 +85,11 @@ fn every_loss_has_a_file_row_and_the_counts_agree() {
     // The database holds the same rows, and the input is incomplete.
     let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(&snapshot, &PublishOptions::default())
+        .publish(
+            &snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap();
     let view = layer.view().unwrap().unwrap();
     assert!(!view.revision().input_complete);
@@ -111,10 +115,14 @@ fn a_shadowed_file_leaves_the_input_complete() {
     let (report, snapshot) = snapshot(&root, |_| {});
     assert_eq!(rows(&snapshot), [("a.py", "shadowed", "shadowed-file")]);
     assert_eq!((report.files_skipped, report.files_shadowed), (0, 1));
-    assert!(snapshot.input_complete, "{:?}", snapshot.diagnostics);
+    assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
     let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(&snapshot, &PublishOptions::default())
+        .publish(
+            &snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap();
     assert!(layer.view().unwrap().unwrap().revision().input_complete);
 }
@@ -135,7 +143,7 @@ fn the_files_after_the_total_limit_have_rows() {
         ]
     );
     assert_eq!(report.discovery_skipped, 2);
-    assert!(!snapshot.input_complete);
+    assert!(!snapshot.input_complete());
 }
 
 fn scippy(args: &[&str], paths: &[(&str, &Path)]) -> Output {
@@ -344,11 +352,11 @@ fn two_roots_with_one_name_publish_an_incomplete_run() {
     write(&roots.join("app"), "main.py", "y = 1\n");
     let (_, snapshot) = snapshot(&vault, |_| {});
     let found: Vec<_> = snapshot
-        .diagnostics
+        .diagnostics()
         .iter()
         .filter(|d| d.code == "root-name-collision")
         .collect();
-    assert_eq!(found.len(), 1, "{:?}", snapshot.diagnostics);
+    assert_eq!(found.len(), 1, "{:?}", snapshot.diagnostics());
     assert!(
         found[0].message.contains("one, two"),
         "{}",
@@ -356,12 +364,16 @@ fn two_roots_with_one_name_publish_an_incomplete_run() {
     );
     // The collision loses a link, not a file, so no file has a row.
     assert!(rows(&snapshot).is_empty(), "{:?}", rows(&snapshot));
-    assert!(!snapshot.input_complete);
+    assert!(!snapshot.input_complete());
 
     // The run still publishes, and the revision says the input is incomplete.
     let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(&snapshot, &PublishOptions::default())
+        .publish(
+            &snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap();
     assert!(!layer.view().unwrap().unwrap().revision().input_complete);
 }
@@ -383,7 +395,7 @@ fn limited_vault(root: &Path, files: &[(&str, &str)]) {
     );
 }
 
-fn limited_snapshot(root: &Path) -> AnalysisSnapshot {
+fn limited_snapshot(root: &Path) -> AnalysisResult {
     // The command line takes the file limit from the pack. Do the same here.
     let limits = LociPack
         .prepare(root, RootMode::All)
@@ -394,9 +406,9 @@ fn limited_snapshot(root: &Path) -> AnalysisSnapshot {
 }
 
 /// The links as (state, anchor state), in the order of the source.
-fn link_states(snapshot: &AnalysisSnapshot) -> Vec<(&str, &str)> {
+fn link_states(snapshot: &AnalysisResult) -> Vec<(&str, &str)> {
     snapshot
-        .edges
+        .edges()
         .iter()
         .filter(|e| e.kind == "link")
         .map(|e| {
@@ -409,9 +421,9 @@ fn link_states(snapshot: &AnalysisSnapshot) -> Vec<(&str, &str)> {
 }
 
 /// The outcomes of the references of one note, in the order of the source.
-fn outcomes<'a>(snapshot: &'a AnalysisSnapshot, path: &str) -> Vec<&'a ReferenceOutcome> {
+fn outcomes<'a>(snapshot: &'a AnalysisResult, path: &str) -> Vec<&'a ReferenceOutcome> {
     snapshot
-        .references
+        .references()
         .iter()
         .filter(|r| r.path == path)
         .map(|r| &r.outcome)
@@ -431,24 +443,28 @@ fn a_note_over_the_note_limit_is_skipped_and_its_link_is_a_skipped_target() {
     limited_vault(&root, &[("Small.md", "See [[Big]].\n")]);
     let snapshot = limited_snapshot(&root);
     let found: Vec<_> = snapshot
-        .diagnostics
+        .diagnostics()
         .iter()
         .filter(|d| d.code == "file-too-large")
         .collect();
-    assert_eq!(found.len(), 1, "{:?}", snapshot.diagnostics);
+    assert_eq!(found.len(), 1, "{:?}", snapshot.diagnostics());
     assert_eq!(found[0].file.as_deref(), Some("Big.md"));
-    assert!(!snapshot.input_complete);
+    assert!(!snapshot.input_complete());
     assert_eq!(rows(&snapshot), [("Big.md", "skipped", "file-too-large")]);
     // The link to the skipped note is not a link to a note that does not exist.
     assert_eq!(link_states(&snapshot), [("skipped-target", "none")]);
     assert_eq!(outcomes(&snapshot, "Small.md"), [&target_skipped()]);
     // The skipped note gets no document and no stub.
-    assert!(snapshot.documents.iter().all(|d| d.path != "Big.md"));
+    assert!(snapshot.documents().iter().all(|d| d.path != "Big.md"));
 
     // The run publishes, and the metalayer holds the skipped status and the new values.
     let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(&snapshot, &PublishOptions::default())
+        .publish(
+            &snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap();
     let view = layer.view().unwrap().unwrap();
     assert!(!view.revision().input_complete);
@@ -569,7 +585,11 @@ fn a_tie_with_a_skipped_note_is_ambiguous_and_names_no_skipped_note() {
         [&target_skipped(), &target_skipped()]
     );
     // The skipped notes get no stub.
-    let paths: Vec<_> = snapshot.documents.iter().map(|d| d.path.as_str()).collect();
+    let paths: Vec<_> = snapshot
+        .documents()
+        .iter()
+        .map(|d| d.path.as_str())
+        .collect();
     assert!(!paths.contains(&"A/Dup.md"), "{paths:?}");
     assert!(!paths.contains(&"C/Mid.md"), "{paths:?}");
 }

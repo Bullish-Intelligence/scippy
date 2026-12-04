@@ -71,20 +71,20 @@ fn a_dependency_file_of_several_roots_is_read_once_and_a_change_after_the_read_i
     // Every stage saw the first content: the call `engine.stop()` in `app` resolves to the
     // method `stop` of the old class, and the document keeps the old text.
     let document = snapshot
-        .documents
+        .documents()
         .iter()
         .find(|d| d.path == format!("base/{EDITED}"))
         .expect("the edited file keeps its document");
     assert!(document.source.contains("def stop"), "{}", document.source);
     assert!(document.stale);
     let main = snapshot
-        .documents
+        .documents()
         .iter()
         .find(|d| d.path == "app/src/app/main.py")
         .unwrap();
     let start = main.source.find("engine.stop()").unwrap() + "engine.".len();
     let outcome = &snapshot
-        .references
+        .references()
         .iter()
         .find(|r| r.path == main.path && r.start == start as u32)
         .unwrap()
@@ -96,11 +96,21 @@ fn a_dependency_file_of_several_roots_is_read_once_and_a_change_after_the_read_i
 
     // The file is stale, not lost. The SCIP file holds it, and the input stays complete.
     assert_eq!(report.stale_files, [format!("base/{EDITED}")]);
-    assert!(snapshot.lost_files.is_empty(), "{:?}", snapshot.lost_files);
-    assert!(snapshot.input_complete, "{:?}", snapshot.diagnostics);
-    assert!(snapshot.scip.windows(8).any(|w| w == b"types.py"));
+    assert!(
+        snapshot.lost_files().is_empty(),
+        "{:?}",
+        snapshot.lost_files()
+    );
+    assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
+    assert!(
+        snapshot
+            .encode_scip()
+            .unwrap()
+            .windows(8)
+            .any(|w| w == b"types.py")
+    );
     assert_eq!(
-        snapshot.documents.iter().filter(|d| d.stale).count(),
+        snapshot.documents().iter().filter(|d| d.stale).count(),
         1,
         "only the edited file is stale"
     );
@@ -108,7 +118,11 @@ fn a_dependency_file_of_several_roots_is_read_once_and_a_change_after_the_read_i
     // The metalayer store keeps the file as indexed and stale.
     let mut layer = Metalayer::open(scratch.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(&snapshot, &PublishOptions::default())
+        .publish(
+            &snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap();
     let view = layer.view().unwrap().unwrap();
     assert!(view.revision().input_complete);
@@ -127,6 +141,6 @@ fn an_unchanged_project_has_no_stale_file() {
     let (report, snapshot) =
         index_project_with_snapshot(&request, &[&PythonPack, &LociPack]).unwrap();
     assert!(report.stale_files.is_empty());
-    assert!(snapshot.documents.iter().all(|d| !d.stale));
-    assert!(snapshot.input_complete);
+    assert!(snapshot.documents().iter().all(|d| !d.stale));
+    assert!(snapshot.input_complete());
 }

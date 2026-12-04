@@ -8,6 +8,11 @@ rust-version.workspace = true
 name = "scippy_core"
 path = "src/lib.rs"
 
+[features]
+# Test seams for the tests of other crates: a synthetic result with editable parts, and a count
+# of the SCIP encoder calls. A product build leaves it off.
+test-support = []
+
 [dependencies]
 stack-graphs = { workspace = true, features = ["serde", "bincode"] }
 tree-sitter-stack-graphs.workspace = true
@@ -15,7 +20,7 @@ tree-sitter.workspace = true
 streaming-iterator = "0.1"
 protobuf.workspace = true
 scip.workspace = true
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 rusqlite = { version = "0.28", features = ["bundled"] }
 sha2 = "0.10"

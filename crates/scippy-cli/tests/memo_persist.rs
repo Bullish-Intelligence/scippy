@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisSnapshot, IndexMode, IndexRequest, LanguagePack, ShardRun, index};
+use scippy_core::{AnalysisResult, IndexMode, IndexRequest, LanguagePack, ShardRun, index};
 use scippy_python::PythonPack;
 
 const UTIL: &str = "\
@@ -88,7 +88,7 @@ impl Project {
         self.write(rel, &text.replacen(from, to, 1));
     }
 
-    fn run(&self, cache: Option<&Path>) -> (AnalysisSnapshot, Vec<ShardRun>) {
+    fn run(&self, cache: Option<&Path>) -> (AnalysisResult, Vec<ShardRun>) {
         let mut request = IndexRequest::new(&self.root, "");
         request.jobs = 1;
         request.graph_cache = cache.map(Path::to_path_buf);

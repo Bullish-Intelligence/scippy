@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisSnapshot, IndexReport, IndexRequest, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexReport, IndexRequest, index_project_with_snapshot};
 use scippy_loci::LociPack;
 use scippy_python::PythonPack;
 
@@ -89,7 +89,7 @@ impl Vault {
         &self,
         name: &str,
         configure: impl FnOnce(&mut IndexRequest),
-    ) -> (IndexReport, AnalysisSnapshot, Vec<u8>) {
+    ) -> (IndexReport, AnalysisResult, Vec<u8>) {
         let output = self.base.join(format!("state/{name}.scip"));
         let mut request = IndexRequest::new(&self.vault, &output);
         request.jobs = 4;
@@ -134,7 +134,7 @@ impl Vault {
 
 struct Reused {
     indexed: Vec<String>,
-    snapshot: AnalysisSnapshot,
+    snapshot: AnalysisResult,
     bytes: Vec<u8>,
 }
 

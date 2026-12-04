@@ -18,7 +18,7 @@ fn project(root: &Path) {
 
 /// Index the small project with `limits`. Return the kinds of bound in the outcomes, the
 /// report counts, and the snapshot.
-fn bounded(limits: ResolveLimits) -> (Vec<String>, usize, usize, scippy_core::AnalysisSnapshot) {
+fn bounded(limits: ResolveLimits) -> (Vec<String>, usize, usize, scippy_core::AnalysisResult) {
     let dir = tempfile::tempdir().unwrap();
     project(dir.path());
     let out = tempfile::tempdir().unwrap();
@@ -26,7 +26,7 @@ fn bounded(limits: ResolveLimits) -> (Vec<String>, usize, usize, scippy_core::An
     request.resolve_limits = limits;
     let (report, snapshot) = index_project_with_snapshot(&request, &[&PythonPack]).unwrap();
     let kinds = snapshot
-        .references
+        .references()
         .iter()
         .filter_map(|r| match &r.outcome {
             ReferenceOutcome::Bounded { bound } => Some(bound.code().to_owned()),
@@ -46,7 +46,7 @@ fn the_default_limits_bound_no_reference_of_a_small_project() {
     let (kinds, count, _, snapshot) = bounded(ResolveLimits::default());
     assert!(kinds.is_empty(), "{kinds:?}");
     assert_eq!(count, 0);
-    assert!(snapshot.analysis_exact);
+    assert!(snapshot.analysis_exact());
 }
 
 #[test]
@@ -58,12 +58,16 @@ fn a_tiny_work_limit_bounds_the_references_and_the_snapshot_still_publishes() {
     assert!(kinds.iter().all(|k| k == "work"), "{kinds:?}");
     assert_eq!(count, work);
     assert!(count > 0);
-    assert!(!snapshot.analysis_exact);
-    assert!(snapshot.input_complete, "{:?}", snapshot.diagnostics);
+    assert!(!snapshot.analysis_exact());
+    assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
     let scratch = tempfile::tempdir().unwrap();
     let mut layer = Metalayer::open(scratch.path().join("meta.sqlite")).unwrap();
     let published = layer
-        .publish(&snapshot, &PublishOptions::default())
+        .publish(
+            &snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap();
     assert_eq!(published.revision, 1);
     let view = layer.view().unwrap().unwrap();

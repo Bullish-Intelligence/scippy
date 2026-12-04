@@ -205,7 +205,7 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
     ];
     let mut set = Vec::new();
     for reference in snapshot
-        .references
+        .references_mut()
         .iter_mut()
         .filter(|r| matches!(r.outcome, ReferenceOutcome::Resolved { .. }))
     {
@@ -222,12 +222,16 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
         table.len(),
         "the fixture has too few resolved references"
     );
-    snapshot.analysis_exact = false;
-    snapshot.bounded_references = table.len();
+    assert!(!snapshot.analysis_exact());
+    assert_eq!(snapshot.bounded_references(), table.len());
     let db = dir.path().join("table.sqlite");
     Metalayer::open(&db)
         .unwrap()
-        .publish(&snapshot, &PublishOptions::default())
+        .publish(
+            &snapshot,
+            &snapshot.encode_scip().unwrap(),
+            &PublishOptions::default(),
+        )
         .unwrap();
     let value = export_value(&db);
     let mut seen = 0;

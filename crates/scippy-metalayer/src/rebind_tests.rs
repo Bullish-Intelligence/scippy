@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 
 use rusqlite::Connection;
-use scippy_core::{AnalysisDocument, AnalysisSnapshot, AnalysisSymbol, DeclRecord};
+use scippy_core::{AnalysisDocument, AnalysisResult, AnalysisSymbol, DeclRecord};
 
 use crate::identity::{IdentityOptions, IdentityStore};
 use crate::publish::sha256_hex;
 use crate::rebind::{MIN_BODY_TOKENS, RebindInput, min_body_tokens, rebind, symbol_key};
+use crate::tests::SCIP;
 use crate::*;
 
 /// One declaration of a test file.
@@ -147,7 +148,7 @@ impl World {
         self.dir.path().join("layer.identity.db")
     }
 
-    fn snapshot(&self, files: &[File]) -> AnalysisSnapshot {
+    fn snapshot(&self, files: &[File]) -> AnalysisResult {
         let documents = files
             .iter()
             .map(|f| {
@@ -174,7 +175,7 @@ impl World {
                 identity: scippy_core::IdentityFamily::Code,
                 real_path: None,
                 sha256: Some(sha256_hex(source.as_bytes())),
-                source,
+                source: source.into(),
                 stale: false,
                 occurrences: Vec::new(),
                 symbols: f
@@ -203,28 +204,15 @@ impl World {
                 sites: Vec::new(),
             })
             .collect();
-        AnalysisSnapshot {
-            documents,
-            lost_files: Vec::new(),
-            references: Vec::new(),
-            edges: Vec::new(),
-            external_symbols: Vec::new(),
-            diagnostics: Vec::new(),
-            input_complete: true,
-            analysis_exact: true,
-            bounded_references: 0,
-            scip: b"scip".to_vec(),
-            tool_version: "test".into(),
-            project_root: "/project".into(),
-            shards: Vec::new(),
-            options: if self.ver_in_options {
+        {
+            let mut s = AnalysisResult::synthetic();
+            *s.documents_mut() = documents;
+            *s.options_mut() = if self.ver_in_options {
                 format!("{}/{}", self.ver, self.tag)
             } else {
                 self.tag.clone()
-            },
-            support_inputs: Vec::new(),
-            root_mode: scippy_core::RootMode::All,
-            lost_input: Vec::new(),
+            };
+            s
         }
     }
 
@@ -232,7 +220,13 @@ impl World {
         let snapshot = self.snapshot(files);
         let identity = self.identity_path();
         self.layer
-            .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &self.ids)
+            .publish_with_identity_ids(
+                &snapshot,
+                SCIP,
+                &PublishOptions::default(),
+                &identity,
+                &self.ids,
+            )
             .unwrap()
             .rebind
             .expect("a rebind report")
@@ -1185,9 +1179,10 @@ fn the_identity_store_has_its_own_root_set_guard() {
     // A second facts database of another project, and the same identity store.
     let mut other = Metalayer::open(w.dir.path().join("other.sqlite")).unwrap();
     let mut s = w.snapshot(&[file("a.py", vec![func("a/f().", "f")])]);
-    s.project_root = "/elsewhere".into();
+    s.set_project_root("/elsewhere");
     let path = w.identity_path();
-    let refused = other.publish_with_identity_ids(&s, &PublishOptions::default(), &path, &w.ids);
+    let refused =
+        other.publish_with_identity_ids(&s, SCIP, &PublishOptions::default(), &path, &w.ids);
     assert!(matches!(
         refused,
         Err(scippy_core::ScippyError::RootSetMismatch { .. })
@@ -1197,7 +1192,7 @@ fn the_identity_store_has_its_own_root_set_guard() {
         ..PublishOptions::default()
     };
     let report = other
-        .publish_with_identity_ids(&s, &options, &path, &w.ids)
+        .publish_with_identity_ids(&s, SCIP, &options, &path, &w.ids)
         .unwrap()
         .rebind
         .unwrap();
@@ -1209,7 +1204,10 @@ fn the_identity_store_has_its_own_root_set_guard() {
 fn a_publish_without_an_identity_store_makes_none() {
     let mut w = World::new();
     let s = w.snapshot(&[file("a.py", vec![func("a/f().", "f")])]);
-    let published = w.layer.publish(&s, &PublishOptions::default()).unwrap();
+    let published = w
+        .layer
+        .publish(&s, SCIP, &PublishOptions::default())
+        .unwrap();
     assert!(published.rebind.is_none());
     assert!(!w.identity_path().exists());
 }

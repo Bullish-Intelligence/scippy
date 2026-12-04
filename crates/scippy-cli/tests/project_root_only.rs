@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisSnapshot, IndexRequest, RootMode, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, RootMode, index_project_with_snapshot};
 use scippy_loci::LociPack;
 use scippy_python::PythonPack;
 use serde_json::Value;
@@ -74,7 +74,7 @@ fn workspace() -> Workspace {
     }
 }
 
-fn snapshot(vault: &Path, output: &Path, only: bool) -> AnalysisSnapshot {
+fn snapshot(vault: &Path, output: &Path, only: bool) -> AnalysisResult {
     let mut request = IndexRequest::new(vault, output);
     request.root_mode = if only {
         RootMode::ProjectOnly
@@ -86,15 +86,19 @@ fn snapshot(vault: &Path, output: &Path, only: bool) -> AnalysisSnapshot {
         .1
 }
 
-fn paths(snapshot: &AnalysisSnapshot) -> BTreeSet<String> {
-    snapshot.documents.iter().map(|d| d.path.clone()).collect()
+fn paths(snapshot: &AnalysisResult) -> BTreeSet<String> {
+    snapshot
+        .documents()
+        .iter()
+        .map(|d| d.path.clone())
+        .collect()
 }
 
 /// The state of the link edges of `Home.md`, by the text of the link.
-fn link_states(snapshot: &AnalysisSnapshot, vault: &Path) -> Vec<(String, String)> {
+fn link_states(snapshot: &AnalysisResult, vault: &Path) -> Vec<(String, String)> {
     let text = fs::read_to_string(vault.join("Home.md")).unwrap();
     let mut states: Vec<(u32, String, String)> = snapshot
-        .edges
+        .edges()
         .iter()
         .filter(|e| e.path == "Home.md" && e.kind == "link")
         .map(|e| {
@@ -135,14 +139,14 @@ fn without_the_flag_the_extra_roots_are_indexed_as_before() {
         assert!(found.contains(path), "{path} in {found:?}");
     }
     assert!(!found.contains("secret.md"));
-    assert_eq!(all.shards, ["inline", "listed"]);
-    assert_eq!(all.root_mode, RootMode::All);
+    assert_eq!(all.shards(), ["inline", "listed"]);
+    assert_eq!(all.root_mode(), RootMode::All);
     let states = link_states(&all, &ws.vault);
     assert_eq!(state_of(&states, "[[inline/Guide]]"), "resolved");
     assert_eq!(state_of(&states, "[[listed/Plan]]"), "resolved");
     assert_eq!(state_of(&states, "[[Guide]]"), "resolved");
     assert!(
-        all.support_inputs
+        all.support_inputs()
             .iter()
             .any(|i| i.path.ends_with("roots.toml"))
     );
@@ -152,8 +156,8 @@ fn without_the_flag_the_extra_roots_are_indexed_as_before() {
 fn the_flag_drops_every_extra_root_and_keeps_the_vault_rules() {
     let ws = workspace();
     let only = snapshot(&ws.vault, &ws.base.join("only.scip"), true);
-    assert_eq!(only.root_mode, RootMode::ProjectOnly);
-    assert!(only.shards.is_empty());
+    assert_eq!(only.root_mode(), RootMode::ProjectOnly);
+    assert!(only.shards().is_empty());
     // Only the files of the project root remain. The ignore file still hides `secret.md`.
     let found = paths(&only);
     assert_eq!(
@@ -163,14 +167,14 @@ fn the_flag_drops_every_extra_root_and_keeps_the_vault_rules() {
     // The roots file is not an input of the run: the run did not read it.
     assert!(
         !only
-            .support_inputs
+            .support_inputs()
             .iter()
             .any(|i| i.path.ends_with("roots.toml")),
         "{:?}",
-        only.support_inputs
+        only.support_inputs()
     );
     assert!(
-        only.support_inputs
+        only.support_inputs()
             .iter()
             .any(|i| i.path.ends_with("ignore.txt"))
     );
@@ -183,7 +187,7 @@ fn the_flag_drops_every_extra_root_and_keeps_the_vault_rules() {
     assert_eq!(state_of(&states, "[[secret]]"), "missing");
     // The flag is in the options, so the input digest differs from a run without it.
     let all = snapshot(&ws.vault, &ws.base.join("all.scip"), false);
-    assert_ne!(only.options, all.options);
+    assert_ne!(only.options(), all.options());
 }
 
 #[test]
@@ -194,11 +198,11 @@ fn the_flag_does_not_read_the_roots_file_or_check_the_roots() {
     let only = snapshot(&ws.vault, &ws.base.join("only.scip"), true);
     assert_eq!(paths(&only).len(), 3);
     assert!(
-        only.diagnostics
+        only.diagnostics()
             .iter()
             .all(|d| !d.code.starts_with("root-") && d.code != "vault-manifest-invalid"),
         "{:?}",
-        only.diagnostics
+        only.diagnostics()
     );
 }
 

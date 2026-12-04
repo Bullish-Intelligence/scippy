@@ -19,7 +19,7 @@ mod scope;
 use std::path::Path;
 
 use rusqlite::Connection;
-use scippy_core::{AnalysisSnapshot, ScippyError};
+use scippy_core::{AnalysisResult, ScippyError};
 
 pub use scippy_core::{Bound, ReferenceKind};
 
@@ -75,10 +75,12 @@ impl Metalayer {
         })
     }
 
-    /// Replace all facts with the facts of `snapshot`, and commit one revision.
+    /// Replace all facts with the facts of `result`, and commit one revision. `scip` is the
+    /// SCIP encoding of `result`: the caller encodes it once and also writes it to the file.
     pub fn publish(
         &mut self,
-        snapshot: &AnalysisSnapshot,
+        result: &AnalysisResult,
+        scip: &[u8],
         options: &PublishOptions,
     ) -> Result<Published, ScippyError> {
         if self.read_only {
@@ -86,7 +88,7 @@ impl Metalayer {
                 "the metalayer database is open for reading".into(),
             ));
         }
-        publish::publish(&mut self.db, snapshot, options, None)
+        publish::publish(&mut self.db, result, scip, options, None)
     }
 
     /// [`Metalayer::publish`], and rebind the identity store at `identity` to the new facts.
@@ -97,17 +99,19 @@ impl Metalayer {
     /// `options.replace_root_set`.
     pub fn publish_with_identity(
         &mut self,
-        snapshot: &AnalysisSnapshot,
+        result: &AnalysisResult,
+        scip: &[u8],
         options: &PublishOptions,
         identity: &Path,
     ) -> Result<Published, ScippyError> {
-        self.publish_with_identity_ids(snapshot, options, identity, &SystemIds)
+        self.publish_with_identity_ids(result, scip, options, identity, &SystemIds)
     }
 
     /// [`Metalayer::publish_with_identity`] with a chosen id source. Tests use a fixed source.
     pub fn publish_with_identity_ids(
         &mut self,
-        snapshot: &AnalysisSnapshot,
+        result: &AnalysisResult,
+        scip: &[u8],
         options: &PublishOptions,
         identity: &Path,
         ids: &dyn IdSource,
@@ -117,7 +121,7 @@ impl Metalayer {
                 "the metalayer database is open for reading".into(),
             ));
         }
-        publish::publish(&mut self.db, snapshot, options, Some((identity, ids)))
+        publish::publish(&mut self.db, result, scip, options, Some((identity, ids)))
     }
 
     /// Start one read transaction. The result is `None` when nothing is published.

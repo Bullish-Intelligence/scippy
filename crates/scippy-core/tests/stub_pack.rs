@@ -52,7 +52,7 @@ fn the_files_of_a_pack_without_analysis_are_skipped_files_in_the_snapshot() {
     let request = IndexRequest::new(&root, dir.path().join("index.scip"));
     let (_, snapshot) = index_project_with_snapshot(&request, &[&StubPack]).unwrap();
     let rows: Vec<_> = snapshot
-        .lost_files
+        .lost_files()
         .iter()
         .map(|f| {
             (
@@ -70,5 +70,5 @@ fn the_files_of_a_pack_without_analysis_are_skipped_files_in_the_snapshot() {
             ("b.stub", Some("stub"), "skipped", "unsupported-language")
         ]
     );
-    assert!(!snapshot.input_complete);
+    assert!(!snapshot.input_complete());
 }

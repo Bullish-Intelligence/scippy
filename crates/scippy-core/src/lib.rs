@@ -30,6 +30,7 @@ mod positions;
 mod project;
 mod reconcile;
 mod report;
+mod result;
 mod schedule;
 mod session;
 mod snapshot;
@@ -37,8 +38,8 @@ mod source;
 
 pub use snapshot::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSnapshot, AnalysisSymbol,
-    DeclRecord, OutlineKind, OutlineRecord, ReferenceOutcome, file_status,
+    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSymbol, DeclRecord, OutlineKind,
+    OutlineRecord, ReferenceOutcome, file_status,
 };
 
 use bindings::ResolveMemo;
@@ -65,6 +66,9 @@ pub use report::{
     BoundedCounts, Diagnostic, IndexReport, LostFile, MultiTargetStats, RootReuse, SearchWork,
     Severity, Stage,
 };
+#[cfg(feature = "test-support")]
+pub use result::encode_calls;
+pub use result::{AnalysisParts, AnalysisResult};
 pub use session::Session;
 #[doc(hidden)]
 pub use source::ReadHook;
@@ -173,7 +177,7 @@ pub enum IndexMode {
 pub struct IndexOutput {
     pub report: IndexReport,
     /// The facts of the run. It is `Some` for every mode but [`IndexMode::Write`].
-    pub snapshot: Option<AnalysisSnapshot>,
+    pub snapshot: Option<AnalysisResult>,
 }
 
 /// Index the project at `request.root` as `mode` says.
@@ -205,7 +209,7 @@ pub fn index_project(
 pub fn index_project_with_snapshot(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
-) -> Result<(IndexReport, AnalysisSnapshot), ScippyError> {
+) -> Result<(IndexReport, AnalysisResult), ScippyError> {
     pipeline::run_with_snapshot(request, languages, true)
 }
 
@@ -214,6 +218,6 @@ pub fn index_project_with_snapshot(
 pub fn index_project_for_publish(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
-) -> Result<(IndexReport, AnalysisSnapshot), ScippyError> {
+) -> Result<(IndexReport, AnalysisResult), ScippyError> {
     pipeline::run_with_snapshot(request, languages, false)
 }

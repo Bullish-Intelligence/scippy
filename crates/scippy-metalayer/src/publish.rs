@@ -7,8 +7,8 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use scippy_core::{
-    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisSnapshot, Bound, InputLoss,
-    LossScope, ReferenceKind, ReferenceOutcome, ScippyError,
+    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisResult, Bound, InputLoss, LossScope,
+    ReferenceKind, ReferenceOutcome, ScippyError,
 };
 use sha2::{Digest, Sha256};
 
@@ -78,7 +78,7 @@ struct ManifestRow<'a> {
 
 /// The digest of the input of a run: the settings, the manifest, and the support files. It
 /// describes an input.
-fn input_digest(s: &AnalysisSnapshot, key: &str, manifest: &[ManifestRow<'_>]) -> String {
+fn input_digest(s: &AnalysisResult, key: &str, manifest: &[ManifestRow<'_>]) -> String {
     let mut text = String::new();
     // Each field has a length prefix, so no field value can imitate a separator.
     let mut field = |value: &str| {
@@ -86,9 +86,9 @@ fn input_digest(s: &AnalysisSnapshot, key: &str, manifest: &[ManifestRow<'_>]) -
     };
     field(&DIGEST_VERSION.to_string());
     field(&SCHEMA_VERSION.to_string());
-    field(&s.tool_version);
+    field(&s.tool_version());
     field(key);
-    field(&s.options);
+    field(&s.options());
     for row in manifest {
         field(row.path);
         field(row.status);
@@ -97,8 +97,8 @@ fn input_digest(s: &AnalysisSnapshot, key: &str, manifest: &[ManifestRow<'_>]) -
     }
     // The support files follow the manifest. The count keeps them apart from the file rows.
     // A file that did not exist has an empty hash.
-    field(&s.support_inputs.len().to_string());
-    for input in &s.support_inputs {
+    field(&s.support_inputs().len().to_string());
+    for input in s.support_inputs() {
         field(&input.path);
         field(input.real_path.as_deref().unwrap_or(""));
         field(input.sha256.as_deref().unwrap_or(""));
@@ -182,7 +182,8 @@ pub(crate) type Located = HashMap<Location, (i64, Option<i64>)>;
 /// `PRAGMA foreign_key_check` before it commits, so the commit still holds only valid keys.
 pub(crate) fn publish(
     db: &mut Connection,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
+    scip: &[u8],
     o: &PublishOptions,
     identity: Option<(&Path, &dyn IdSource)>,
 ) -> Result<Published, ScippyError> {
@@ -190,12 +191,12 @@ pub(crate) fn publish(
         .map_err(storage)?;
     // The transaction of `publish_facts` ends before this line, with a commit or a rollback.
     let mut fell_back = false;
-    let mut result = publish_facts(db, s, o, identity, true, &mut fell_back);
+    let mut result = publish_facts(db, s, scip, o, identity, true, &mut fell_back);
     if fell_back && result.is_err() {
         // The incremental publish failed on its own rows, before the identity store bound
         // anything. The full publish writes every row again, so it either succeeds or reports
         // the real cause. The failed transaction has rolled back.
-        result = publish_facts(db, s, o, identity, false, &mut fell_back);
+        result = publish_facts(db, s, scip, o, identity, false, &mut fell_back);
     }
     let restored = db.execute_batch("PRAGMA foreign_keys=ON;").map_err(storage);
     let published = result?;
@@ -257,21 +258,22 @@ fn create_indexes(tx: &Transaction<'_>, statements: &[String]) -> Result<(), Sci
 /// failure inside the incremental part sets `fell_back`, so the caller can publish in full.
 fn publish_facts(
     db: &mut Connection,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
+    scip: &[u8],
     o: &PublishOptions,
     identity: Option<(&Path, &dyn IdSource)>,
     incremental: bool,
     fell_back: &mut bool,
 ) -> Result<Published, ScippyError> {
     // A strict run rejects incomplete input before it opens a transaction.
-    if o.strict && !s.input_complete {
+    if o.strict && !s.input_complete() {
         return Err(ScippyError::Incomplete);
     }
     let mut stages = scippy_core::StageLog::new();
     let mark = stages.start();
-    let key = sha256_hex(s.project_root.as_bytes());
+    let key = sha256_hex(s.project_root().as_bytes());
     // The key work needs no database, so it runs before the write lock.
-    let mut documents: Vec<&AnalysisDocument> = s.documents.iter().collect();
+    let mut documents: Vec<&AnalysisDocument> = s.documents().iter().collect();
     documents.sort_by(|a, b| a.path.cmp(&b.path));
     let rows = collect_file_rows(s, &documents);
     let grouped = group_facts(s, &rows)?;
@@ -282,6 +284,7 @@ fn publish_facts(
         s,
         &KeyContext {
             input_digest: &digest,
+            scip,
             documents: &documents,
             strict: o.strict,
         },
@@ -303,7 +306,7 @@ fn publish_facts(
     };
     let kept = stored_revision_with_key(&tx, &facts_key)?;
     stages.add("prepare", mark);
-    let scip_sha256 = sha256_hex(&s.scip);
+    let scip_sha256 = sha256_hex(scip);
     if let Some(revision) = kept {
         // The stored revision holds the facts that this run would write. Keep it, with its
         // `created_at`. The identity store still binds, as it does for an equal digest.
@@ -364,13 +367,13 @@ fn publish_facts(
         let imports = insert_occurrences_and_edges(&tx, &documents, &files, &mut symbols)?;
         let located = insert_references(
             &tx,
-            s.references.iter(),
+            s.references().iter(),
             &files,
             &mut symbols,
             &imports,
-            s.references.len(),
+            s.references().len(),
         )?;
-        insert_edges(&tx, s.edges.iter(), &files, &mut symbols, &located)?;
+        insert_edges(&tx, s.edges().iter(), &files, &mut symbols, &located)?;
         insert_diagnostics(&tx, s)?;
         insert_lost_input(&tx, s)?;
         stages.add("inserts", mark);
@@ -389,14 +392,14 @@ fn publish_facts(
                 revision,
                 digest: &digest,
                 publish_key: &facts_key,
-                tool_version: &s.tool_version,
+                tool_version: &s.tool_version(),
                 input_complete: flags.0,
                 analysis_exact: flags.1,
                 strict: o.strict,
-                project_root_only: s.root_mode.is_project_only(),
-                roots_links_only: s.root_mode.is_links_only(),
+                project_root_only: s.root_mode().is_project_only(),
+                roots_links_only: s.root_mode().is_links_only(),
                 scip_sha256: &scip_sha256,
-                scip_size: s.scip.len() as i64,
+                scip_size: scip.len() as i64,
             },
         )?;
         // The identity store locks after the facts store. It commits first. When the facts
@@ -445,7 +448,7 @@ fn stored_revision_with_key(tx: &Transaction<'_>, key: &str) -> Result<Option<i6
 fn check_root_set(
     tx: &Transaction<'_>,
     key: &str,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
     o: &PublishOptions,
 ) -> Result<(), ScippyError> {
     let stored: Option<(String, String)> = tx
@@ -464,7 +467,7 @@ fn check_root_set(
         None => {
             tx.execute(
                 "INSERT INTO root_set (id, key, project_root) VALUES (1, ?1, ?2)",
-                params![key, s.project_root],
+                params![key, s.project_root()],
             )
             .map_err(storage)?;
         }
@@ -473,12 +476,12 @@ fn check_root_set(
             if !o.replace_root_set {
                 return Err(ScippyError::RootSetMismatch {
                     stored: stored_root,
-                    requested: s.project_root.clone(),
+                    requested: s.project_root().into_owned(),
                 });
             }
             tx.execute(
                 "UPDATE root_set SET key = ?1, project_root = ?2 WHERE id = 1",
-                params![key, s.project_root],
+                params![key, s.project_root()],
             )
             .map_err(storage)?;
         }
@@ -524,7 +527,7 @@ fn read_previous_files(tx: &Transaction<'_>) -> Result<Option<PreviousFiles>, Sc
 }
 
 /// Replace every fact. Delete the child tables first.
-fn clear_facts(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), ScippyError> {
+fn clear_facts(tx: &Transaction<'_>, s: &AnalysisResult) -> Result<(), ScippyError> {
     for table in [
         "file_reference",
         "site",
@@ -548,9 +551,9 @@ fn clear_facts(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(), ScippyE
 /// The roots of the run. The project root has the empty path.
 pub(crate) fn insert_root_members(
     tx: &Transaction<'_>,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
 ) -> Result<(), ScippyError> {
-    for member in std::iter::once("").chain(s.shards.iter().map(String::as_str)) {
+    for member in std::iter::once("").chain(s.shards().iter().map(String::as_str)) {
         tx.execute(
             "INSERT OR IGNORE INTO root_member (path) VALUES (?1)",
             [member],
@@ -563,11 +566,11 @@ pub(crate) fn insert_root_members(
 /// The file rows. A lost file has a row with its status. A document without a lost record is
 /// indexed. A document that has a lost record keeps its facts under the row of the lost file.
 pub(crate) fn collect_file_rows<'a>(
-    s: &'a AnalysisSnapshot,
+    s: &'a AnalysisResult,
     documents: &[&'a AnalysisDocument],
 ) -> BTreeMap<&'a str, FileRow<'a>> {
     let mut rows: BTreeMap<&str, FileRow<'_>> = BTreeMap::new();
-    for lost in &s.lost_files {
+    for lost in s.lost_files() {
         rows.entry(lost.path.as_str()).or_insert(FileRow {
             pack: lost.pack.as_deref(),
             language: None,
@@ -611,9 +614,9 @@ pub(crate) fn collect_file_rows<'a>(
 
 pub(crate) fn insert_support_inputs(
     tx: &Transaction<'_>,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
 ) -> Result<(), ScippyError> {
-    for input in &s.support_inputs {
+    for input in s.support_inputs() {
         tx.prepare_cached(
             "INSERT INTO support_input (path, real_path, sha256) VALUES (?1, ?2, ?3)",
         )
@@ -699,7 +702,7 @@ pub(crate) fn insert_declared_symbols(
 /// Symbols that the documents declare, then the external symbols.
 fn insert_symbols(
     tx: &Transaction<'_>,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
     documents: &[&AnalysisDocument],
     files: &HashMap<&str, i64>,
 ) -> Result<Symbols, ScippyError> {
@@ -707,7 +710,7 @@ fn insert_symbols(
         ids: HashMap::new(),
     };
     insert_declared_symbols(tx, documents, files, &mut symbols)?;
-    for info in &s.external_symbols {
+    for info in s.external_symbols() {
         if scip_local(&info.symbol) {
             return Err(ScippyError::Storage(format!(
                 "the external symbol {:?} is local",
@@ -967,9 +970,9 @@ pub(crate) fn insert_edges<'e>(
 
 pub(crate) fn insert_diagnostics(
     tx: &Transaction<'_>,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
 ) -> Result<(), ScippyError> {
-    for d in &s.diagnostics {
+    for d in s.diagnostics() {
         tx.prepare_cached(
             "INSERT INTO diagnostic (severity, stage, code, message, path, start, end)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -994,9 +997,9 @@ pub(crate) fn insert_diagnostics(
 /// `input_complete`.
 pub(crate) fn insert_lost_input(
     tx: &Transaction<'_>,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
 ) -> Result<(), ScippyError> {
-    for loss in &s.lost_input {
+    for loss in s.lost_input() {
         tx.prepare_cached("INSERT INTO lost_input (scope, path, reason) VALUES (?1, ?2, ?3)")
             .and_then(|mut st| {
                 let (scope, path) = match &loss.scope {
@@ -1066,7 +1069,7 @@ pub(crate) fn derive_file_reference(tx: &Transaction<'_>, scope: bool) -> Result
 /// The flags follow from the rows. A snapshot that disagrees is a bug in the caller. Return
 /// `input_complete` and `analysis_exact`. The completeness comes from the stored losses and the
 /// one completeness function of the core.
-fn check_flags(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(bool, bool), ScippyError> {
+fn check_flags(tx: &Transaction<'_>, s: &AnalysisResult) -> Result<(bool, bool), ScippyError> {
     let input_complete = scippy_core::input_complete(&read_lost_input(tx)?);
     let analysis_exact: bool = tx
         .query_row(
@@ -1075,10 +1078,11 @@ fn check_flags(tx: &Transaction<'_>, s: &AnalysisSnapshot) -> Result<(bool, bool
             |r| r.get(0),
         )
         .map_err(storage)?;
-    if input_complete != s.input_complete || analysis_exact != s.analysis_exact {
+    if input_complete != s.input_complete() || analysis_exact != s.analysis_exact() {
         return Err(ScippyError::Storage(format!(
             "the snapshot flags disagree with its rows: input_complete {} and analysis_exact {} in the snapshot, {input_complete} and {analysis_exact} in the rows",
-            s.input_complete, s.analysis_exact
+            s.input_complete(),
+            s.analysis_exact()
         )));
     }
     Ok((input_complete, analysis_exact))
@@ -1150,7 +1154,7 @@ fn insert_revision(tx: &Transaction<'_>, row: &RevisionRow<'_>) -> Result<(), Sc
 /// Rebind the identity store to this run. The store commits its own transactions before the
 /// caller commits the facts.
 fn rebind_identity(
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
     o: &PublishOptions,
     key: &str,
     digest: &str,

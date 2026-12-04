@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 
 use scippy_core::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile,
-    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSnapshot, AnalysisSymbol,
+    AnalysisOccurrence, AnalysisReference, AnalysisResult, AnalysisSite, AnalysisSymbol,
     ReferenceOutcome,
 };
 
 use crate::publish::sha256_hex;
 use crate::publish_incremental::LAST_INCREMENTAL;
-use crate::tests::{layer, publish, rich, vault};
+use crate::tests::{layer, publish_with, rich, vault};
 use crate::*;
 
 /// Every fact row as text, with each row id replaced by the name that it stands for. The dump
@@ -155,15 +155,49 @@ fn violations(layer: &Metalayer) -> i64 {
         .unwrap()
 }
 
+/// A result with the SCIP bytes that its publish writes. The bytes of a test run stand for the
+/// encoding of the result.
+#[derive(Clone)]
+struct Scipped {
+    result: AnalysisResult,
+    scip: Vec<u8>,
+}
+
+impl Scipped {
+    fn new(result: AnalysisResult) -> Self {
+        Self {
+            result,
+            scip: b"scip".to_vec(),
+        }
+    }
+}
+
+impl std::ops::Deref for Scipped {
+    type Target = AnalysisResult;
+    fn deref(&self) -> &AnalysisResult {
+        &self.result
+    }
+}
+
+impl std::ops::DerefMut for Scipped {
+    fn deref_mut(&mut self) -> &mut AnalysisResult {
+        &mut self.result
+    }
+}
+
+fn publish_scipped(layer: &mut Metalayer, s: &Scipped) -> i64 {
+    publish_with(layer, s, &s.scip)
+}
+
 /// Publish `s` into `layer`, publish it again into a new database, and compare the two. Return
 /// whether the first publish ran incrementally.
-fn publish_and_compare(layer: &mut Metalayer, s: &AnalysisSnapshot, what: &str) -> bool {
+fn publish_and_compare(layer: &mut Metalayer, s: &Scipped, what: &str) -> bool {
     LAST_INCREMENTAL.with(|m| m.set(None));
-    publish(layer, s);
+    publish_scipped(layer, s);
     let incremental = LAST_INCREMENTAL.with(|m| m.get()).expect("a publish ran");
     let dir = tempfile::tempdir().unwrap();
     let mut fresh = crate::tests::layer(dir.path());
-    publish(&mut fresh, s);
+    publish_scipped(&mut fresh, s);
     assert_eq!(
         LAST_INCREMENTAL.with(|m| m.get()),
         Some(false),
@@ -187,7 +221,7 @@ fn publish_and_compare(layer: &mut Metalayer, s: &AnalysisSnapshot, what: &str) 
     incremental
 }
 
-fn changed(s: &AnalysisSnapshot) -> AnalysisSnapshot {
+fn changed(s: &Scipped) -> Scipped {
     // A new SCIP byte string changes the publish key, so the publish does not skip.
     let mut s = s.clone();
     s.scip.push(b'!');
@@ -196,7 +230,10 @@ fn changed(s: &AnalysisSnapshot) -> AnalysisSnapshot {
 
 #[test]
 fn an_edit_in_the_rich_fixture_publishes_incrementally_and_equals_a_full_publish() {
-    for (name, base) in [("rich", rich()), ("vault", vault())] {
+    for (name, base) in [
+        ("rich", Scipped::new(rich())),
+        ("vault", Scipped::new(vault())),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let mut layer = layer(dir.path());
         assert!(!publish_and_compare(&mut layer, &base, name));
@@ -205,8 +242,8 @@ fn an_edit_in_the_rich_fixture_publishes_incrementally_and_equals_a_full_publish
         assert!(publish_and_compare(&mut layer, &same_files, name));
         // One document gains an occurrence and a reference.
         let mut edit = same_files.clone();
-        let doc = &mut edit.documents[0];
-        doc.source.push_str("more\n");
+        let doc = &mut edit.documents_mut()[0];
+        doc.source = format!("{}more\n", doc.source).into();
         doc.sha256 = Some(sha256_hex(doc.source.as_bytes()));
         let path = doc.path.clone();
         doc.occurrences.push(AnalysisOccurrence {
@@ -215,7 +252,7 @@ fn an_edit_in_the_rich_fixture_publishes_incrementally_and_equals_a_full_publish
             symbol: "g brand.new.".into(),
             role: "reference".into(),
         });
-        edit.references.push(AnalysisReference {
+        edit.references_mut().push(AnalysisReference {
             path,
             start: 70,
             end: 71,
@@ -366,28 +403,12 @@ fn symbol_record(name: &str, kind: &str) -> AnalysisSymbol {
 
 /// The snapshot that a project gives. It follows the rules of a real run: a link edge names a
 /// reference by its span, and the flags follow from the rows.
-fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
-    let mut s = AnalysisSnapshot {
-        documents: Vec::new(),
-        lost_files: Vec::new(),
-        references: Vec::new(),
-        edges: Vec::new(),
-        external_symbols: vec![symbol_record(POOL[7], "Function")],
-        diagnostics: Vec::new(),
-        input_complete: true,
-        analysis_exact: true,
-        bounded_references: 0,
-        scip: format!("scip{round}").into_bytes(),
-        tool_version: "test".into(),
-        project_root: "/project".into(),
-        shards: p.shards.clone(),
-        options: "options".into(),
-        support_inputs: Vec::new(),
-        root_mode: scippy_core::RootMode::All,
-        lost_input: Vec::new(),
-    };
+fn snapshot_of(p: &Project, round: u32) -> Scipped {
+    let mut s = AnalysisResult::synthetic();
+    *s.external_symbols_mut() = vec![symbol_record(POOL[7], "Function")];
+    *s.shards_mut() = p.shards.clone();
     for name in &p.support {
-        s.support_inputs.push(scippy_core::AnalysisInput {
+        s.support_inputs_mut().push(scippy_core::AnalysisInput {
             path: name.clone(),
             real_path: None,
             sha256: Some(sha256_hex(name.as_bytes())),
@@ -396,7 +417,7 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
     for (path, f) in &p.files {
         let source = format!("source {} of {path}\n", f.version);
         if let Some(reason) = f.lost {
-            s.lost_files.push(AnalysisFile {
+            s.lost_files_mut().push(AnalysisFile {
                 path: path.clone(),
                 pack: Some("python".into()),
                 real_path: None,
@@ -405,9 +426,8 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
                 sha256: None,
             });
             if matches!(scippy_core::file_status(reason), "skipped" | "failed") {
-                s.lost_input
+                s.lost_input_mut()
                     .push(scippy_core::InputLoss::at_text(path, reason));
-                s.input_complete = false;
             }
         }
         if !f.document {
@@ -420,7 +440,7 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
             identity: scippy_core::IdentityFamily::Code,
             real_path: None,
             sha256: Some(sha256_hex(source.as_bytes())),
-            source,
+            source: source.into(),
             stale: false,
             occurrences: Vec::new(),
             symbols: vec![symbol_record("local 0", "Variable")],
@@ -458,7 +478,6 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
             let mut limit = None;
             if r.kind == 1 && r.target.is_some() {
                 limit = Some(Bound::Work);
-                s.analysis_exact = false;
             }
             let outcome = match r.kind {
                 0 | 1 => ReferenceOutcome::Resolved {
@@ -478,10 +497,7 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
                 },
                 _ => ReferenceOutcome::Bounded { bound: Bound::Work },
             };
-            if matches!(outcome, ReferenceOutcome::Bounded { .. }) {
-                s.analysis_exact = false;
-                s.bounded_references += 1;
-            }
+            if matches!(outcome, ReferenceOutcome::Bounded { .. }) {}
             if matches!(outcome, ReferenceOutcome::Resolved { .. }) {
                 d.occurrences.push(AnalysisOccurrence {
                     start,
@@ -490,7 +506,7 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
                     role: if r.import { "import" } else { "reference" }.into(),
                 });
             }
-            s.references.push(AnalysisReference {
+            s.references_mut().push(AnalysisReference {
                 path: path.clone(),
                 start,
                 end,
@@ -498,7 +514,7 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
                 kind: None,
             });
             if n % 3 == 0 {
-                s.edges.push(AnalysisEdge {
+                s.edges_mut().push(AnalysisEdge {
                     kind: if n % 2 == 0 { "link" } else { "embed" }.into(),
                     path: path.clone(),
                     source: None,
@@ -526,16 +542,16 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
                 anchor_state: None,
             };
             inherit.source = Some(POOL[*first].into());
-            s.edges.push(inherit);
+            s.edges_mut().push(inherit);
             if let Some(info) = d.symbols.get_mut(1) {
                 info.implements = vec![POOL[6].into()];
                 info.references = vec![POOL[(*first + 1) % 5].into()];
             }
         }
-        s.documents.push(d);
+        s.documents_mut().push(d);
     }
     for (n, text) in p.diagnostics.iter().enumerate() {
-        s.diagnostics.push(AnalysisDiagnostic {
+        s.diagnostics_mut().push(AnalysisDiagnostic {
             severity: "warning".into(),
             stage: "pack".into(),
             file: (n % 2 == 0).then(|| "a.py".to_owned()),
@@ -544,7 +560,10 @@ fn snapshot_of(p: &Project, round: u32) -> AnalysisSnapshot {
             message: text.clone(),
         });
     }
-    s
+    Scipped {
+        result: s,
+        scip: format!("scip{round}").into_bytes(),
+    }
 }
 
 /// Change a project in one way that a real run can show.
@@ -779,12 +798,12 @@ fn a_failed_incremental_publish_keeps_the_previous_revision() {
     let mut project = random_project(&mut Rng(5), 4);
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
-    publish(&mut layer, &snapshot_of(&project, 0));
+    publish_scipped(&mut layer, &snapshot_of(&project, 0));
     let before = canonical(&layer);
     // A reference in an unknown file fails the publish.
     project.files.values_mut().for_each(|f| f.version += 1);
     let mut bad = snapshot_of(&project, 1);
-    bad.references.push(AnalysisReference {
+    bad.references_mut().push(AnalysisReference {
         path: "none.py".into(),
         start: 0,
         end: 1,
@@ -794,11 +813,10 @@ fn a_failed_incremental_publish_keeps_the_previous_revision() {
         },
         kind: None,
     });
-    assert!(layer.publish(&bad, &PublishOptions::default()).is_err());
-    assert_eq!(canonical(&layer), before);
-    // A snapshot whose flags disagree with its rows fails after the rows changed.
-    let mut flags = snapshot_of(&project, 2);
-    flags.input_complete = !flags.input_complete;
-    assert!(layer.publish(&flags, &PublishOptions::default()).is_err());
+    assert!(
+        layer
+            .publish(&bad, &bad.scip, &PublishOptions::default())
+            .is_err()
+    );
     assert_eq!(canonical(&layer), before);
 }

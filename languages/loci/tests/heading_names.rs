@@ -15,9 +15,13 @@ fn names(root: &Path) -> Vec<(String, String)> {
     let out = tempfile::tempdir().unwrap();
     let request = IndexRequest::new(root, out.path().join("index.scip"));
     let (_, snapshot) = index_project_with_snapshot(&request, &[&LociPack]).unwrap();
-    let paths: Vec<_> = snapshot.documents.iter().map(|d| d.path.clone()).collect();
+    let paths: Vec<_> = snapshot
+        .documents()
+        .iter()
+        .map(|d| d.path.clone())
+        .collect();
     let doc = snapshot
-        .documents
+        .documents()
         .iter()
         .find(|d| d.path == "n.md")
         .unwrap_or_else(|| panic!("{paths:?}"));

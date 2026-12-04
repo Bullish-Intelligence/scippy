@@ -142,26 +142,36 @@ fn a_file_that_changes_during_the_run_keeps_its_first_content_and_is_stale() {
     assert!(seen.contains(&("moving.txt".to_owned(), "head one\n".to_owned())));
     assert_eq!(report.files_indexed, 2);
     assert_eq!(report.files_skipped, 0);
-    assert!(snapshot.lost_files.is_empty());
-    let paths: Vec<_> = snapshot.documents.iter().map(|d| d.path.as_str()).collect();
+    assert!(snapshot.lost_files().is_empty());
+    let paths: Vec<_> = snapshot
+        .documents()
+        .iter()
+        .map(|d| d.path.as_str())
+        .collect();
     assert_eq!(paths, ["moving.txt", "steady.txt"]);
-    let moving = &snapshot.documents[0];
-    assert_eq!(moving.source, "head one\n");
+    let moving = &snapshot.documents()[0];
+    assert_eq!(&*moving.source, "head one\n");
     assert_eq!(
         moving.sha256.as_deref(),
         Some(sha256_hex("head one\n").as_str())
     );
     assert!(moving.stale);
-    assert!(!snapshot.documents[1].stale);
+    assert!(!snapshot.documents()[1].stale);
     assert_eq!(report.stale_files, ["moving.txt"]);
     // The file is not lost: the input stays complete.
-    assert!(snapshot.input_complete, "{:?}", snapshot.diagnostics);
+    assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
     let diagnostic = snapshot
-        .diagnostics
+        .diagnostics()
         .iter()
         .find(|d| d.code == "stale-file")
         .expect("a diagnostic");
     assert_eq!(diagnostic.file.as_deref(), Some("moving.txt"));
     // The SCIP index holds the document.
-    assert!(snapshot.scip.windows(10).any(|w| w == b"moving.txt"));
+    assert!(
+        snapshot
+            .encode_scip()
+            .unwrap()
+            .windows(10)
+            .any(|w| w == b"moving.txt")
+    );
 }

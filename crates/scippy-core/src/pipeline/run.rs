@@ -8,13 +8,14 @@ use super::stagelog::StageLog;
 use super::{PackIndex, PackRoute, PackRun, prepare_packs};
 use crate::IndexRequest;
 use crate::cache::CacheGate;
-use crate::emit::{self, Document, IndexData, SymbolInfo};
+use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::identity::SymbolId;
 use crate::language::{Engine, IdentityFamily, LanguagePack, PreparedPack};
 use crate::project::{self, FoundFile, ProjectRelativePath, Router};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
-use crate::snapshot::{AnalysisSnapshot, Capture, RunContext};
+use crate::result::AnalysisResult;
+use crate::snapshot::{Capture, RunContext};
 use crate::source::SourceStore;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -24,74 +25,49 @@ use std::sync::Arc;
 
 /// What a run gathers before it builds the snapshot and writes the files.
 struct Collected {
-    report: IndexReport,
-    data: IndexData,
-    context: RunContext,
+    result: AnalysisResult,
     /// The trace lines, when the request asks for a trace.
     trace: Vec<String>,
 }
 
-/// Run the pipeline and write the SCIP file. It builds no snapshot, except for a strict run:
-/// its flag `input_complete` decides the result.
+/// Run the pipeline and write the SCIP file. A strict run fails when it lost input.
 pub(crate) fn run(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
 ) -> Result<IndexReport, ScippyError> {
-    let mut capture = request.strict.then(Capture::default);
-    let Collected {
-        report,
-        data,
-        context,
-        trace,
-    } = collect(request, languages, capture.as_mut())?;
-    if let Some(capture) = capture {
-        let snapshot = AnalysisSnapshot::new(&data, capture, &report, context)?;
-        // A strict run fails when it lost input, and it writes no file.
-        if !snapshot.input_complete {
-            return Err(ScippyError::Incomplete);
-        }
-    }
-    write_trace(request, trace)?;
-    emit::write_index(data, &request.output)?;
+    let (report, _) = run_with_snapshot(request, languages, true)?;
     Ok(report)
 }
 
-/// Run the pipeline and return the snapshot. Write the SCIP file only when `write_output` is true.
+/// Run the pipeline and return the result. Write the SCIP file only when `write_output` is true.
 pub(crate) fn run_with_snapshot(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
     write_output: bool,
-) -> Result<(IndexReport, AnalysisSnapshot), ScippyError> {
-    let mut capture = Capture::default();
-    let Collected {
-        report,
-        data,
-        context,
-        trace,
-    } = collect(request, languages, Some(&mut capture))?;
-    let snapshot = AnalysisSnapshot::new(&data, capture, &report, context)?;
+) -> Result<(IndexReport, AnalysisResult), ScippyError> {
+    let Collected { result, trace } = collect(request, languages)?;
     // A strict run fails when it lost input, and it writes no file.
-    if request.strict && !snapshot.input_complete {
+    if request.strict && !result.input_complete() {
         return Err(ScippyError::Incomplete);
     }
     write_trace(request, trace)?;
     if write_output {
         let mut stages = StageLog::new();
         let mark = stages.start();
-        emit::write_index(data, &request.output)?;
+        let bytes = result.encode_scip()?;
+        crate::emit::write_scip(&request.output, &bytes)?;
         stages.add("write_index", mark);
         stages.print("write");
     }
-    Ok((report, snapshot))
+    Ok((result.report().clone(), result))
 }
 
-/// Discover the files, index each pack, and merge the results. When `capture` is `Some`, the
-/// run adds the facts of the snapshot to it.
+/// Discover the files, index each pack, and merge the results.
 fn collect(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
-    mut capture: Option<&mut Capture>,
 ) -> Result<Collected, ScippyError> {
+    let mut capture = Capture::default();
     let mut stages = StageLog::new();
     let mode = request.root_mode;
     // A pack that is not enabled for this project takes no part in the run.
@@ -190,7 +166,6 @@ fn collect(
     // more. It adds to its own report, trace, and capture. The run merges them after the other
     // packs, which is the order of a sequential run.
     let beside = packs_beside(languages, &found.files, request.jobs);
-    let want_capture = capture.is_some();
     let native_work = || {
         index_beside(
             languages,
@@ -201,7 +176,6 @@ fn collect(
             &store,
             request,
             &prepared,
-            want_capture,
         )
     };
     let packs_mark = stages.start();
@@ -238,7 +212,7 @@ fn collect(
                     request,
                     report: &mut report,
                     trace: &mut trace,
-                    capture: capture.as_deref_mut(),
+                    capture: Some(&mut capture),
                 };
                 let mark = stages.start();
                 let indexed = match engine {
@@ -278,7 +252,7 @@ fn collect(
     }
     report.absorb(beside_out.report);
     trace.extend(beside_out.trace);
-    if let (Some(capture), Some(other)) = (capture, beside_out.capture) {
+    if let Some(other) = beside_out.capture {
         capture.absorb(other);
     }
     stages.merge(beside_out.stages);
@@ -345,7 +319,7 @@ fn collect(
     report.occurrences = documents.iter().map(|d| d.occurrences.len()).sum();
 
     let context = RunContext {
-        project_root: found.root.to_string_lossy().into_owned(),
+        project_root: found.root,
         shards: {
             let mut names: Vec<String> = roots.iter().map(|s| s.as_str().to_owned()).collect();
             names.sort();
@@ -367,18 +341,10 @@ fn collect(
         link_targets,
         identities,
     };
-    let data = IndexData {
-        project_root: found.root,
-        documents,
-        external_symbols: external_symbols.into_values().collect(),
-    };
+    let external_symbols: Vec<SymbolInfo> = external_symbols.into_values().collect();
+    let result = AnalysisResult::new(&documents, &external_symbols, capture, report, context);
     stages.print("run");
-    Ok(Collected {
-        report,
-        data,
-        context,
-        trace,
-    })
+    Ok(Collected { result, trace })
 }
 
 /// What the native packs that run beside the others give back.
@@ -425,10 +391,9 @@ fn index_beside(
     store: &SourceStore,
     request: &IndexRequest,
     prepared: &[&dyn PreparedPack],
-    want_capture: bool,
 ) -> Result<BesideOut, ScippyError> {
     let mut out = BesideOut {
-        capture: want_capture.then(Capture::default),
+        capture: Some(Capture::default()),
         ..Default::default()
     };
     for &index in beside {

@@ -1,13 +1,14 @@
-//! The structured analysis of one run. The crate `scippy-metalayer` stores it.
+//! The records of an analysis result: documents, symbols, references, edges, and inputs.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::bindings::Bound;
-use crate::emit::{self, IndexData, Role, SymbolInfo};
-use crate::error::ScippyError;
+use crate::emit::SymbolInfo;
 use crate::language::{IdentityFamily, ReferenceKind, RootMode};
 use crate::loss::{InputLoss, UNCLASSIFIED_ERROR};
 use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
@@ -32,7 +33,7 @@ pub struct AnalysisDocument {
     /// document, which has no text of its own.
     #[serde(default)]
     pub sha256: Option<String>,
-    pub source: String,
+    pub source: Arc<str>,
     /// True when the file on disk differs, at the end of the run, from `source`. The facts come
     /// from `source`, which the run read once. The file is not lost.
     #[serde(default)]
@@ -160,10 +161,10 @@ pub struct OutlineRecord {
     pub block_id: Option<String>,
 }
 
-fn symbol_info(s: &SymbolInfo) -> AnalysisSymbol {
+pub(crate) fn symbol_info(s: &SymbolInfo) -> AnalysisSymbol {
     AnalysisSymbol {
         symbol: s.symbol.as_str().to_owned(),
-        kind: format!("{:?}", s.kind),
+        kind: s.kind.name().to_owned(),
         display_name: s.display_name.clone(),
         implements: s.implements.iter().map(|s| s.as_str().to_owned()).collect(),
         references: s.references.iter().map(|s| s.as_str().to_owned()).collect(),
@@ -377,65 +378,9 @@ pub fn file_status(reason: &str) -> &'static str {
     }
 }
 
-/// The facts and diagnostics of one completed indexing run.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnalysisSnapshot {
-    pub documents: Vec<AnalysisDocument>,
-    /// The accepted files that the run did not index, sorted by path. A file here can still have
-    /// a document, as a note that the run could not read has a document with no facts but its
-    /// module.
-    #[serde(default)]
-    pub lost_files: Vec<AnalysisFile>,
-    pub references: Vec<AnalysisReference>,
-    /// The inheritance edges, and the links and embeds of native packs, sorted.
-    #[serde(default)]
-    pub edges: Vec<AnalysisEdge>,
-    pub external_symbols: Vec<AnalysisSymbol>,
-    pub diagnostics: Vec<AnalysisDiagnostic>,
-    /// False when the run lost input: `lost_input` has a record. The function
-    /// [`crate::input_complete`] decides it. A shadowed file does not change it. A bounded search
-    /// does not change it: see `analysis_exact`.
-    pub input_complete: bool,
-    /// The input that the run lost, sorted. It holds a record for each file with the status
-    /// `skipped` or `failed`, a record from each producer that lost input without a file row,
-    /// and a `Run` record with the reason `unclassified-error` for each error diagnostic that
-    /// no other record explains.
-    #[serde(default)]
-    pub lost_input: Vec<InputLoss>,
-    /// False when a reference search stopped at a limit. A reference with the outcome `Bounded`
-    /// has no target. A resolved reference with a limit keeps the nearest binding.
-    /// This field does not depend on `input_complete`.
-    pub analysis_exact: bool,
-    /// The count of references whose search stopped at a limit. It counts both kinds.
-    #[serde(default)]
-    pub bounded_references: usize,
-    /// The SCIP index from the same run.
-    pub scip: Vec<u8>,
-    /// The version of the tool that made the run.
-    #[serde(default)]
-    pub tool_version: String,
-    /// The canonical absolute path of the project root.
-    #[serde(default)]
-    pub project_root: String,
-    /// The virtual folders of the extra roots, sorted. A links-only run lists them too, but it
-    /// resolves no shard.
-    #[serde(default)]
-    pub shards: Vec<String>,
-    /// The settings of the run that change the analysis: the input limits, the resolve limits,
-    /// and the package overrides. It is text with a fixed order.
-    #[serde(default)]
-    pub options: String,
-    /// Which roots the run read. The revision records it in two columns.
-    #[serde(default)]
-    pub root_mode: RootMode,
-    /// The support files that the run read, sorted by path. Each one is part of the input.
-    #[serde(default)]
-    pub support_inputs: Vec<AnalysisInput>,
-}
-
 /// What the pipeline knows about a run, beyond the facts.
 pub(crate) struct RunContext {
-    pub project_root: String,
+    pub project_root: PathBuf,
     pub shards: Vec<String>,
     pub options: String,
     pub root_mode: RootMode,
@@ -465,7 +410,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 ///
 /// A record explains a diagnostic when it has the code of the diagnostic as its reason and the
 /// path of the diagnostic as its path. A diagnostic with no path needs a `Run` record.
-fn lost_input(lost_files: &[AnalysisFile], report: &IndexReport) -> Vec<InputLoss> {
+pub(crate) fn lost_input(lost_files: &[AnalysisFile], report: &IndexReport) -> Vec<InputLoss> {
     let mut losses: Vec<InputLoss> = lost_files
         .iter()
         .filter(|f| f.status != "shadowed")
@@ -487,123 +432,6 @@ fn lost_input(lost_files: &[AnalysisFile], report: &IndexReport) -> Vec<InputLos
     losses.sort();
     losses.dedup();
     losses
-}
-
-impl AnalysisSnapshot {
-    pub(crate) fn new(
-        data: &IndexData,
-        capture: Capture,
-        report: &IndexReport,
-        context: RunContext,
-    ) -> Result<Self, ScippyError> {
-        let mut stages = crate::pipeline::StageLog::new();
-        let mark = stages.start();
-        let stale: std::collections::HashSet<&str> =
-            report.stale_files.iter().map(String::as_str).collect();
-        let documents = data
-            .documents
-            .iter()
-            .map(|d| {
-                // A stub document has no language and no text.
-                let stub = d.language.is_empty();
-                let file = context.files.get(d.path.as_str());
-                AnalysisDocument {
-                    path: d.path.as_str().to_owned(),
-                    language: d.language.clone(),
-                    pack: file.map(|f| f.0.clone()),
-                    identity: context
-                        .identities
-                        .get(d.path.as_str())
-                        .copied()
-                        .unwrap_or_default(),
-                    real_path: file
-                        .and_then(|f| f.1.clone())
-                        .or_else(|| context.link_targets.get(d.path.as_str()).cloned()),
-                    sha256: (!stub).then(|| sha256_hex(d.source.as_bytes())),
-                    source: d.source.to_string(),
-                    stale: stale.contains(d.path.as_str()),
-                    occurrences: d
-                        .occurrences
-                        .iter()
-                        .map(|o| AnalysisOccurrence {
-                            start: o.start_byte,
-                            end: o.end_byte,
-                            symbol: o.symbol.as_str().to_owned(),
-                            role: match o.role {
-                                Role::Reference => "reference",
-                                Role::Definition => "definition",
-                                Role::Import => "import",
-                                Role::ReadAccess => "read",
-                            }
-                            .to_owned(),
-                        })
-                        .collect(),
-                    symbols: d.symbols.iter().map(symbol_info).collect(),
-                    sites: d.sites.clone(),
-                }
-            })
-            .collect();
-        stages.add("documents", mark);
-        let mark = stages.start();
-        let Capture {
-            mut references,
-            mut edges,
-        } = capture;
-        references.sort_by(|a, b| (&a.path, a.start, a.end).cmp(&(&b.path, b.start, b.end)));
-        edges.sort_by(|a, b| {
-            (&a.path, a.span, &a.kind, &a.source).cmp(&(&b.path, b.span, &b.kind, &b.source))
-        });
-        let bounded_references = references.iter().filter(|r| r.is_inexact()).count();
-        let lost_files: Vec<AnalysisFile> = report
-            .lost_files
-            .iter()
-            .map(|l| AnalysisFile {
-                path: l.path.clone(),
-                pack: l.pack.clone(),
-                real_path: l.real_path.clone(),
-                status: file_status(l.reason).to_owned(),
-                reason: l.reason.to_owned(),
-                sha256: l.sha256.clone(),
-            })
-            .collect();
-        let lost_input = lost_input(&lost_files, report);
-        let input_complete = crate::loss::input_complete(&lost_input);
-        stages.add("sort_and_flags", mark);
-        let mark = stages.start();
-        let scip = emit::encode(data.clone())?;
-        stages.add("encode_scip", mark);
-        stages.print("snapshot");
-        Ok(Self {
-            documents,
-            lost_files,
-            references,
-            edges,
-            external_symbols: data.external_symbols.iter().map(symbol_info).collect(),
-            diagnostics: report
-                .diagnostics
-                .iter()
-                .map(|d| AnalysisDiagnostic {
-                    severity: format!("{:?}", d.severity),
-                    stage: format!("{:?}", d.stage),
-                    file: d.file.clone(),
-                    range: d.range,
-                    code: d.code.to_owned(),
-                    message: d.message.clone(),
-                })
-                .collect(),
-            input_complete,
-            lost_input,
-            analysis_exact: bounded_references == 0,
-            bounded_references,
-            scip,
-            tool_version: env!("CARGO_PKG_VERSION").to_owned(),
-            project_root: context.project_root,
-            shards: context.shards,
-            options: context.options,
-            root_mode: context.root_mode,
-            support_inputs: context.support_inputs,
-        })
-    }
 }
 
 #[cfg(test)]

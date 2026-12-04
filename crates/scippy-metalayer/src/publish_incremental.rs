@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rusqlite::{Transaction, params};
 use scippy_core::{
-    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisSnapshot, ReferenceOutcome,
+    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisResult, ReferenceOutcome,
     ScippyError, StageLog,
 };
 use sha2::{Digest, Sha256};
@@ -63,11 +63,11 @@ pub(crate) struct Grouped<'a> {
 
 /// Group the references and the edges by file. Fail on a fact in a path that has no file row.
 pub(crate) fn group_facts<'a>(
-    s: &'a AnalysisSnapshot,
+    s: &'a AnalysisResult,
     rows: &BTreeMap<&'a str, FileRow<'a>>,
 ) -> Result<Grouped<'a>, ScippyError> {
     let mut references: HashMap<&str, Vec<&AnalysisReference>> = HashMap::new();
-    for r in &s.references {
+    for r in s.references() {
         if !rows.contains_key(r.path.as_str()) {
             return Err(ScippyError::Storage(format!(
                 "a reference lies in {:?}, which is not a document",
@@ -77,7 +77,7 @@ pub(crate) fn group_facts<'a>(
         references.entry(r.path.as_str()).or_default().push(r);
     }
     let mut edges: HashMap<&str, Vec<&AnalysisEdge>> = HashMap::new();
-    for e in &s.edges {
+    for e in s.edges() {
         if !rows.contains_key(e.path.as_str()) {
             return Err(ScippyError::Storage(format!(
                 "an edge lies in {:?}, which is not a file",
@@ -194,7 +194,7 @@ pub(crate) struct Plan<'a> {
 /// change.
 pub(crate) fn plan_incremental<'a>(
     tx: &Transaction<'_>,
-    s: &AnalysisSnapshot,
+    s: &AnalysisResult,
     rows: &BTreeMap<&'a str, FileRow<'a>>,
     digests: &HashMap<&'a str, String>,
 ) -> Result<Option<Plan<'a>>, ScippyError> {
@@ -211,7 +211,7 @@ pub(crate) fn plan_incremental<'a>(
         })
         .map_err(storage)?;
     // Another tool version can write other rows for the same snapshot. Write all of them.
-    if stored_tool.as_deref() != Some(s.tool_version.as_str()) {
+    if stored_tool.as_deref() != Some(s.tool_version()) {
         return Ok(None);
     }
     let mut st = tx
@@ -269,7 +269,7 @@ struct Wanted<'a> {
 /// documents declare (the first one wins), the external symbols, and the symbols that only
 /// facts name.
 fn wanted_symbols<'a>(
-    s: &'a AnalysisSnapshot,
+    s: &'a AnalysisResult,
     documents: &[&'a AnalysisDocument],
 ) -> Result<HashMap<&'a str, Wanted<'a>>, ScippyError> {
     let mut wanted: HashMap<&str, Wanted<'_>> = HashMap::new();
@@ -284,7 +284,7 @@ fn wanted_symbols<'a>(
             }
         }
     }
-    for info in &s.external_symbols {
+    for info in s.external_symbols() {
         if scip_local(&info.symbol) {
             return Err(ScippyError::Storage(format!(
                 "the external symbol {:?} is local",
@@ -322,7 +322,7 @@ fn wanted_symbols<'a>(
             }
         }
     }
-    for r in &s.references {
+    for r in s.references() {
         match &r.outcome {
             ReferenceOutcome::Resolved { target, .. } => mention(target),
             ReferenceOutcome::Ambiguous { candidates, .. } => {
@@ -331,7 +331,7 @@ fn wanted_symbols<'a>(
             ReferenceOutcome::Unresolved { .. } | ReferenceOutcome::Bounded { .. } => {}
         }
     }
-    for e in &s.edges {
+    for e in s.edges() {
         if let Some(source) = &e.source {
             mention(source);
         }
@@ -418,7 +418,7 @@ fn set_changed(tx: &Transaction<'_>, ids: impl Iterator<Item = i64>) -> Result<(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_incremental<'a>(
     tx: &Transaction<'_>,
-    s: &'a AnalysisSnapshot,
+    s: &'a AnalysisResult,
     rows: &BTreeMap<&'a str, FileRow<'a>>,
     documents: &[&'a AnalysisDocument],
     digests: &HashMap<&'a str, String>,

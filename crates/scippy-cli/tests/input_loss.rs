@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use scippy_core::{
-    AnalysisSnapshot, IndexRequest, InputLoss, LossScope, RootMode, index_project_with_snapshot,
+    AnalysisResult, IndexRequest, InputLoss, LossScope, RootMode, index_project_with_snapshot,
 };
 use scippy_loci::LociPack;
 use scippy_metalayer::Metalayer;
@@ -56,7 +56,7 @@ fn root_table(name: &str, path: &Path, lister: &str) -> String {
     )
 }
 
-fn snapshot(v: &Vault, mode: RootMode) -> AnalysisSnapshot {
+fn snapshot(v: &Vault, mode: RootMode) -> AnalysisResult {
     let mut request = IndexRequest::new(&v.root, v.base.join("index.scip"));
     request.root_mode = mode;
     index_project_with_snapshot(&request, &[&PythonPack, &LociPack])
@@ -65,8 +65,8 @@ fn snapshot(v: &Vault, mode: RootMode) -> AnalysisSnapshot {
 }
 
 /// The losses as (path, reason).
-fn losses(s: &AnalysisSnapshot) -> Vec<(Option<&str>, &str)> {
-    s.lost_input
+fn losses(s: &AnalysisResult) -> Vec<(Option<&str>, &str)> {
+    s.lost_input()
         .iter()
         .map(|l| (l.path(), l.reason.as_str()))
         .collect()
@@ -78,10 +78,10 @@ fn a_missing_root_is_a_loss_at_the_root_name() {
     let gone = dir.path().canonicalize().unwrap().join("no-such-folder");
     let v = vault(&root_table("gone", &gone, "walk"));
     let s = snapshot(&v, RootMode::All);
-    assert!(!s.input_complete);
+    assert!(!s.input_complete());
     assert_eq!(losses(&s), [(Some("gone"), "root-unavailable")]);
     // The warning stays, with its code.
-    assert!(s.diagnostics.iter().any(|d| d.code == "root-unavailable"));
+    assert!(s.diagnostics().iter().any(|d| d.code == "root-unavailable"));
 }
 
 #[test]
@@ -92,9 +92,9 @@ fn a_root_that_cannot_be_listed_is_a_loss_at_the_root_name() {
     fs::create_dir_all(&plain).unwrap();
     let v = vault(&root_table("plain", &plain, "git"));
     let s = snapshot(&v, RootMode::All);
-    assert!(!s.input_complete);
+    assert!(!s.input_complete());
     assert_eq!(losses(&s), [(Some("plain"), "root-list-failed")]);
-    assert!(s.diagnostics.iter().any(|d| d.code == "root-list-failed"));
+    assert!(s.diagnostics().iter().any(|d| d.code == "root-list-failed"));
 }
 
 #[test]
@@ -104,8 +104,8 @@ fn a_valid_empty_root_is_not_a_loss() {
     fs::create_dir_all(&empty).unwrap();
     let v = vault(&root_table("empty", &empty, "walk"));
     let s = snapshot(&v, RootMode::All);
-    assert!(s.input_complete);
-    assert!(s.lost_input.is_empty(), "{:?}", s.lost_input);
+    assert!(s.input_complete());
+    assert!(s.lost_input().is_empty(), "{:?}", s.lost_input());
 }
 
 #[test]
@@ -114,8 +114,8 @@ fn project_only_reports_no_loss_for_extra_roots() {
     let gone = dir.path().canonicalize().unwrap().join("no-such-folder");
     let v = vault(&root_table("gone", &gone, "walk"));
     let s = snapshot(&v, RootMode::ProjectOnly);
-    assert!(s.input_complete);
-    assert!(s.lost_input.is_empty(), "{:?}", s.lost_input);
+    assert!(s.input_complete());
+    assert!(s.lost_input().is_empty(), "{:?}", s.lost_input());
 }
 
 #[test]
@@ -136,14 +136,14 @@ fn links_only_keeps_the_link_targets_and_their_losses() {
     let s = snapshot(&v, RootMode::LinksOnly);
     assert_eq!(losses(&s), [(Some("gone"), "root-unavailable")]);
     // A root file is a stub document, a link target. No pack parses it.
-    let stub = s.documents.iter().find(|d| d.path == "code/lib.py");
+    let stub = s.documents().iter().find(|d| d.path == "code/lib.py");
     assert!(
         stub.is_some_and(|d| d.language.is_empty()),
         "{:?}",
-        s.documents.iter().map(|d| &d.path).collect::<Vec<_>>()
+        s.documents().iter().map(|d| &d.path).collect::<Vec<_>>()
     );
     let target = s
-        .edges
+        .edges()
         .iter()
         .find(|e| e.path == "notes/n.md" && e.kind == "link")
         .expect("the link edge");

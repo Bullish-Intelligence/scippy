@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisSnapshot, IndexReport, IndexRequest, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexReport, IndexRequest, index_project_with_snapshot};
 use scippy_loci::LociPack;
 use scippy_typescript::TypeScriptPack;
 
@@ -89,7 +89,7 @@ fn vault() -> Vault {
 
 struct Run {
     indexed: Vec<String>,
-    snapshot: AnalysisSnapshot,
+    snapshot: AnalysisResult,
     bytes: Vec<u8>,
     report: IndexReport,
 }

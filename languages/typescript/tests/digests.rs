@@ -29,7 +29,7 @@ fn symbols(source: &str) -> BTreeMap<String, AnalysisSymbol> {
     fs::write(root.join("m.ts"), source).unwrap();
     let request = IndexRequest::new(&root, scratch.path().join("index.scip"));
     let (_, snapshot) = index_project_with_snapshot(&request, &[&TypeScriptPack]).unwrap();
-    snapshot.documents[0]
+    snapshot.documents()[0]
         .symbols
         .iter()
         .map(|s| (s.display_name.clone(), s.clone()))

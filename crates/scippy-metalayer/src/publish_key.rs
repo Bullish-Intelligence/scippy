@@ -1,12 +1,12 @@
 //! The key of a publish: a digest of everything that a publish writes.
 //!
 //! A publish with the same key as the stored revision would write the same rows again, so it
-//! can stop. The key covers the facts of the snapshot, not only the SCIP bytes. The facts hold
+//! can stop. The key covers the facts of the result, not only the SCIP bytes. The facts hold
 //! more than the SCIP index: statuses, diagnostics, support inputs, and real paths.
 
 use scippy_core::{
-    AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisReference, AnalysisSnapshot, AnalysisSymbol, InputLoss, LossScope, ReferenceOutcome,
+    AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput, AnalysisParts,
+    AnalysisReference, AnalysisResult, AnalysisSymbol, InputLoss, LossScope, ReferenceOutcome,
 };
 use sha2::{Digest, Sha256};
 
@@ -257,25 +257,30 @@ impl Fields {
     }
 }
 
-/// What a publish writes, besides the snapshot.
+/// What a publish writes, besides the analysis result.
 pub(crate) struct KeyContext<'a> {
     /// The digest of the input. It holds the tool version, the format version, the root-set key,
     /// the run options, the manifest, and the support files.
     pub input_digest: &'a str,
     /// The documents in the order that the publish inserts them.
     pub documents: &'a [&'a AnalysisDocument],
-    /// The run asked for `--strict`.
+    /// The SCIP bytes of the same run. The caller encodes them once.
+    pub scip: &'a [u8],
+    /// The run asked for `--strict`. The revision records it. The key keeps it apart from a
+    /// run that did not ask.
     pub strict: bool,
 }
 
 /// The key of one publish. It is a lowercase hex SHA-256.
 ///
 /// It covers the tool version, the storage format version, the input digest, the run options,
-/// the flags, the SCIP bytes, and every field of the snapshot that a publish writes. The
-/// destructuring patterns have no `..`, so a new field of the snapshot stops the build here.
-/// Add the field to the key, or leave it out on purpose with `field: _`.
-pub(crate) fn publish_key(snapshot: &AnalysisSnapshot, context: &KeyContext<'_>) -> String {
-    let AnalysisSnapshot {
+/// the flags, the SCIP bytes, and every field of the result that a publish writes. The
+/// destructuring pattern here has no `..`, and neither has the pattern of
+/// `AnalysisResult::parts`. A new field of the result stops the build in `parts` until it joins
+/// `AnalysisParts`, and it stops the build here until the key covers it. Add the field to the
+/// key, or leave it out on purpose with `field: _`.
+pub(crate) fn publish_key(result: &AnalysisResult, context: &KeyContext<'_>) -> String {
+    let AnalysisParts {
         documents: _,
         lost_files,
         references,
@@ -286,24 +291,24 @@ pub(crate) fn publish_key(snapshot: &AnalysisSnapshot, context: &KeyContext<'_>)
         lost_input,
         analysis_exact,
         bounded_references: _,
-        scip,
         tool_version,
         project_root,
         shards,
         options,
         root_mode,
         support_inputs,
-    } = snapshot;
+    } = result.parts();
+    let scip = context.scip;
     let mut f = Fields(Sha256::new());
     f.number(u64::from(KEY_VERSION));
     f.number(SCHEMA_VERSION as u64);
     f.text(tool_version);
     f.text(context.input_digest);
-    f.text(project_root);
+    f.text(&project_root);
     f.text(options);
     f.flag(context.strict);
-    f.flag(*input_complete);
-    f.flag(*analysis_exact);
+    f.flag(input_complete);
+    f.flag(analysis_exact);
     f.flag(root_mode.is_project_only());
     f.flag(root_mode.is_links_only());
     f.text(&sha256_hex(scip));

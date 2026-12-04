@@ -4,7 +4,7 @@
 use std::fs;
 
 use scippy_core::{
-    AnalysisSnapshot, IdentityFamily, IndexRequest, OutlineKind, index_project_with_snapshot,
+    AnalysisResult, IdentityFamily, IndexRequest, OutlineKind, index_project_with_snapshot,
 };
 use scippy_loci::LociPack;
 use scippy_metalayer::{
@@ -50,7 +50,7 @@ impl Vault {
         fs::remove_file(self.dir.path().join(path)).unwrap();
     }
 
-    fn snapshot(&self) -> AnalysisSnapshot {
+    fn snapshot(&self) -> AnalysisResult {
         let request = IndexRequest::new(self.dir.path(), self.state.path().join("index.scip"));
         index_project_with_snapshot(&request, &[&LociPack])
             .unwrap()
@@ -65,7 +65,13 @@ impl Vault {
         let snapshot = self.snapshot();
         let path = self.identity_path();
         self.layer
-            .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &path, &self.ids)
+            .publish_with_identity_ids(
+                &snapshot,
+                &snapshot.encode_scip().unwrap(),
+                &PublishOptions::default(),
+                &path,
+                &self.ids,
+            )
             .unwrap()
             .rebind
             .unwrap()
@@ -99,7 +105,7 @@ fn the_pack_gives_a_record_to_each_note_heading_and_block() {
     v.write("a.md", &format!("{}{BODY}## Sub\n\nagain\n", front(ID)));
     let snapshot = v.snapshot();
     let doc = snapshot
-        .documents
+        .documents()
         .iter()
         .find(|d| d.path == "a.md")
         .unwrap();
@@ -150,7 +156,7 @@ fn a_note_without_front_matter_has_no_loci_id() {
     v.write("a.md", BODY);
     let snapshot = v.snapshot();
     let doc = snapshot
-        .documents
+        .documents()
         .iter()
         .find(|d| d.path == "a.md")
         .unwrap();
@@ -262,7 +268,7 @@ fn a_literal_suffix_heading_is_a_separate_symbol_site_and_entity() {
     v.write("n.md", "# A\n\n# A\n\n# A~2\n");
     let snapshot = v.snapshot();
     let doc = snapshot
-        .documents
+        .documents()
         .iter()
         .find(|d| d.path == "n.md")
         .unwrap();

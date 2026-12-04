@@ -24,3 +24,4 @@ scip.workspace = true
 tempfile.workspace = true
 rusqlite = "0.28"
 jsonschema = { version = "0.61.2", default-features = false }
+scippy-core = { path = "../scippy-core", features = ["test-support"] }
