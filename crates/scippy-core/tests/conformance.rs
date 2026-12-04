@@ -8,9 +8,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scippy_core::{
-    Analysis, BindingRules, Descriptor, ExtractionSpec, Identity, IndexRequest, LanguagePack,
-    Manifest, Package, ProjectModel, ProjectRelativePath, Reach, Scope, SymbolKind, index_project,
+    Analysis, BindingRules, Descriptor, ExtractionSpec, Identity, IndexReport, IndexRequest,
+    LanguagePack, Manifest, Package, PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach,
+    ScippyError, Scope, SymbolKind, analyze, write_scip,
 };
+
+/// Analyze, encode, and write the SCIP file: what a publication does without a database.
+fn index_to_file(
+    request: &IndexRequest,
+    packs: &[&dyn LanguagePack],
+) -> Result<IndexReport, ScippyError> {
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    write_scip(&request.output, &result.encode_scip()?)?;
+    Ok(result.into_report())
+}
 
 /// Words that name a language of a pack. The core must not hold them outside test code.
 const LANGUAGE_WORDS: [&str; 5] = ["python", "typescript", "tsx", "pyproject", "tsconfig"];
@@ -208,7 +219,7 @@ fn binding_rules_that_do_not_compile_fail_the_run_and_write_no_file() {
     fs::write(root.join("a.bad"), "x = 1\n").unwrap();
     let output = dir.path().join("index.scip");
     let request = IndexRequest::new(&root, &output);
-    let result = index_project(&request, &[&BadRules]);
+    let result = index_to_file(&request, &[&BadRules]);
     let message = match result {
         Ok(report) => panic!("the run passed: {:?}", report.diagnostics),
         Err(error) => error.to_string(),
@@ -332,7 +343,7 @@ fn a_minimal_pack_runs_through_the_core_with_no_receiver_hook() {
     )
     .unwrap();
     let output = dir.path().join("index.scip");
-    let report = index_project(&IndexRequest::new(&root, &output), &[&Minimal]).unwrap();
+    let report = index_to_file(&IndexRequest::new(&root, &output), &[&Minimal]).unwrap();
     assert_eq!(report.files_indexed, 1, "{report}");
     assert_eq!(report.files_skipped, 0, "{report}");
     assert!(report.references_resolved >= 1, "{report}");

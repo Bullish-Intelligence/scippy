@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use scippy_core::{
-    AnalysisResult, IndexRequest, InputLoss, LossScope, RootMode, index_project_with_snapshot,
+    AnalysisResult, IndexRequest, InputLoss, LossScope, PreparedWorkspace, RootMode, analyze,
 };
 use scippy_loci::LociPack;
 use scippy_metalayer::Metalayer;
@@ -59,9 +59,9 @@ fn root_table(name: &str, path: &Path, lister: &str) -> String {
 fn snapshot(v: &Vault, mode: RootMode) -> AnalysisResult {
     let mut request = IndexRequest::new(&v.root, v.base.join("index.scip"));
     request.root_mode = mode;
-    index_project_with_snapshot(&request, &[&PythonPack, &LociPack])
+    PreparedWorkspace::new(&request, &[&PythonPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
         .unwrap()
-        .1
 }
 
 /// The losses as (path, reason).

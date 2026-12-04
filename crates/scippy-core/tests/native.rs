@@ -9,11 +9,22 @@ use std::path::Path;
 use protobuf::Message;
 use scip::types::{Index, SymbolRole};
 use scippy_core::{
-    DeclKind, Descriptor, Engine, ExternalIdentity, Identity, IndexRequest, LanguagePack,
-    NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeOutput, NativeReference,
-    NativeTarget, Package, PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach,
-    ReferenceRole, RootMode, Scope, SymbolKind, VirtualSymbol, index_project,
+    DeclKind, Descriptor, Engine, ExternalIdentity, Identity, IndexReport, IndexRequest,
+    LanguagePack, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeOutput,
+    NativeReference, NativeTarget, Package, PrepareError, PreparedPack, PreparedWorkspace,
+    ProjectModel, ProjectRelativePath, Reach, ReferenceRole, RootMode, ScippyError, Scope,
+    SymbolKind, VirtualSymbol, analyze, write_scip,
 };
+
+/// Analyze, encode, and write the SCIP file: what a publication does without a database.
+fn index_to_file(
+    request: &IndexRequest,
+    packs: &[&dyn LanguagePack],
+) -> Result<IndexReport, ScippyError> {
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    write_scip(&request.output, &result.encode_scip()?)?;
+    Ok(result.into_report())
+}
 
 struct Fake;
 
@@ -179,7 +190,7 @@ impl NativeAnalysis for Fake {
 
 fn index(dir: &Path) -> Index {
     let out = dir.join("out.scip");
-    let report = index_project(&IndexRequest::new(dir, &out), &[&Fake]).unwrap();
+    let report = index_to_file(&IndexRequest::new(dir, &out), &[&Fake]).unwrap();
     assert_eq!(report.references_unresolved, 1);
     Index::parse_from_bytes(&std::fs::read(&out).unwrap()).unwrap()
 }

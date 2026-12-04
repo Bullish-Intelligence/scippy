@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use scippy_core::{IndexRequest, index_project_with_snapshot};
+use scippy_core::{IndexRequest, PreparedWorkspace, analyze};
 use scippy_loci::LociPack;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/heading_names");
@@ -14,7 +14,9 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/headi
 fn names(root: &Path) -> Vec<(String, String)> {
     let out = tempfile::tempdir().unwrap();
     let request = IndexRequest::new(root, out.path().join("index.scip"));
-    let (_, snapshot) = index_project_with_snapshot(&request, &[&LociPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
     let paths: Vec<_> = snapshot
         .documents()
         .iter()

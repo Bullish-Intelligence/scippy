@@ -6,7 +6,7 @@ use common::copy_tree;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisResult, IndexRequest, ReferenceOutcome, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, ReferenceOutcome, analyze};
 use scippy_loci::LociPack;
 use scippy_metalayer::{Metalayer, PublishOptions, RelationQuery};
 use scippy_python::PythonPack;
@@ -26,7 +26,10 @@ fn run(
     let mut request = IndexRequest::new(root, output);
     request.graph_cache = cache;
     request.jobs = 4;
-    index_project_with_snapshot(&request, &[&PythonPack, &TypeScriptPack, &LociPack]).unwrap()
+    PreparedWorkspace::new(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .map(|result| (result.report().clone(), result))
+        .unwrap()
 }
 
 #[test]
@@ -614,8 +617,10 @@ fn a_locked_cache_turns_the_cache_off_after_one_timeout() {
     request.graph_cache = Some(cache.clone());
     request.reuse_unchanged_roots = false;
     request.graph_cache_timeout = std::time::Duration::from_secs(1);
-    let (report, locked) =
-        index_project_with_snapshot(&request, &[&PythonPack, &TypeScriptPack, &LociPack]).unwrap();
+    let locked = PreparedWorkspace::new(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
+    let report = locked.report().clone();
     // Each wait for the lock ends in one failure. One failure means one wait, so the later
     // files did not wait. Eight waits would mean that the cache stayed on. A wall-clock bound
     // fails under machine load.

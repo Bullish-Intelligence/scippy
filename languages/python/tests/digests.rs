@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use scippy_core::{AnalysisSymbol, DeclRecord, IndexRequest, index_project_with_snapshot};
+use scippy_core::{AnalysisSymbol, DeclRecord, IndexRequest, PreparedWorkspace, analyze};
 use scippy_python::PythonPack;
 
 const BASE: &str = "\
@@ -28,7 +28,9 @@ fn symbols(source: &str) -> BTreeMap<String, AnalysisSymbol> {
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("m.py"), source).unwrap();
     let request = IndexRequest::new(&root, scratch.path().join("index.scip"));
-    let (_, snapshot) = index_project_with_snapshot(&request, &[&PythonPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&PythonPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
     snapshot.documents()[0]
         .symbols
         .iter()
@@ -170,7 +172,10 @@ fn a_warm_graph_cache_run_reports_the_same_records() {
         request.graph_cache = Some(scratch.path().join("graphs.sqlite"));
         // This test counts the file graph cache. Root reuse would skip the file graphs.
         request.reuse_unchanged_roots = false;
-        let (report, snapshot) = index_project_with_snapshot(&request, &[&PythonPack]).unwrap();
+        let snapshot = PreparedWorkspace::new(&request, &[&PythonPack])
+            .and_then(|workspace| analyze(&workspace, None))
+            .unwrap();
+        let report = snapshot.report().clone();
         let decls: Vec<_> = snapshot.documents()[0]
             .symbols
             .iter()

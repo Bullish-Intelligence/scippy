@@ -282,7 +282,7 @@ rebuilds it.
   stay inside the database. `Metalayer::open_read_only` never writes, creates, or rebuilds.
 - A database with an older format version is dropped and rebuilt. A database with a newer
   version is refused.
-- `index_project_with_snapshot` returns the structured snapshot to a Rust caller.
+- `analyze` returns the structured analysis result to a Rust caller: `AnalysisResult` replaces the old snapshot and the old SCIP input. The caller checks the strictness with `Strictness::check`, encodes the SCIP index once with `AnalysisResult::encode_scip`, and passes the same bytes to `Metalayer::publish` and to `write_scip`.
 - A publish rewrites only the files that changed. Each `file` row holds a digest: a SHA-256 over all
   that the snapshot says about the file (its file row with the content hash, its document, its
   references with their resolved targets, and its edges). The publish compares the new digests
@@ -867,12 +867,13 @@ The same variable prints the time of each step of the stages that run over all d
 
 The same variable prints the time of the other parts of a run. The label shows the part, in the order of the run.
 
-- `stage run NAME`: the steps of the run. They are `extra_files` (the listing of the extra roots), `discover`, `support_inputs`, `packs` (the wall time of all packs), `native_wait` (the time that the run waits for the native pack after the other packs end), one step for each pack (named by the pack id), `merge_stubs`, `stale_files`, and `lost_files`.
+- `stage prepare NAME`: the steps of `PreparedWorkspace::new`: `extra_files` (the listing of the extra roots), `discover`, and `support_inputs`.
+- `stage run NAME`: the steps of the analysis. They are `packs` (the wall time of all packs), `native_wait` (the time that the run waits for the native pack after the other packs end), one step for each pack (named by the pack id), `merge_stubs`, `stale_files`, and `lost_files`.
 - `stage native-PACK NAME`: the steps of a native pack inside its step: `read_sources`, `analyze`, `identities`, and `reconcile_build`.
 - `stage loci-extra-files listing` and `stage loci-analyze NAME`: the steps of the Loci pack: `settings`, `classify`, `analyze_notes`, `vault_new`, and `build_output`. The step `resolve` is the time of the link resolution. It is part of `build_output`.
-- `stage snapshot NAME`: `documents`, `sort_and_flags`, and `encode_scip`.
+- `stage result NAME`: `documents` and `sort_and_flags`.
 - `stage publish NAME`: `open`, then `key` (the publish key and the digest of each file), `begin`, `prepare`, `plan` (the choice between an incremental and a full publish), then either `clear`, `inserts`, `indexes` (the build of the secondary indexes), and `derive` (the relation `file_reference`), or, for an incremental publish, `delta_delete`, `delta_symbols`, `delta_insert`, and `derive`. Then `check`, `rebind`, and `commit`. A skipped publish has `key`, `begin`, `prepare`, `rebind`, and `commit` only.
-- `stage index NAME`: the steps of `scippy index` with a database: `index_project`, `strict_check`, `publish`, and `write_scip`.
+- `stage index NAME`: the steps of `scippy index`: `prepare`, `analyze`, `strict_check`, `encode_scip`, `publish` (with a database), and `write_scip`.
 
 A step of a part that holds a loop adds the time of its calls. The timers cost one branch when the variable is not set.
 
@@ -884,9 +885,11 @@ cache file. See "The stored memo" below. The output does not change.
 
 ```rust
 let mut session = Session::new();
-session.index(&request, &packs, IndexMode::Write)?; // searches every reference
+let workspace = PreparedWorkspace::new(&request, &packs)?;
+session.analyze(&workspace)?; // searches every reference
 // ... edit files ...
-session.index(&request, &packs, IndexMode::Write)?; // reuses results that the edit left valid
+let workspace = PreparedWorkspace::new(&request, &packs)?;
+session.analyze(&workspace)?; // reuses results that the edit left valid
 ```
 
 The first call records the search of each reference, with the lookups that the search made. A
@@ -906,7 +909,7 @@ Limits:
   of the search stage in the whole run.
 - It costs memory. `Session::retained_bytes` gives an estimate. All references share one table of
   lookups, with one signature for each lookup.
-- One call at a time: `Session::index` takes `&mut self`.
+- One call at a time: `Session::analyze` takes `&mut self`.
 
 The memo has one entry for each project root, pack, and shard. Python and TypeScript in one
 project keep separate entries. An entry is valid while its fingerprint matches. The fingerprint

@@ -6,8 +6,8 @@ use std::path::Path;
 use scippy_core::{
     DeclKind, Descriptor, Engine, Identity, IndexRequest, LanguagePack, NativeAnalysis,
     NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package, PrepareError,
-    PreparedPack, ProjectModel, ProjectRelativePath, Reach, RootMode, Scope, SymbolKind,
-    index_project_with_snapshot,
+    PreparedPack, PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach, RootMode, Scope,
+    SymbolKind, analyze,
 };
 
 fn sha256_hex(text: &str) -> String {
@@ -135,7 +135,10 @@ fn a_file_that_changes_during_the_run_keeps_its_first_content_and_is_stale() {
     let pack = Moving {
         seen: Default::default(),
     };
-    let (report, snapshot) = index_project_with_snapshot(&request, &[&pack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&pack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
+    let report = snapshot.report().clone();
 
     // The pack got the first content, and the run kept both files.
     let seen = pack.seen.lock().unwrap().clone();

@@ -1,17 +1,18 @@
 //! Language-neutral Scippy indexing API.
 //!
-//! [`index`] runs the whole pipeline: it walks the project, routes each file to a
-//! language pack, extracts declarations, resolves references with a private binding engine,
-//! reconciles the engine results with the declarations by source span, assigns symbol
-//! identities, and writes a SCIP index.
+//! [`analyze`] runs the whole pipeline on a [`PreparedWorkspace`]: it walks the project, routes
+//! each file to a language pack, extracts declarations, resolves references with a private
+//! binding engine, reconciles the engine results with the declarations by source span, and
+//! assigns symbol identities. It returns one [`AnalysisResult`]. The caller checks its
+//! strictness, then encodes the SCIP index once with [`AnalysisResult::encode_scip`] and
+//! writes it with [`write_scip`].
 //!
 //! The public surface has four parts:
-//! - the operation and its request and report: [`index`], [`IndexRequest`], [`IndexMode`],
-//!   [`IndexReport`], with the shorthands [`index_project`], [`index_project_with_snapshot`],
-//!   and [`index_project_for_publish`];
+//! - the operation and its request, workspace, result, and report: [`analyze`],
+//!   [`IndexRequest`], [`PreparedWorkspace`], [`AnalysisResult`], [`IndexReport`];
 //! - the language-pack contract: [`LanguagePack`] and the types that a pack returns;
-//! - [`Session`], an opt-in object that keeps resolution results between calls of `index` in one
-//!   process (see the module `session` docs for the limits);
+//! - [`Session`], an opt-in object that keeps resolution results between calls of `analyze` in
+//!   one process (see the module `session` docs for the limits);
 //! - the error and diagnostic types.
 //!
 //! The binding engine, the parse trees, and the SCIP protobuf types stay private.
@@ -43,7 +44,7 @@ pub use snapshot::{
 };
 
 use bindings::ResolveMemo;
-pub use bindings::{Bound, ResolveLimits, ShardRun, prebuild_assets};
+pub use bindings::{Bound, ResolveLimits, ResolveMemo as Memo, ShardRun, prebuild_assets};
 pub use emit::{SymbolKind, write_scip};
 pub use error::ScippyError;
 pub use identity::{Descriptor, Package};
@@ -56,11 +57,11 @@ pub use language::{
     ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
 };
 pub use loss::{InputLoss, LossScope, UNCLASSIFIED_ERROR, input_complete, lost_inside};
-pub use pipeline::discover_files;
 /// The stage timers, for the other crates of the workspace. They print only when
 /// `SCIPPY_SHARD_LOG` is set.
 #[doc(hidden)]
 pub use pipeline::{Mark as StageMark, StageLog};
+pub use pipeline::{PreparedWorkspace, analyze, discover_files};
 pub use project::{InputLimits, ProjectRelativePath};
 pub use report::{
     BoundedCounts, Diagnostic, IndexReport, LostFile, MultiTargetStats, RootReuse, SearchWork,
@@ -154,66 +155,4 @@ impl IndexRequest {
             read_hook: None,
         }
     }
-}
-
-/// What a run does with its results.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IndexMode {
-    /// Write `request.output`. Return no result.
-    Write,
-    /// Write `request.output` and return the snapshot.
-    WriteWithSnapshot,
-    /// Return the snapshot and do not write `request.output`. The caller writes `snapshot.scip`
-    /// with [`write_scip`] when it chooses.
-    SnapshotOnly,
-}
-
-/// The result of [`index`].
-#[derive(Debug)]
-pub struct IndexOutput {
-    pub report: IndexReport,
-    /// The facts of the run. It is `Some` for every mode but [`IndexMode::Write`].
-    pub snapshot: Option<AnalysisResult>,
-}
-
-/// Index the project at `request.root` as `mode` says.
-pub fn index(
-    request: &IndexRequest,
-    languages: &[&dyn LanguagePack],
-    mode: IndexMode,
-) -> Result<IndexOutput, ScippyError> {
-    let (report, snapshot) = match mode {
-        IndexMode::Write => (pipeline::run(request, languages)?, None),
-        IndexMode::WriteWithSnapshot | IndexMode::SnapshotOnly => {
-            let write_output = mode == IndexMode::WriteWithSnapshot;
-            let (report, snapshot) = pipeline::run_with_snapshot(request, languages, write_output)?;
-            (report, Some(snapshot))
-        }
-    };
-    Ok(IndexOutput { report, snapshot })
-}
-
-/// Index the project at `request.root` and write the SCIP file to `request.output`.
-pub fn index_project(
-    request: &IndexRequest,
-    languages: &[&dyn LanguagePack],
-) -> Result<IndexReport, ScippyError> {
-    pipeline::run(request, languages)
-}
-
-/// Index the project and return the facts used to write the SCIP file.
-pub fn index_project_with_snapshot(
-    request: &IndexRequest,
-    languages: &[&dyn LanguagePack],
-) -> Result<(IndexReport, AnalysisResult), ScippyError> {
-    pipeline::run_with_snapshot(request, languages, true)
-}
-
-/// Index the project like [`index_project_with_snapshot`], but do not write `request.output`.
-/// The caller writes `snapshot.scip` with [`write_scip`] when it chooses.
-pub fn index_project_for_publish(
-    request: &IndexRequest,
-    languages: &[&dyn LanguagePack],
-) -> Result<(IndexReport, AnalysisResult), ScippyError> {
-    pipeline::run_with_snapshot(request, languages, false)
 }

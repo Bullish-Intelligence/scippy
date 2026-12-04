@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use scippy_core::{AnalysisResult, IndexRequest, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, analyze};
 use scippy_loci::LociPack;
 use scippy_python::PythonPack;
 use scippy_typescript::TypeScriptPack;
@@ -18,9 +18,9 @@ fn snapshot(root: &Path, configure: impl FnOnce(&mut IndexRequest)) -> AnalysisR
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(root, out.path().join("index.scip"));
     configure(&mut request);
-    index_project_with_snapshot(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
+    PreparedWorkspace::new(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
         .unwrap()
-        .1
 }
 
 fn has_code(snapshot: &AnalysisResult, code: &str) -> bool {

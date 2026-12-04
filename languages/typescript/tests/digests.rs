@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use scippy_core::{AnalysisSymbol, DeclRecord, IndexRequest, index_project_with_snapshot};
+use scippy_core::{AnalysisSymbol, DeclRecord, IndexRequest, PreparedWorkspace, analyze};
 use scippy_typescript::TypeScriptPack;
 
 const BASE: &str = "\
@@ -28,7 +28,9 @@ fn symbols(source: &str) -> BTreeMap<String, AnalysisSymbol> {
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("m.ts"), source).unwrap();
     let request = IndexRequest::new(&root, scratch.path().join("index.scip"));
-    let (_, snapshot) = index_project_with_snapshot(&request, &[&TypeScriptPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&TypeScriptPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
     snapshot.documents()[0]
         .symbols
         .iter()

@@ -4,7 +4,7 @@
 use std::fs;
 
 use scippy_core::{
-    AnalysisResult, IdentityFamily, IndexRequest, OutlineKind, index_project_with_snapshot,
+    AnalysisResult, IdentityFamily, IndexRequest, OutlineKind, PreparedWorkspace, analyze,
 };
 use scippy_loci::LociPack;
 use scippy_metalayer::{
@@ -52,9 +52,9 @@ impl Vault {
 
     fn snapshot(&self) -> AnalysisResult {
         let request = IndexRequest::new(self.dir.path(), self.state.path().join("index.scip"));
-        index_project_with_snapshot(&request, &[&LociPack])
+        PreparedWorkspace::new(&request, &[&LociPack])
+            .and_then(|workspace| analyze(&workspace, None))
             .unwrap()
-            .1
     }
 
     fn identity_path(&self) -> std::path::PathBuf {

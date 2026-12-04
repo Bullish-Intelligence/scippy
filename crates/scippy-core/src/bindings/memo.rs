@@ -257,9 +257,9 @@ struct MemoInner {
     epoch: u64,
 }
 
-/// The memo of a session. A clone shares the state.
+/// The memo of a session. A clone shares the state. The type is opaque: [`Session`](crate::Session) makes and keeps it, and [`analyze`](crate::analyze) takes it.
 #[derive(Clone, Default)]
-pub(crate) struct ResolveMemo {
+pub struct ResolveMemo {
     inner: Arc<Mutex<MemoInner>>,
     /// Search every reference again and compare it with the decision of the memo.
     audit: bool,

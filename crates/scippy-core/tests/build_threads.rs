@@ -6,9 +6,19 @@ use std::path::{Path, PathBuf};
 
 use scippy_core::{
     Analysis, BindingRules, Descriptor, Dialect, ExtractionSpec, Identity, IndexReport,
-    IndexRequest, LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath, Reach, Scope,
-    SymbolKind, index_project,
+    IndexRequest, LanguagePack, Manifest, Package, PreparedWorkspace, ProjectModel,
+    ProjectRelativePath, Reach, ScippyError, Scope, SymbolKind, analyze, write_scip,
 };
+
+/// Analyze, encode, and write the SCIP file: what a publication does without a database.
+fn index_to_file(
+    request: &IndexRequest,
+    packs: &[&dyn LanguagePack],
+) -> Result<IndexReport, ScippyError> {
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    write_scip(&request.output, &result.encode_scip()?)?;
+    Ok(result.into_report())
+}
 
 /// Each function definition defines its name at the root. Each call refers to a name at the root.
 /// A `pass` statement makes a node that the graph loader rejects, so a file with `pass` fails to
@@ -185,7 +195,7 @@ fn run(
     request.graph_cache = cache.cloned();
     // These tests count the file graph cache. Root reuse would skip the file graphs.
     request.reuse_unchanged_roots = false;
-    let report = index_project(&request, &[&Pack]).unwrap();
+    let report = index_to_file(&request, &[&Pack]).unwrap();
     let outcome = Outcome {
         scip: fs::read(&output).unwrap(),
         summary: format!(
@@ -276,7 +286,7 @@ fn a_panic_in_a_worker_ends_the_run_and_writes_no_file() {
         request.jobs = 4;
         request.build_threads = Some(threads);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            index_project(&request, &[&Pack])
+            index_to_file(&request, &[&Pack])
         }));
         assert!(result.is_err(), "{threads} build threads: the run passed");
         assert!(

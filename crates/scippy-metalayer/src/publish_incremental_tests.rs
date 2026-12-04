@@ -497,7 +497,6 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
                 },
                 _ => ReferenceOutcome::Bounded { bound: Bound::Work },
             };
-            if matches!(outcome, ReferenceOutcome::Bounded { .. }) {}
             if matches!(outcome, ReferenceOutcome::Resolved { .. }) {
                 d.occurrences.push(AnalysisOccurrence {
                     start,

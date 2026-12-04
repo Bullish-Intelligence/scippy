@@ -3,8 +3,19 @@
 use std::path::Path;
 
 use scippy_core::{
-    IndexRequest, LanguagePack, Severity, index_project, index_project_with_snapshot,
+    IndexReport, IndexRequest, LanguagePack, PreparedWorkspace, ScippyError, Severity, analyze,
+    write_scip,
 };
+
+/// Analyze, encode, and write the SCIP file: what a publication does without a database.
+fn index_to_file(
+    request: &IndexRequest,
+    packs: &[&dyn LanguagePack],
+) -> Result<IndexReport, ScippyError> {
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    write_scip(&request.output, &result.encode_scip()?)?;
+    Ok(result.into_report())
+}
 
 struct StubPack;
 
@@ -30,7 +41,7 @@ fn a_pack_without_analysis_skips_its_files_with_a_warning() {
     std::fs::write(root.join("a.stub"), "x\n").unwrap();
     std::fs::write(root.join("b.stub"), "y\n").unwrap();
     let request = IndexRequest::new(&root, dir.path().join("index.scip"));
-    let report = index_project(&request, &[&StubPack]).unwrap();
+    let report = index_to_file(&request, &[&StubPack]).unwrap();
     assert_eq!(report.files_discovered, 2);
     assert_eq!(report.files_indexed, 0);
     assert_eq!(report.files_skipped, 2);
@@ -50,7 +61,9 @@ fn the_files_of_a_pack_without_analysis_are_skipped_files_in_the_snapshot() {
     std::fs::write(root.join("a.stub"), "x\n").unwrap();
     std::fs::write(root.join("b.stub"), "y\n").unwrap();
     let request = IndexRequest::new(&root, dir.path().join("index.scip"));
-    let (_, snapshot) = index_project_with_snapshot(&request, &[&StubPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&StubPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
     let rows: Vec<_> = snapshot
         .lost_files()
         .iter()

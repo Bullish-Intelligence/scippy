@@ -1,4 +1,4 @@
-//! A session keeps resolution results between calls of [`index`](crate::index).
+//! A session keeps resolution results between calls of [`analyze`](crate::analyze).
 //!
 //! The first call of a session indexes the project as a plain call does. It records the result of
 //! the search for each reference, with the lookups that the search made. A later call asks the
@@ -17,7 +17,7 @@
 //!   [`IndexRequest::graph_cache`]) spares the graph build.
 //! - The memo costs memory: about the size of the path signatures and the results of all
 //!   references. [`Session::retained_bytes`] gives an estimate.
-//! - One call at a time. [`Session::index`] takes `&mut self`.
+//! - One call at a time. [`Session::analyze`] takes `&mut self`.
 //!
 //! # When the memo falls back to a whole shard
 //!
@@ -46,14 +46,16 @@
 //! # Example
 //!
 //! ```no_run
-//! use scippy_core::{IndexMode, IndexRequest, LanguagePack, Session};
+//! use scippy_core::{IndexRequest, LanguagePack, PreparedWorkspace, Session};
 //!
 //! fn reindex(packs: &[&dyn LanguagePack]) -> Result<(), scippy_core::ScippyError> {
 //!     let mut session = Session::new();
 //!     let request = IndexRequest::new("/path/to/project", "/path/to/index.scip");
-//!     session.index(&request, packs, IndexMode::Write)?; // the first call searches everything
+//!     let workspace = PreparedWorkspace::new(&request, packs)?;
+//!     session.analyze(&workspace)?; // the first call searches everything
 //!     // ... edit files ...
-//!     session.index(&request, packs, IndexMode::Write)?; // a later call reuses results
+//!     let workspace = PreparedWorkspace::new(&request, packs)?;
+//!     session.analyze(&workspace)?; // a later call reuses results
 //!     for run in session.take_runs() {
 //!         println!("{}: {} of {} references reused", run.shard, run.reused, run.refs_total);
 //!     }
@@ -63,8 +65,7 @@
 
 use crate::bindings::{ResolveMemo, ShardRun};
 use crate::error::ScippyError;
-use crate::language::LanguagePack;
-use crate::{IndexMode, IndexOutput, IndexRequest};
+use crate::{AnalysisResult, PreparedWorkspace};
 
 /// A long-lived indexer that reuses resolution results between calls. See the module docs.
 ///
@@ -90,20 +91,16 @@ impl Session {
         }
     }
 
-    /// Index the project as [`index`](crate::index) does, and reuse the results of earlier calls
-    /// of this session.
-    pub fn index(
+    /// Analyze the workspace as [`analyze`](crate::analyze) does, and reuse the results of
+    /// earlier calls of this session.
+    pub fn analyze(
         &mut self,
-        request: &IndexRequest,
-        languages: &[&dyn LanguagePack],
-        mode: IndexMode,
-    ) -> Result<IndexOutput, ScippyError> {
-        let mut request = request.clone();
-        request.memo = Some(self.memo.clone());
+        workspace: &PreparedWorkspace<'_>,
+    ) -> Result<AnalysisResult, ScippyError> {
         self.memo.begin_run();
-        let output = crate::index(&request, languages, mode)?;
+        let result = crate::analyze(workspace, Some(&self.memo))?;
         self.memo.end_run();
-        Ok(output)
+        Ok(result)
     }
 
     /// What the memo did for each shard in the calls since the last time you asked. It empties

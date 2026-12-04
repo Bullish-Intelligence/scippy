@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use scippy_core::{
-    AnalysisFile, Diagnostic, IndexReport, IndexRequest, LanguagePack, RootMode, ScippyError,
-    index_project_for_publish, write_scip,
+    AnalysisFile, Diagnostic, IndexReport, IndexRequest, LanguagePack, PreparedWorkspace, RootMode,
+    ScippyError, analyze, write_scip,
 };
 
 use crate::scope::ScopeResult;
@@ -25,11 +25,11 @@ pub struct PublishTarget {
     pub replace_root_set: bool,
 }
 
-/// What the snapshot of a run adds to its report.
+/// What the result of a run adds to its report.
 pub struct SnapshotFacts {
-    /// The snapshot flag `input_complete`: the run lost no input.
+    /// The result flag `input_complete`: the run lost no input.
     pub input_complete: bool,
-    /// The snapshot flag `analysis_exact`: no reference search stopped at a limit.
+    /// The result flag `analysis_exact`: no reference search stopped at a limit.
     pub analysis_exact: bool,
     /// Every accepted file that the run did not index, with its status.
     pub lost_files: Vec<AnalysisFile>,
@@ -62,6 +62,7 @@ pub struct IndexRun {
 }
 
 /// A failed run.
+#[derive(Debug)]
 pub struct IndexFailure {
     pub error: ScippyError,
     /// The diagnostics of the run, when it failed under `--strict` for lost input. Else empty.
@@ -92,26 +93,29 @@ pub fn index_and_publish(
 ) -> Result<IndexRun, IndexFailure> {
     let mut stages = scippy_core::StageLog::new();
     let mark = stages.start();
-    let (_, snapshot) = index_project_for_publish(request, packs)?;
-    stages.add("index_project", mark);
+    let workspace = PreparedWorkspace::new(request, packs)?;
+    stages.add("prepare", mark);
+    let mark = stages.start();
+    let result = analyze(&workspace, None)?;
+    stages.add("analyze", mark);
     // The check comes before any writer opens: a refusal writes no facts and no file.
     let mark = stages.start();
-    if let Err(refusal) = strictness.check(&snapshot) {
+    if let Err(refusal) = strictness.check(&result) {
         return Err(IndexFailure {
             error: refusal.error(),
-            diagnostics: snapshot.report().diagnostics.clone(),
+            diagnostics: result.report().diagnostics.clone(),
             strict_scope: refusal.scope,
         });
     }
-    let strict_scope = strictness.selection(&snapshot);
+    let strict_scope = strictness.selection(&result);
     stages.add("strict_check", mark);
     // Encode once. The publisher and the file writer share the bytes.
     let mark = stages.start();
-    let scip = snapshot.encode_scip()?;
+    let scip = result.encode_scip()?;
     stages.add("encode_scip", mark);
     let mark = stages.start();
     let publication = match target {
-        Some(target) => Some(publish(&snapshot, &scip, strictness.recorded(), target)?),
+        Some(target) => Some(publish(&result, &scip, strictness.recorded(), target)?),
         None => None,
     };
     stages.add("publish", mark);
@@ -127,21 +131,21 @@ pub fn index_and_publish(
         None => e,
     })?;
     let facts = SnapshotFacts {
-        input_complete: snapshot.input_complete(),
-        analysis_exact: snapshot.analysis_exact(),
-        lost_files: snapshot.lost_files().to_vec(),
-        root_mode: snapshot.root_mode(),
+        input_complete: result.input_complete(),
+        analysis_exact: result.analysis_exact(),
+        lost_files: result.lost_files().to_vec(),
+        root_mode: result.root_mode(),
         strict_scope,
     };
     Ok(IndexRun {
-        report: snapshot.into_report(),
+        report: result.into_report(),
         facts,
         publication,
     })
 }
 
 fn publish(
-    snapshot: &scippy_core::AnalysisResult,
+    result: &scippy_core::AnalysisResult,
     scip: &[u8],
     strict: bool,
     target: &PublishTarget,
@@ -156,8 +160,8 @@ fn publish(
     stages.add("open", mark);
     stages.print("publish");
     let published = match &target.identity {
-        Some(store) => layer.publish_with_identity(snapshot, scip, &options, Path::new(store))?,
-        None => layer.publish(snapshot, scip, &options)?,
+        Some(store) => layer.publish_with_identity(result, scip, &options, Path::new(store))?,
+        None => layer.publish(result, scip, &options)?,
     };
     Ok(Publication {
         database: target.database.clone(),

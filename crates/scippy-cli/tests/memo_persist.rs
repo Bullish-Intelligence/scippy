@@ -7,7 +7,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisResult, IndexMode, IndexRequest, LanguagePack, ShardRun, index};
+use scippy_core::{
+    AnalysisResult, IndexRequest, LanguagePack, PreparedWorkspace, ShardRun, analyze,
+};
 use scippy_python::PythonPack;
 
 const UTIL: &str = "\
@@ -95,8 +97,10 @@ impl Project {
         // These tests check the memo, so every run resolves. See the last test for root reuse.
         request.reuse_unchanged_roots = false;
         let packs: [&dyn LanguagePack; 1] = [&PythonPack];
-        let out = index(&request, &packs, IndexMode::SnapshotOnly).expect("index");
-        (out.snapshot.unwrap(), out.report.memo_runs)
+        let workspace = PreparedWorkspace::new(&request, &packs).expect("prepare");
+        let result = analyze(&workspace, None).expect("analyze");
+        let runs = result.report().memo_runs.clone();
+        (result, runs)
     }
 
     /// One run with the cache, and one clean run with none. The outputs must be equal.
@@ -244,8 +248,10 @@ fn the_stored_memo_and_root_reuse_work_together() {
         request.graph_cache = cache.map(Path::to_path_buf);
         assert!(request.reuse_unchanged_roots);
         let packs: [&dyn LanguagePack; 1] = [&PythonPack];
-        let out = index(&request, &packs, IndexMode::SnapshotOnly).expect("index");
-        (out.snapshot.unwrap(), out.report)
+        let workspace = PreparedWorkspace::new(&request, &packs).expect("prepare");
+        let result = analyze(&workspace, None).expect("analyze");
+        let report = result.report().clone();
+        (result, report)
     };
     let (_, cold) = run(Some(&p.cache));
     assert_eq!(cold.root_reuse_hits(), 0, "a first run reuses nothing");

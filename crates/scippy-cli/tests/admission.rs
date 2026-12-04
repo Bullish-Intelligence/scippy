@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use scippy_core::{AnalysisResult, IndexRequest, ReferenceOutcome, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, ReferenceOutcome, analyze};
 use scippy_loci::LociPack;
 use scippy_metalayer::Metalayer;
 use scippy_python::PythonPack;
@@ -23,16 +23,18 @@ fn write(root: &Path, path: &str, text: &str) {
 fn snapshot(vault: &Path) -> AnalysisResult {
     let out = tempfile::tempdir().unwrap();
     let request = IndexRequest::new(vault, out.path().join("index.scip"));
-    index_project_with_snapshot(&request, &[&PythonPack, &LociPack])
+    PreparedWorkspace::new(&request, &[&PythonPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
         .unwrap()
-        .1
 }
 
 /// The text of the error that a run with an invalid vault gives.
 fn prepare_error(vault: &Path) -> String {
     let out = tempfile::tempdir().unwrap();
     let request = IndexRequest::new(vault, out.path().join("index.scip"));
-    match index_project_with_snapshot(&request, &[&PythonPack, &LociPack]) {
+    match PreparedWorkspace::new(&request, &[&PythonPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+    {
         Err(error @ scippy_core::ScippyError::Prepare(_)) => error.to_string(),
         other => panic!("expected a preparation error: {:?}", other.map(|_| ())),
     }

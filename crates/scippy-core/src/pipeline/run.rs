@@ -7,15 +7,19 @@ use super::stack::index_pack;
 use super::stagelog::StageLog;
 use super::{PackIndex, PackRoute, PackRun, prepare_packs};
 use crate::IndexRequest;
+use crate::bindings::ResolveMemo;
 use crate::cache::CacheGate;
 use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::identity::SymbolId;
-use crate::language::{Engine, IdentityFamily, LanguagePack, PreparedPack};
-use crate::project::{self, FoundFile, ProjectRelativePath, Router};
+use crate::language::{
+    DependencyAlias, Engine, ExtraFile, IdentityFamily, LanguagePack, PreparedPack,
+};
+use crate::loss::InputLoss;
+use crate::project::{self, Discovery, FoundFile, ProjectRelativePath, Router};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
 use crate::result::AnalysisResult;
-use crate::snapshot::{Capture, RunContext};
+use crate::snapshot::{AnalysisInput, Capture, RunContext};
 use crate::source::SourceStore;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -23,119 +27,195 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-/// What a run gathers before it builds the snapshot and writes the files.
+/// The prepared packs, the discovered files, and the captured support inputs of one project.
+///
+/// [`PreparedWorkspace::new`] reads and parses the pack configuration, walks the project, and
+/// hashes the support files. It reads no source file and writes nothing. [`analyze`] takes the
+/// workspace by shared reference. The workspace keeps the source text that the analysis reads,
+/// so a second analysis of the same workspace sees the same input.
+pub struct PreparedWorkspace<'a> {
+    request: IndexRequest,
+    /// The packs that are enabled for the project, in the order of the caller.
+    languages: Vec<&'a dyn LanguagePack>,
+    /// The configuration of each pack, read once before discovery. The order follows
+    /// `languages`.
+    prepared: Vec<Box<dyn PreparedPack>>,
+    found: Discovery,
+    extra_files: Vec<ExtraFile>,
+    extra_diagnostics: Vec<Diagnostic>,
+    extra_losses: Vec<InputLoss>,
+    /// The roots that get a shard. A links-only run has none.
+    shards: Vec<ProjectRelativePath>,
+    /// The names of the roots that the packs gave. A links-only run indexes no shard, but it
+    /// keeps the root names, so each root file has the same root as in a full run.
+    roots: Vec<ProjectRelativePath>,
+    aliases: Vec<DependencyAlias>,
+    support_inputs: Vec<AnalysisInput>,
+    store: SourceStore,
+}
+
+impl<'a> PreparedWorkspace<'a> {
+    /// Prepare every pack that is enabled for `request.root`, discover the files, and capture
+    /// the support inputs.
+    ///
+    /// A pack prepares before discovery, also a pack that finds no file. A malformed
+    /// configuration fails here, before the run reads or writes any output.
+    pub fn new(
+        request: &IndexRequest,
+        languages: &[&'a dyn LanguagePack],
+    ) -> Result<Self, ScippyError> {
+        let mut stages = StageLog::new();
+        let mode = request.root_mode;
+        // A pack that is not enabled for this project takes no part in the run.
+        let languages: Vec<&'a dyn LanguagePack> = languages
+            .iter()
+            .copied()
+            .filter(|p| p.enabled(&request.root))
+            .collect();
+        let prepared = prepare_packs(&languages, &request.root, mode)?;
+        let routes: Vec<PackRoute> = languages
+            .iter()
+            .zip(&prepared)
+            .map(|(p, prepared)| PackRoute {
+                pack: *p,
+                rules: prepared.walk_rules(),
+                mode,
+            })
+            .collect();
+        let routers: Vec<&dyn Router> = routes.iter().map(|r| r as &dyn Router).collect();
+        let mut extra_files = Vec::new();
+        let mut extra_diagnostics = Vec::new();
+        let mut extra_losses = Vec::new();
+        let mut shards = Vec::new();
+        let mut roots: Vec<ProjectRelativePath> = Vec::new();
+        let mut aliases = Vec::new();
+        for pack in &prepared {
+            // A project-root-only run reads no extra root, so it asks no pack for one.
+            if mode.is_project_only() {
+                continue;
+            }
+            let mark = stages.start();
+            let extra = pack.extra_files();
+            stages.add("extra_files", mark);
+            extra_files.extend(extra.files);
+            extra_diagnostics.extend(extra.diagnostics);
+            extra_losses.extend(extra.losses);
+            aliases.extend(extra.aliases);
+            roots.extend(extra.shards.iter().cloned());
+            // A links-only run indexes no root, so no pack with a binding engine gets a shard.
+            if !mode.is_links_only() {
+                shards.extend(extra.shards);
+            }
+        }
+        let mark = stages.start();
+        let found = project::discover(
+            &request.root,
+            &request.output,
+            &routers,
+            request.limits,
+            &extra_files,
+        )?;
+        stages.add("discover", mark);
+
+        // Hash the support files now, before any stage reads them. A file that changes during
+        // the run then differs from its stored hash, and `check` reports it.
+        let mark = stages.start();
+        let prepared_refs: Vec<&dyn PreparedPack> = prepared.iter().map(|p| &**p).collect();
+        let support_inputs = read_support_inputs(
+            &found.root,
+            &languages,
+            &prepared_refs,
+            &shards,
+            &extra_files,
+        );
+        stages.add("support_inputs", mark);
+
+        let store = SourceStore::new(
+            &found.root,
+            &found.files,
+            request.limits.max_file_bytes,
+            request.read_hook.clone(),
+        );
+        stages.print("prepare");
+        Ok(Self {
+            request: request.clone(),
+            languages,
+            prepared,
+            found,
+            extra_files,
+            extra_diagnostics,
+            extra_losses,
+            shards,
+            roots,
+            aliases,
+            support_inputs,
+            store,
+        })
+    }
+
+    /// The request that the workspace holds.
+    pub fn request(&self) -> &IndexRequest {
+        &self.request
+    }
+}
+
+/// Analyze the workspace: index each pack and merge the results into one [`AnalysisResult`].
+///
+/// The result exists also when the run lost input. Strictness is a separate decision of the
+/// caller. An error that prevents a meaningful result stays an error. `memo` is the resolve
+/// memo of a [`Session`](crate::Session). A plain run passes `None`.
+///
+/// The function writes the trace file when the request names one. It writes no other output.
+pub fn analyze(
+    workspace: &PreparedWorkspace<'_>,
+    memo: Option<&ResolveMemo>,
+) -> Result<AnalysisResult, ScippyError> {
+    let Collected { result, trace } = collect(workspace, memo)?;
+    write_trace(&workspace.request, trace)?;
+    Ok(result)
+}
+
+/// What a run gathers before it writes the trace.
 struct Collected {
     result: AnalysisResult,
     /// The trace lines, when the request asks for a trace.
     trace: Vec<String>,
 }
 
-/// Run the pipeline and write the SCIP file.
-pub(crate) fn run(
-    request: &IndexRequest,
-    languages: &[&dyn LanguagePack],
-) -> Result<IndexReport, ScippyError> {
-    let (report, _) = run_with_snapshot(request, languages, true)?;
-    Ok(report)
-}
-
-/// Run the pipeline and return the result. Write the SCIP file only when `write_output` is true.
-pub(crate) fn run_with_snapshot(
-    request: &IndexRequest,
-    languages: &[&dyn LanguagePack],
-    write_output: bool,
-) -> Result<(IndexReport, AnalysisResult), ScippyError> {
-    let Collected { result, trace } = collect(request, languages)?;
-    write_trace(request, trace)?;
-    if write_output {
-        let mut stages = StageLog::new();
-        let mark = stages.start();
-        let bytes = result.encode_scip()?;
-        crate::emit::write_scip(&request.output, &bytes)?;
-        stages.add("write_index", mark);
-        stages.print("write");
-    }
-    Ok((result.report().clone(), result))
-}
-
-/// Discover the files, index each pack, and merge the results.
+/// Index each pack of the workspace, and merge the results.
 fn collect(
-    request: &IndexRequest,
-    languages: &[&dyn LanguagePack],
+    workspace: &PreparedWorkspace<'_>,
+    memo: Option<&ResolveMemo>,
 ) -> Result<Collected, ScippyError> {
     let mut capture = Capture::default();
     let mut stages = StageLog::new();
+    // The memo reaches the stack-graphs path through the request.
+    let with_memo;
+    let request = match memo {
+        Some(memo) => {
+            with_memo = IndexRequest {
+                memo: Some(memo.clone()),
+                ..workspace.request.clone()
+            };
+            &with_memo
+        }
+        None => &workspace.request,
+    };
     let mode = request.root_mode;
-    // A pack that is not enabled for this project takes no part in the run.
-    let languages: Vec<&dyn LanguagePack> = languages
-        .iter()
-        .copied()
-        .filter(|p| p.enabled(&request.root))
-        .collect();
-    let languages = &languages[..];
-    // Prepare every enabled pack before discovery, also a pack that finds no file. A malformed
-    // configuration fails the run here, before it reads or writes any output.
-    let prepared_boxes = prepare_packs(languages, &request.root, mode)?;
-    let prepared: Vec<&dyn PreparedPack> = prepared_boxes.iter().map(|p| &**p).collect();
-    let routes: Vec<PackRoute> = languages
-        .iter()
-        .zip(&prepared)
-        .map(|(p, prepared)| PackRoute {
-            pack: *p,
-            rules: prepared.walk_rules(),
-            mode,
-        })
-        .collect();
-    let routers: Vec<&dyn Router> = routes.iter().map(|r| r as &dyn Router).collect();
-    let mut extra_files = Vec::new();
-    let mut extra_diagnostics = Vec::new();
-    let mut extra_losses = Vec::new();
-    let mut shards = Vec::new();
-    // The names of the roots that the packs gave. A links-only run indexes no shard, but it
-    // keeps the root names, so each root file has the same root as in a full run.
-    let mut roots: Vec<ProjectRelativePath> = Vec::new();
-    let mut aliases = Vec::new();
-    for pack in &prepared {
-        // A project-root-only run reads no extra root, so it asks no pack for one.
-        if mode.is_project_only() {
-            continue;
-        }
-        let mark = stages.start();
-        let extra = pack.extra_files();
-        stages.add("extra_files", mark);
-        extra_files.extend(extra.files);
-        extra_diagnostics.extend(extra.diagnostics);
-        extra_losses.extend(extra.losses);
-        aliases.extend(extra.aliases);
-        roots.extend(extra.shards.iter().cloned());
-        // A links-only run indexes no root, so no pack with a binding engine gets a shard.
-        if !mode.is_links_only() {
-            shards.extend(extra.shards);
-        }
-    }
-    let mark = stages.start();
-    let found = project::discover(
-        &request.root,
-        &request.output,
-        &routers,
-        request.limits,
-        &extra_files,
-    )?;
-    stages.add("discover", mark);
-
-    // Hash the support files now, before any stage reads them. A file that changes during the
-    // run then differs from its stored hash, and `check` reports it.
-    let mark = stages.start();
-    let support_inputs =
-        read_support_inputs(&found.root, languages, &prepared, &shards, &extra_files);
-    stages.add("support_inputs", mark);
-
-    let store = SourceStore::new(
-        &found.root,
-        &found.files,
-        request.limits.max_file_bytes,
-        request.read_hook.clone(),
-    );
+    let languages = &workspace.languages[..];
+    let prepared: Vec<&dyn PreparedPack> = workspace.prepared.iter().map(|p| &**p).collect();
+    let PreparedWorkspace {
+        found,
+        extra_files,
+        extra_diagnostics,
+        extra_losses,
+        shards,
+        roots,
+        aliases,
+        support_inputs,
+        store,
+        ..
+    } = workspace;
     let cache = Arc::new(CacheGate::new(
         request.graph_cache.as_deref(),
         &request.root,
@@ -145,13 +225,13 @@ fn collect(
     let mut report = IndexReport {
         files_discovered: found.files_discovered,
         discovery_skipped: found.files_skipped,
-        diagnostics: found.diagnostics,
-        lost_files: found.lost,
-        losses: found.losses,
+        diagnostics: found.diagnostics.clone(),
+        lost_files: found.lost.clone(),
+        losses: found.losses.clone(),
         ..Default::default()
     };
-    report.diagnostics.extend(extra_diagnostics);
-    report.losses.extend(extra_losses);
+    report.diagnostics.extend(extra_diagnostics.iter().cloned());
+    report.losses.extend(extra_losses.iter().cloned());
     let mut documents: Vec<Document> = Vec::new();
     let mut stubs: Vec<Document> = Vec::new();
     let mut external_symbols: BTreeMap<SymbolId, SymbolInfo> = BTreeMap::new();
@@ -169,7 +249,7 @@ fn collect(
             &found.root,
             &found.files,
             &found.all_files,
-            &store,
+            store,
             request,
             &prepared,
         )
@@ -204,7 +284,7 @@ fn collect(
                     prepared: prepared[index],
                     root: &found.root,
                     files: &files,
-                    store: &store,
+                    store,
                     request,
                     report: &mut report,
                     trace: &mut trace,
@@ -213,7 +293,7 @@ fn collect(
                 let mark = stages.start();
                 let indexed = match engine {
                     Engine::StackGraphs(analysis) => {
-                        index_pack(&mut run, analysis, &shards, &extra_files, &aliases, &cache)?
+                        index_pack(&mut run, analysis, shards, extra_files, aliases, &cache)?
                     }
                     Engine::Native(native) => {
                         index_native_pack(&mut run, native, &found.all_files)?
@@ -306,7 +386,7 @@ fn collect(
         .collect();
 
     let mark = stages.start();
-    record_stale_files(&mut report, &store, &documents);
+    record_stale_files(&mut report, store, &documents);
     stages.add("stale_files", mark);
     let mark = stages.start();
     complete_lost_files(&mut report, &routed);
@@ -315,7 +395,7 @@ fn collect(
     report.occurrences = documents.iter().map(|d| d.occurrences.len()).sum();
 
     let context = RunContext {
-        project_root: found.root,
+        project_root: found.root.clone(),
         shards: {
             let mut names: Vec<String> = roots.iter().map(|s| s.as_str().to_owned()).collect();
             names.sort();
@@ -332,7 +412,7 @@ fn collect(
             mode.is_links_only()
         ),
         root_mode: mode,
-        support_inputs,
+        support_inputs: support_inputs.clone(),
         files: routed,
         link_targets,
         identities,

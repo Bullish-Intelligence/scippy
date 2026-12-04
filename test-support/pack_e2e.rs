@@ -11,7 +11,19 @@ use std::sync::OnceLock;
 
 use protobuf::Message;
 use scip::types::{Index, Occurrence, SymbolRole};
-use scippy_core::{IndexReport, IndexRequest, LanguagePack, index_project};
+use scippy_core::{
+    IndexReport, IndexRequest, LanguagePack, PreparedWorkspace, ScippyError, analyze, write_scip,
+};
+
+/// Analyze, encode, and write the SCIP file: what a publication does without a database.
+fn index_to_file(
+    request: &IndexRequest,
+    packs: &[&dyn LanguagePack],
+) -> Result<IndexReport, ScippyError> {
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    write_scip(&request.output, &result.encode_scip()?)?;
+    Ok(result.into_report())
+}
 
 use crate::shared_cache;
 
@@ -57,7 +69,7 @@ pub fn index_with(pack: &dyn LanguagePack, mut request: IndexRequest) -> Indexed
     let scratch = tempfile::tempdir().unwrap();
     let path = scratch.path().join("index.scip");
     request.output = path.clone();
-    let report = index_project(&request, &[pack]).unwrap();
+    let report = index_to_file(&request, &[pack]).unwrap();
     let index = Index::parse_from_bytes(&fs::read(&path).unwrap()).unwrap();
     Indexed {
         _scratch: scratch,
@@ -85,7 +97,7 @@ pub fn shared(label: &str, pack: &dyn LanguagePack, name: &str) -> Cached {
     let path = shared.file(&format!("{name}.scip"), |path| {
         let mut request = IndexRequest::new(&root, "");
         request.output = path.to_path_buf();
-        index_project(&request, &[pack]).unwrap();
+        index_to_file(&request, &[pack]).unwrap();
     });
     let index = Index::parse_from_bytes(&fs::read(&path).unwrap()).unwrap();
     Cached { root, path, index }

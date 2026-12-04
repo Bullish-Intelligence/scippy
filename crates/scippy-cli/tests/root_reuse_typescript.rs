@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisResult, IndexReport, IndexRequest, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexReport, IndexRequest, PreparedWorkspace, analyze};
 use scippy_loci::LociPack;
 use scippy_typescript::TypeScriptPack;
 
@@ -104,9 +104,11 @@ impl Vault {
         let mut request = IndexRequest::new(&self.vault, &output);
         request.jobs = 4;
         configure(&mut request);
-        let (report, snapshot) =
-            index_project_with_snapshot(&request, &[&TypeScriptPack, &LociPack]).unwrap();
-        let bytes = fs::read(&output).unwrap();
+        let snapshot = PreparedWorkspace::new(&request, &[&TypeScriptPack, &LociPack])
+            .and_then(|workspace| analyze(&workspace, None))
+            .unwrap();
+        let report = snapshot.report().clone();
+        let bytes = snapshot.encode_scip().unwrap();
         let mut indexed: Vec<String> = report
             .root_reuse
             .iter()

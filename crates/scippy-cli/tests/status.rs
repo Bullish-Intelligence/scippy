@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use scippy_core::{
-    AnalysisResult, IndexReport, IndexRequest, LanguagePack, ReferenceOutcome, RootMode,
-    index_project_with_snapshot,
+    AnalysisResult, IndexReport, IndexRequest, LanguagePack, PreparedWorkspace, ReferenceOutcome,
+    RootMode, analyze,
 };
 use scippy_loci::LociPack;
 use scippy_metalayer::{FileStatus, Metalayer, PublishOptions, ReferenceQuery, StoredOutcome};
@@ -30,7 +30,10 @@ fn snapshot(
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(root, out.path().join("index.scip"));
     configure(&mut request);
-    index_project_with_snapshot(&request, &[&PythonPack, &TypeScriptPack, &LociPack]).unwrap()
+    PreparedWorkspace::new(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .map(|result| (result.report().clone(), result))
+        .unwrap()
 }
 
 /// The rows as (path, status, reason).

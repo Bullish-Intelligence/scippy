@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use scippy_core::{IndexRequest, ReferenceOutcome, ResolveLimits, index_project_with_snapshot};
+use scippy_core::{IndexRequest, PreparedWorkspace, ReferenceOutcome, ResolveLimits, analyze};
 use scippy_metalayer::{Metalayer, PublishOptions};
 use scippy_python::PythonPack;
 
@@ -24,7 +24,10 @@ fn bounded(limits: ResolveLimits) -> (Vec<String>, usize, usize, scippy_core::An
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(dir.path(), out.path().join("index.scip"));
     request.resolve_limits = limits;
-    let (report, snapshot) = index_project_with_snapshot(&request, &[&PythonPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&PythonPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
+    let report = snapshot.report().clone();
     let kinds = snapshot
         .references()
         .iter()

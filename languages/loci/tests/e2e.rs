@@ -20,9 +20,20 @@ use std::process::{Command, Output};
 use protobuf::Message;
 use scip::types::{Document, Index, Occurrence, SymbolRole, occurrence::Typed_range};
 use scippy_core::{
-    IndexReport, IndexRequest, LanguagePack, RootMode, Severity, index_project,
-    index_project_with_snapshot,
+    IndexReport, IndexRequest, LanguagePack, PreparedWorkspace, RootMode, ScippyError, Severity,
+    analyze, write_scip,
 };
+
+/// Analyze, encode, and write the SCIP file: what a publication does without a database.
+fn index_to_file(
+    request: &IndexRequest,
+    packs: &[&dyn LanguagePack],
+) -> Result<IndexReport, ScippyError> {
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    write_scip(&request.output, &result.encode_scip()?)?;
+    Ok(result.into_report())
+}
+
 use scippy_loci::{Listing, LociPack, Settings, export_workspace};
 use scippy_metalayer::{EdgeKind, Metalayer, PublishOptions, RelationKind, SymbolRef};
 use scippy_python::PythonPack;
@@ -149,7 +160,7 @@ fn index_prepared(
     let scratch = tempfile::tempdir().unwrap();
     let path = scratch.path().join("index.scip");
     request.output = path.clone();
-    let report = index_project(request, packs).unwrap();
+    let report = index_to_file(request, packs).unwrap();
     let index = Index::parse_from_bytes(&fs::read(&path).unwrap()).unwrap();
     let files = match &prepared {
         Some(p) if p._scratch.is_some() => {
@@ -858,7 +869,7 @@ fn a_bad_manifest_or_policy_fails_preparation_and_the_run_indexes_nothing() {
         fs::write(root.join(".loci/vault.toml"), manifest).unwrap();
         // The pack fails preparation, so the run fails and writes no file.
         let out = dir.path().join("index.scip");
-        let result = index_project(&IndexRequest::new(root, &out), &[&LociPack]);
+        let result = index_to_file(&IndexRequest::new(root, &out), &[&LociPack]);
         match result {
             Err(scippy_core::ScippyError::Prepare(error)) => {
                 assert_eq!(error.pack, "loci", "{manifest}");
@@ -925,7 +936,7 @@ fn parallel_shards_give_the_bytes_of_a_sequential_run() {
             request.trace = Some(scratch.path().join(format!("{label}.trace")));
             request.jobs = jobs;
             request.memory_budget = budget;
-            index_project(&request, &[&PythonPack, &LociPack]).unwrap();
+            index_to_file(&request, &[&PythonPack, &LociPack]).unwrap();
             (
                 fs::read(scratch.path().join(label)).unwrap(),
                 fs::read(scratch.path().join(format!("{label}.trace"))).unwrap(),
@@ -1084,7 +1095,9 @@ fn scip_snapshot_matches_the_golden_files() {
 fn published(root: &Path) -> (tempfile::TempDir, Metalayer) {
     let scratch = tempfile::tempdir().unwrap();
     let request = IndexRequest::new(root, scratch.path().join("index.scip"));
-    let (_, snapshot) = index_project_with_snapshot(&request, &[&LociPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
     let mut layer = Metalayer::open(scratch.path().join("layer.sqlite")).unwrap();
     layer
         .publish(

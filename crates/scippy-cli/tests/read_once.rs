@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use scippy_core::{IndexRequest, ReadHook, ReferenceOutcome, index_project_with_snapshot};
+use scippy_core::{IndexRequest, PreparedWorkspace, ReadHook, ReferenceOutcome, analyze};
 use scippy_loci::LociPack;
 use scippy_metalayer::{Metalayer, PublishOptions};
 use scippy_python::PythonPack;
@@ -58,8 +58,10 @@ fn a_dependency_file_of_several_roots_is_read_once_and_a_change_after_the_read_i
     let mut request = IndexRequest::new(&root, scratch.path().join("index.scip"));
     request.jobs = 4;
     request.read_hook = Some(hook);
-    let (report, snapshot) =
-        index_project_with_snapshot(&request, &[&PythonPack, &LociPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&PythonPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
+    let report = snapshot.report().clone();
 
     // Each file is read once. The shards of `lib` and `app` load `base/src/base/types.py` as a
     // dependency, and they share the first read.
@@ -138,8 +140,10 @@ fn an_unchanged_project_has_no_stale_file() {
     let scratch = tempfile::tempdir().unwrap();
     let root = vault(scratch.path());
     let request = IndexRequest::new(&root, scratch.path().join("index.scip"));
-    let (report, snapshot) =
-        index_project_with_snapshot(&request, &[&PythonPack, &LociPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&PythonPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
+    let report = snapshot.report().clone();
     assert!(report.stale_files.is_empty());
     assert!(snapshot.documents().iter().all(|d| !d.stale));
     assert!(snapshot.input_complete());

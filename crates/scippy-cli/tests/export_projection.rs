@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use scippy_core::{Bound, IndexRequest, ReferenceOutcome, index_project_with_snapshot};
+use scippy_core::{Bound, IndexRequest, PreparedWorkspace, ReferenceOutcome, analyze};
 use scippy_metalayer::{Metalayer, PublishOptions};
 use scippy_python::PythonPack;
 use serde_json::Value;
@@ -196,7 +196,9 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
     write(&root, "pyproject.toml", "[project]\nname = \"demo\"\n");
     let out = tempfile::tempdir().unwrap();
     let request = IndexRequest::new(&root, out.path().join("index.scip"));
-    let (_, mut snapshot) = index_project_with_snapshot(&request, &[&PythonPack]).unwrap();
+    let mut snapshot = PreparedWorkspace::new(&request, &[&PythonPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
     let table = [
         (Bound::Work, "work"),
         (Bound::QueueLength, "queue-length"),

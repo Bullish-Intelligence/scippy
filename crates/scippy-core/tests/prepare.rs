@@ -10,11 +10,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scippy_core::{
-    DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexRequest, InputLoss, LanguagePack,
-    LossScope, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeOutput,
-    Package, PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach, RootMode,
-    ScippyError, Scope, Severity, Stage, SymbolKind, index_project, index_project_with_snapshot,
+    DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexReport, IndexRequest, InputLoss,
+    LanguagePack, LossScope, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput,
+    NativeOutput, Package, PrepareError, PreparedPack, PreparedWorkspace, ProjectModel,
+    ProjectRelativePath, Reach, RootMode, ScippyError, Scope, Severity, Stage, SymbolKind, analyze,
+    write_scip,
 };
+
+/// Analyze, encode, and write the SCIP file: what a publication does without a database.
+fn index_to_file(
+    request: &IndexRequest,
+    packs: &[&dyn LanguagePack],
+) -> Result<IndexReport, ScippyError> {
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    write_scip(&request.output, &result.encode_scip()?)?;
+    Ok(result.into_report())
+}
 
 /// A native pack. Its preparation fails when `fail` is set. Its analysis reports what `report`
 /// holds: a diagnostic and the losses.
@@ -168,7 +179,7 @@ fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 fn index_error(pack: &Probe, dir: &Path) -> (String, bool) {
     let out = dir.join("out").join("index.scip");
-    let result = index_project(&IndexRequest::new(dir, &out), &[pack]);
+    let result = index_to_file(&IndexRequest::new(dir, &out), &[pack]);
     let Err(ScippyError::Prepare(error)) = result else {
         panic!("expected a preparation error: {:?}", result.map(|_| ()));
     };
@@ -209,7 +220,7 @@ fn a_disabled_pack_is_never_prepared() {
     };
     let dir = project(&[("n.txt", "head\n")]);
     let out = dir.path().join("index.scip");
-    index_project(&IndexRequest::new(dir.path(), &out), &[&pack]).unwrap();
+    index_to_file(&IndexRequest::new(dir.path(), &out), &[&pack]).unwrap();
     assert_eq!(pack.prepared.load(Ordering::SeqCst), 0);
 }
 
@@ -218,16 +229,16 @@ fn a_run_prepares_each_enabled_pack_once() {
     let pack = Probe::new();
     let dir = project(&[("a.txt", "head\n"), ("b.txt", "head\n")]);
     let out = dir.path().join("index.scip");
-    index_project(&IndexRequest::new(dir.path(), &out), &[&pack]).unwrap();
+    index_to_file(&IndexRequest::new(dir.path(), &out), &[&pack]).unwrap();
     assert_eq!(pack.prepared.load(Ordering::SeqCst), 1);
 }
 
 fn snapshot_of(pack: &Probe) -> scippy_core::AnalysisResult {
     let dir = project(&[("n.txt", "head\n")]);
     let out = dir.path().join("index.scip");
-    index_project_with_snapshot(&IndexRequest::new(dir.path(), &out), &[pack])
+    PreparedWorkspace::new(&IndexRequest::new(dir.path(), &out), &[pack])
+        .and_then(|workspace| analyze(&workspace, None))
         .unwrap()
-        .1
 }
 
 #[test]

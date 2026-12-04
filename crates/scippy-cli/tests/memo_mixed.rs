@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use scippy_core::{
-    AnalysisResult, IndexMode, IndexRequest, LanguagePack, Session, ShardRun, index,
+    AnalysisResult, IndexRequest, LanguagePack, PreparedWorkspace, Session, ShardRun, analyze,
 };
 use scippy_python::PythonPack;
 use scippy_typescript::TypeScriptPack;
@@ -66,19 +66,16 @@ struct Run {
 
 fn clean(root: &Path, packs: &[&dyn LanguagePack]) -> AnalysisResult {
     let request = IndexRequest::new(root, "");
-    index(&request, packs, IndexMode::SnapshotOnly)
-        .unwrap()
-        .snapshot
-        .unwrap()
+    let workspace = PreparedWorkspace::new(&request, packs).unwrap();
+    analyze(&workspace, None).unwrap()
 }
 
 fn with(session: &mut Session, root: &Path, packs: &[&dyn LanguagePack]) -> Run {
     let request = IndexRequest::new(root, "");
-    let out = session
-        .index(&request, packs, IndexMode::SnapshotOnly)
-        .unwrap();
+    let workspace = PreparedWorkspace::new(&request, packs).unwrap();
+    let snapshot = session.analyze(&workspace).unwrap();
     Run {
-        snapshot: out.snapshot.unwrap(),
+        snapshot,
         shards: session.take_runs(),
     }
 }

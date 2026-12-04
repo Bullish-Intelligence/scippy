@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scippy_core::{AnalysisResult, IndexRequest, RootMode, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, RootMode, analyze};
 use scippy_loci::LociPack;
 use scippy_python::PythonPack;
 use serde_json::Value;
@@ -81,9 +81,9 @@ fn snapshot(vault: &Path, output: &Path, only: bool) -> AnalysisResult {
     } else {
         RootMode::All
     };
-    index_project_with_snapshot(&request, &[&PythonPack, &LociPack])
+    PreparedWorkspace::new(&request, &[&PythonPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
         .unwrap()
-        .1
 }
 
 fn paths(snapshot: &AnalysisResult) -> BTreeSet<String> {

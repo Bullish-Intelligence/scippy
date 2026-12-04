@@ -87,9 +87,9 @@ fn input_digest(s: &AnalysisResult, key: &str, manifest: &[ManifestRow<'_>]) -> 
     };
     field(&DIGEST_VERSION.to_string());
     field(&SCHEMA_VERSION.to_string());
-    field(&s.tool_version());
+    field(s.tool_version());
     field(key);
-    field(&s.options());
+    field(s.options());
     for row in manifest {
         field(row.path);
         field(row.status);
@@ -389,7 +389,7 @@ fn publish_facts(
                 revision,
                 digest: &digest,
                 publish_key: &facts_key,
-                tool_version: &s.tool_version(),
+                tool_version: s.tool_version(),
                 input_complete: flags.0,
                 analysis_exact: flags.1,
                 strict: o.record_strict,

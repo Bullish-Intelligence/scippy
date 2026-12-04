@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use scippy_core::{AnalysisResult, IndexRequest, index_project_with_snapshot};
+use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, analyze};
 use scippy_loci::LociPack;
 use scippy_metalayer::{
     EdgeKind, Metalayer, PublishOptions, ReferenceKind, ReferenceQuery, RelationKind, StoredOutcome,
@@ -20,8 +20,9 @@ fn write(root: &Path, path: &str, text: &str) {
 fn publish(root: &Path, database: &Path) -> (AnalysisResult, Metalayer) {
     let mut request = IndexRequest::new(root, root.parent().unwrap().join("index.scip"));
     request.jobs = 2;
-    let (_, snapshot) =
-        index_project_with_snapshot(&request, &[&PythonPack, &TypeScriptPack, &LociPack]).unwrap();
+    let snapshot = PreparedWorkspace::new(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap();
     let mut layer = Metalayer::open(database).unwrap();
     layer
         .publish(

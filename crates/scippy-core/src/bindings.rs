@@ -29,7 +29,7 @@ use crate::project::ProjectRelativePath;
 use crate::report::SearchWork;
 
 mod memo;
-pub(crate) use memo::ResolveMemo;
+pub use memo::ResolveMemo;
 pub use memo::ShardRun;
 
 /// The name that the rules use for the builtins file.

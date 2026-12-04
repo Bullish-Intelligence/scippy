@@ -1,9 +1,9 @@
-//! A `Session` reuses resolution results. Every reuse must equal a clean index, byte for byte.
+//! A `Session` reuses resolution results. Every reuse must equal a clean byte for byte.
 //!
 //! Each step edits a project. Then it runs three indexes:
 //! - a clean index with no session,
-//! - a session index, which reuses results of the earlier steps,
-//! - an audit session index, which also searches every reference again and compares the search
+//! - a session which reuses results of the earlier steps,
+//! - an audit session which also searches every reference again and compares the search
 //!   with the decision of the memo.
 //!
 //! The step compares the snapshots, including the SCIP bytes. It fails on a wrong reuse.
@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use scippy_core::{
-    Analysis, AnalysisResult, BindingRules, Dialect, ExtractionSpec, IndexMode, IndexRequest,
-    LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath, ResolveLimits, Session,
-    ShardRun, index,
+    Analysis, AnalysisResult, BindingRules, Dialect, ExtractionSpec, IndexRequest, LanguagePack,
+    Manifest, Package, PreparedWorkspace, ProjectModel, ProjectRelativePath, ResolveLimits,
+    Session, ShardRun, analyze,
 };
 use scippy_python::PythonPack;
 
@@ -126,17 +126,13 @@ impl Case {
         let request = self.request();
         let owned = self.packs.clone();
         let packs: Vec<&dyn LanguagePack> = owned.iter().map(|p| &**p).collect();
-        let clean = index(&request, &packs, IndexMode::SnapshotOnly)
-            .expect("clean index")
-            .snapshot
-            .unwrap();
+        let workspace = PreparedWorkspace::new(&request, &packs).expect("prepare");
+        let clean = analyze(&workspace, None).expect("clean index");
         let at = format!("{} step {} ({label})", self.name, self.steps);
         let mut memo_totals: Option<Totals> = None;
         if let Some(session) = &mut self.session {
-            let out = session
-                .index(&request, &packs, IndexMode::SnapshotOnly)
-                .expect("session index");
-            let snapshot = out.snapshot.unwrap();
+            let workspace = PreparedWorkspace::new(&request, &packs).expect("prepare");
+            let snapshot = session.analyze(&workspace).expect("session index");
             memo_totals = Some(totals(&session.take_runs()));
             assert!(
                 clean == snapshot,
@@ -145,10 +141,8 @@ impl Case {
             );
         }
         if let Some(audit) = &mut self.audit {
-            let out = audit
-                .index(&request, &packs, IndexMode::SnapshotOnly)
-                .expect("audit index");
-            let snapshot = out.snapshot.unwrap();
+            let workspace = PreparedWorkspace::new(&request, &packs).expect("prepare");
+            let snapshot = audit.analyze(&workspace).expect("audit index");
             let audit_totals = totals(&audit.take_runs());
             assert!(
                 clean == snapshot,
@@ -574,21 +568,21 @@ fn a_session_forgets_on_request_and_stays_apart_from_other_sessions() {
     let request = case.request();
     let mut one = Session::new();
     let mut two = Session::new();
-    one.index(&request, &[&PythonPack], IndexMode::SnapshotOnly)
+    one.analyze(&PreparedWorkspace::new(&request, &[&PythonPack]).unwrap())
         .unwrap();
     assert!(one.retained_bytes() > 0);
     assert_eq!(two.retained_bytes(), 0);
     one.take_runs();
-    one.index(&request, &[&PythonPack], IndexMode::SnapshotOnly)
+    one.analyze(&PreparedWorkspace::new(&request, &[&PythonPack]).unwrap())
         .unwrap();
     let warm = totals(&one.take_runs());
     assert_eq!(warm.reused, warm.refs);
-    two.index(&request, &[&PythonPack], IndexMode::SnapshotOnly)
+    two.analyze(&PreparedWorkspace::new(&request, &[&PythonPack]).unwrap())
         .unwrap();
     assert!(totals(&two.take_runs()).cold);
     one.forget();
     assert_eq!(one.retained_bytes(), 0);
-    one.index(&request, &[&PythonPack], IndexMode::SnapshotOnly)
+    one.analyze(&PreparedWorkspace::new(&request, &[&PythonPack]).unwrap())
         .unwrap();
     assert!(totals(&one.take_runs()).cold);
 }
@@ -764,7 +758,7 @@ fn py_files(root: &Path) -> Vec<String> {
     found
 }
 
-/// The `def name(` lines of a source at any indent: line index, indent, name.
+/// The `def name(` lines of a source at any indent: line indent, name.
 fn all_defs(text: &str) -> Vec<(usize, usize, String)> {
     text.lines()
         .enumerate()
