@@ -1,6 +1,7 @@
 //! Source-bound note facts and incremental resolution. This interface does not scan Markdown.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use scippy_core::ProjectRelativePath;
 use serde::{Deserialize, Serialize};
@@ -94,60 +95,157 @@ fn span(text: &str, range: (usize, usize)) -> Result<(), String> {
     Ok(())
 }
 
-impl SourceFacts {
-    /// Validate transport and source binding. The producer owns semantic correctness.
-    pub fn validate(&self) -> Result<(), String> {
-        ProjectRelativePath::new(&self.path).map_err(|e| e.to_string())?;
-        if !is_hash(&self.sha256) {
+/// A source hash: 64 lowercase hexadecimal digits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceHash(String);
+
+impl SourceHash {
+    fn parse(value: &str) -> Result<Self, String> {
+        if !is_hash(value) {
             return Err("The source hash is invalid.".into());
         }
-        if self.status != Status::Indexed {
-            if self.note.is_some() || self.text.is_some() {
+        Ok(Self(value.into()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Note facts whose every span the parser checked against the source text.
+/// Only `NoteSource::parse` constructs this type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedNote {
+    note: Note,
+}
+
+impl ValidatedNote {
+    pub fn note(&self) -> &Note {
+        &self.note
+    }
+}
+
+/// Why a source has no text and no facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WithheldStatus {
+    Unavailable,
+    Skipped,
+}
+
+/// A source after the boundary check. Both ingress paths, reset and update, produce it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteSource {
+    Indexed {
+        path: ProjectRelativePath,
+        hash: SourceHash,
+        text: Arc<str>,
+        note: ValidatedNote,
+    },
+    Withheld {
+        path: ProjectRelativePath,
+        hash: SourceHash,
+        status: WithheldStatus,
+    },
+}
+
+impl NoteSource {
+    /// Check transport and source binding. The producer owns semantic correctness.
+    pub fn parse(facts: SourceFacts) -> Result<Self, String> {
+        let path = ProjectRelativePath::new(&facts.path).map_err(|e| e.to_string())?;
+        let hash = SourceHash::parse(&facts.sha256)?;
+        let status = match facts.status {
+            Status::Indexed => None,
+            Status::Unavailable => Some(WithheldStatus::Unavailable),
+            Status::Skipped => Some(WithheldStatus::Skipped),
+        };
+        if let Some(status) = status {
+            if facts.note.is_some() || facts.text.is_some() {
                 return Err("An unavailable source must contain no facts or text.".into());
             }
-            return Ok(());
+            return Ok(Self::Withheld { path, hash, status });
         }
-        let text = self.text.as_deref().ok_or("Source text is missing.")?;
-        let note = self.note.as_ref().ok_or("Source facts are missing.")?;
-        if text.len() > 2 * 1024 * 1024 {
-            return Err("The note exceeds two mebibytes.".into());
+        let text = facts.text.ok_or("Source text is missing.")?;
+        let note = facts.note.ok_or("Source facts are missing.")?;
+        check_note(&text, &hash, &note)?;
+        Ok(Self::Indexed {
+            path,
+            hash,
+            text: text.into(),
+            note: ValidatedNote { note },
+        })
+    }
+
+    pub fn path(&self) -> &ProjectRelativePath {
+        match self {
+            Self::Indexed { path, .. } | Self::Withheld { path, .. } => path,
         }
-        if format!("{:x}", Sha256::digest(text.as_bytes())) != self.sha256 {
-            return Err("The source hash does not match the text.".into());
+    }
+
+    pub fn hash(&self) -> &SourceHash {
+        match self {
+            Self::Indexed { hash, .. } | Self::Withheld { hash, .. } => hash,
         }
-        if note.len != text.len() {
-            return Err("The source length does not match the facts.".into());
+    }
+
+    /// The note facts of an indexed source.
+    pub fn note(&self) -> Option<&Note> {
+        match self {
+            Self::Indexed { note, .. } => Some(note.note()),
+            Self::Withheld { .. } => None,
         }
-        for anchor in &note.anchors {
-            span(text, anchor.span)?;
-            if (anchor.kind == crate::AnchorKind::Heading && !(1..=6).contains(&anchor.level))
-                || anchor.text.contains('\0')
-            {
-                return Err("An anchor has an invalid name or heading level.".into());
-            }
+    }
+
+    fn text_len(&self) -> usize {
+        match self {
+            Self::Indexed { text, .. } => text.len(),
+            Self::Withheld { .. } => 0,
         }
-        for reference in &note.relations {
-            span(text, reference.span)?;
-            if let Some((target, anchor)) = reference.parts {
-                for part in [target, anchor] {
-                    if part.0 > part.1
-                        || text.get(part.0..part.1).is_none()
-                        || part.0 < reference.span.0
-                        || part.1 > reference.span.1
-                    {
-                        return Err("A reference part lies outside its source span.".into());
-                    }
+    }
+
+    fn is_withheld(&self) -> bool {
+        matches!(self, Self::Withheld { .. })
+    }
+}
+
+fn check_note(text: &str, hash: &SourceHash, note: &Note) -> Result<(), String> {
+    if text.len() > 2 * 1024 * 1024 {
+        return Err("The note exceeds two mebibytes.".into());
+    }
+    if format!("{:x}", Sha256::digest(text.as_bytes())) != hash.as_str() {
+        return Err("The source hash does not match the text.".into());
+    }
+    if note.len != text.len() {
+        return Err("The source length does not match the facts.".into());
+    }
+    for anchor in &note.anchors {
+        span(text, anchor.span)?;
+        if (anchor.kind == crate::AnchorKind::Heading && !(1..=6).contains(&anchor.level))
+            || anchor.text.contains('\0')
+        {
+            return Err("An anchor has an invalid name or heading level.".into());
+        }
+    }
+    for reference in &note.relations {
+        span(text, reference.span)?;
+        if let Some((target, anchor)) = reference.parts {
+            for part in [target, anchor] {
+                if part.0 > part.1
+                    || text.get(part.0..part.1).is_none()
+                    || part.0 < reference.span.0
+                    || part.1 > reference.span.1
+                {
+                    return Err("A reference part lies outside its source span.".into());
                 }
             }
         }
-        for (_, start, end) in &note.aliases {
-            span(text, (*start, *end))?;
-        }
-        for tag in &note.tags {
-            span(text, tag.span)?;
-        }
-        Ok(())
     }
+    for (_, start, end) in &note.aliases {
+        span(text, (*start, *end))?;
+    }
+    for tag in &note.tags {
+        span(text, tag.span)?;
+    }
+    Ok(())
 }
 
 /// One source replacement or deletion, with an expected previous source hash.
@@ -170,7 +268,7 @@ pub struct Update {
 pub struct NotesIndex {
     profile: Profile,
     policy: Policy,
-    sources: BTreeMap<String, SourceFacts>,
+    sources: BTreeMap<String, NoteSource>,
     attachments: Vec<String>,
     vault: Vault,
     records: BTreeMap<String, Vec<Record>>,
@@ -188,14 +286,16 @@ impl NotesIndex {
         profile.validate()?;
         let mut paths = HashSet::new();
         let mut total = 0;
-        for source in &sources {
-            source.validate()?;
-            total += source.text.as_ref().map_or(0, String::len);
-            if !paths.insert(source.path.clone()) {
+        let mut parsed = Vec::with_capacity(sources.len());
+        for facts in sources {
+            let source = NoteSource::parse(facts)?;
+            total += source.text_len();
+            if !paths.insert(source.path().clone()) {
                 return Err("A source path occurs twice.".into());
             }
+            parsed.push(source);
         }
-        if sources.len() > 50_000 || total > 256 * 1024 * 1024 {
+        if parsed.len() > 50_000 || total > 256 * 1024 * 1024 {
             return Err("The source set exceeds the index limits.".into());
         }
         validate_attachments(&attachments)?;
@@ -206,7 +306,10 @@ impl NotesIndex {
                 return Err("A root name is invalid or repeated.".into());
             }
         }
-        let sources: BTreeMap<_, _> = sources.into_iter().map(|s| (s.path.clone(), s)).collect();
+        let sources: BTreeMap<_, _> = parsed
+            .into_iter()
+            .map(|s| (s.path().as_str().to_string(), s))
+            .collect();
         let vault = build_vault(&policy, &sources, &attachments);
         let mut index = Self {
             profile,
@@ -237,6 +340,12 @@ impl NotesIndex {
     pub fn records(&self) -> &BTreeMap<String, Vec<Record>> {
         &self.records
     }
+    pub fn sources(&self) -> &BTreeMap<String, NoteSource> {
+        &self.sources
+    }
+    pub fn attachments(&self) -> &[String] {
+        &self.attachments
+    }
 
     /// Apply a validated batch. A refusal leaves the index unchanged.
     pub fn update(
@@ -253,33 +362,35 @@ impl NotesIndex {
             return Err("The source fact profile changed. Reset the index.".into());
         }
         let mut paths = HashSet::new();
-        let mut total: usize = self
-            .sources
-            .values()
-            .map(|s| s.text.as_ref().map_or(0, String::len))
-            .sum();
+        let mut total: usize = self.sources.values().map(NoteSource::text_len).sum();
         let mut count = self.sources.len();
-        for change in &changes {
+        let mut parsed = Vec::with_capacity(changes.len());
+        for change in changes {
             ProjectRelativePath::new(&change.path).map_err(|e| e.to_string())?;
             if !paths.insert(change.path.clone()) {
                 return Err("A change path occurs twice.".into());
             }
             let previous = self.sources.get(&change.path);
-            if previous.map(|s| &s.sha256) != change.base_sha256.as_ref() {
+            if previous.map(|s| s.hash().as_str()) != change.base_sha256.as_deref() {
                 return Err("The source hash changed.".into());
             }
             if let Some(old) = previous {
-                total -= old.text.as_ref().map_or(0, String::len);
+                total -= old.text_len();
                 count -= 1;
             }
-            if let Some(source) = &change.source {
-                source.validate()?;
-                if source.path != change.path {
-                    return Err("The change names another source path.".into());
+            let source = match change.source {
+                Some(facts) => {
+                    let source = NoteSource::parse(facts)?;
+                    if source.path().as_str() != change.path {
+                        return Err("The change names another source path.".into());
+                    }
+                    total += source.text_len();
+                    count += 1;
+                    Some(source)
                 }
-                total += source.text.as_ref().map_or(0, String::len);
-                count += 1;
-            }
+                None => None,
+            };
+            parsed.push((change.path, source));
         }
         if total > 256 * 1024 * 1024 || count > 50_000 {
             return Err("The source set exceeds the index limits.".into());
@@ -289,33 +400,29 @@ impl NotesIndex {
         }
         // Status and attachment transitions rebuild the lookup maps conservatively.
         let rebuild = attachments.is_some()
-            || changes.iter().any(|c| {
-                self.sources
-                    .get(&c.path)
-                    .is_some_and(|s| s.status != Status::Indexed)
-                    || c.source
-                        .as_ref()
-                        .is_some_and(|s| s.status != Status::Indexed)
+            || parsed.iter().any(|(path, source)| {
+                self.sources.get(path).is_some_and(NoteSource::is_withheld)
+                    || source.as_ref().is_some_and(NoteSource::is_withheld)
             });
         let mut buckets = BTreeSet::new();
         let mut removed = Vec::new();
-        for change in changes {
-            let old = self.sources.remove(&change.path);
+        for (path, source) in parsed {
+            let old = self.sources.remove(&path);
             if !rebuild {
                 buckets.extend(self.vault.update_note(
-                    &change.path,
-                    old.as_ref().and_then(|s| s.note.as_ref()),
-                    change.source.as_ref().and_then(|s| s.note.as_ref()),
+                    &path,
+                    old.as_ref().and_then(NoteSource::note),
+                    source.as_ref().and_then(NoteSource::note),
                 ));
             }
-            match change.source {
+            match source {
                 Some(source) => {
-                    self.sources.insert(change.path, source);
+                    self.sources.insert(path, source);
                 }
                 None => {
-                    self.records.remove(&change.path);
-                    self.dependencies.remove(&change.path);
-                    removed.push(change.path);
+                    self.records.remove(&path);
+                    self.dependencies.remove(&path);
+                    removed.push(path);
                 }
             }
         }
@@ -352,8 +459,7 @@ impl NotesIndex {
         self.vault.take_dependencies();
         for path in dirty {
             let records = self.sources[&path]
-                .note
-                .as_ref()
+                .note()
                 .map_or_else(Vec::new, |note| self.vault.records(&path, note));
             self.dependencies
                 .insert(path.clone(), self.vault.take_dependencies());
@@ -380,7 +486,7 @@ fn validate_attachments(attachments: &[String]) -> Result<(), String> {
 
 fn build_vault(
     policy: &Policy,
-    sources: &BTreeMap<String, SourceFacts>,
+    sources: &BTreeMap<String, NoteSource>,
     attachments: &[String],
 ) -> Vault {
     let settings = Settings {
@@ -392,21 +498,21 @@ fn build_vault(
     };
     let classified = Classified {
         sources: sources
-            .values()
-            .filter(|s| s.status == Status::Indexed)
-            .map(|s| s.path.clone())
+            .iter()
+            .filter(|(_, s)| !s.is_withheld())
+            .map(|(path, _)| path.clone())
             .collect(),
         skipped: sources
-            .values()
-            .filter(|s| s.status != Status::Indexed)
-            .map(|s| (s.path.clone(), 0, 0))
+            .iter()
+            .filter(|(_, s)| s.is_withheld())
+            .map(|(path, _)| (path.clone(), 0, 0))
             .collect(),
         link_targets: attachments.to_vec(),
         roots: policy.roots.clone(),
     };
     let notes = sources
-        .values()
-        .filter_map(|s| s.note.as_ref().map(|n| (s.path.clone(), n.clone())))
+        .iter()
+        .filter_map(|(path, s)| s.note().map(|n| (path.clone(), n.clone())))
         .collect();
     Vault::new(&settings, &classified, &notes)
 }
