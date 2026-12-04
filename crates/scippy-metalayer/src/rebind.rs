@@ -239,10 +239,20 @@ pub(crate) fn note_key(external_id: Option<&str>, path: &str) -> String {
     }
 }
 
-/// The part of the key of a heading below the key of its note: the texts of the ancestors, the
-/// text, and the ordinal among equal siblings.
+/// The part of the key of a heading below the key of its note: the version 2 locator of concept
+/// section 10.2. It holds the count of the ancestors, then the byte length and the text of each
+/// ancestor and of the heading, then the ordinal among equal siblings:
+/// `h2:<n>:<len>:<ancestor 1>…<len>:<ancestor n><len>:<text>#<ordinal>`.
+///
+/// Each component has its length, so no text can fake a component boundary. Different component
+/// sequences give different locators. The ordinal is the last `#` segment.
 pub(crate) fn heading_suffix(ancestors: &[String], text: &str, ordinal: u32) -> String {
-    format!("{}/{text}#{ordinal}", ancestors.join("/"))
+    let mut out = format!("h2:{}:", ancestors.len());
+    for part in ancestors.iter().map(String::as_str).chain([text]) {
+        let _ = write!(out, "{}:{part}", part.len());
+    }
+    let _ = write!(out, "#{ordinal}");
+    out
 }
 
 /// The part of the key of a block below the key of its note.

@@ -305,12 +305,12 @@ fn a_run_mints_a_note_a_heading_and_a_block() {
     assert_eq!(n.key, "path:a.md");
     let h = w.row("heading", "Sub");
     assert_eq!(h.parent.as_deref(), Some(n.id.as_str()));
-    assert_eq!(h.key, format!("{}/Top/Sub#0", n.id));
+    assert_eq!(h.key, format!("{}/h2:1:3:Top3:Sub#0", n.id));
     assert_eq!(h.container, "Top");
     let b = w.row("block", "^blk1");
     assert_eq!(b.key, format!("{}/^blk1", n.id));
     let top = w.row("heading", "Top");
-    assert_eq!(top.key, format!("{}//Top#0", n.id));
+    assert_eq!(top.key, format!("{}/h2:0:3:Top#0", n.id));
 }
 
 #[test]
@@ -605,8 +605,14 @@ fn a_duplicate_heading_inserted_above_binds_by_digest() {
     assert_eq!(after.len(), 3);
     let find = |id: &str| after.iter().find(|r| r.id == id).unwrap().clone();
     // Each old heading keeps its content: it moved one place or two.
-    assert_eq!(find(&first.id).key, format!("{}/Notes/Item#1", n.id));
-    assert_eq!(find(&second.id).key, format!("{}/Notes/Item#2", n.id));
+    assert_eq!(
+        find(&first.id).key,
+        format!("{}/h2:1:5:Notes4:Item#1", n.id)
+    );
+    assert_eq!(
+        find(&second.id).key,
+        format!("{}/h2:1:5:Notes4:Item#2", n.id)
+    );
     assert_eq!(find(&first.id).state(), "moved:M5");
     assert_eq!(find(&second.id).state(), "moved:M5");
 }

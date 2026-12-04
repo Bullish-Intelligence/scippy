@@ -77,7 +77,7 @@ fn open_creates_the_tables_and_stamps_the_file() {
 #[test]
 fn the_schema_versions_are_known() {
     assert_eq!(SCHEMA_VERSION, 15);
-    assert_eq!(IDENTITY_VERSION, 1);
+    assert_eq!(IDENTITY_VERSION, 2);
 }
 
 #[test]
@@ -149,16 +149,16 @@ fn open_refuses_a_newer_version_and_leaves_the_file() {
     }
     Connection::open(&path)
         .unwrap()
-        .execute_batch("PRAGMA user_version=2")
+        .execute_batch("PRAGMA user_version=3")
         .unwrap();
     let text = error_text(IdentityStore::open(&path, &IdentityOptions::default()));
     assert!(
-        text.contains("version 2") && text.contains("reads version 1"),
+        text.contains("version 3") && text.contains("reads version 2"),
         "{text}"
     );
     assert!(IdentityStore::open_read_only(&path).is_err());
     // No table is dropped and no backup exists.
-    assert!(!backup_path(&path, 2).exists());
+    assert!(!backup_path(&path, 3).exists());
     let db = Connection::open(&path).unwrap();
     let n: i64 = db
         .query_row("SELECT count(*) FROM entity", [], |r| r.get(0))
@@ -247,15 +247,15 @@ fn a_missing_migration_step_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.identity.db");
     drop(open(&path));
-    // Version 1 to version 2 has no step in the real list.
+    // Version 2 to version 3 has no step in an empty list.
     let text = error_text(IdentityStore::open_with(
         &path,
         &IdentityOptions::default(),
-        2,
+        3,
         &[],
     ));
     assert!(
-        text.contains("no migration from identity store version 1"),
+        text.contains("no migration from identity store version 2"),
         "{text}"
     );
 }
@@ -559,10 +559,17 @@ fn id_sources() {
 
 /// The SHA-256 of each shipped identity DDL, by version. Add an entry with a migration when
 /// `IDENTITY_DDL` changes. Never edit an old entry.
-const IDENTITY_DDL_HISTORY: &[(i32, &str)] = &[(
-    1,
-    "2b75755fb17a0d9d8c1ac8e0820b42ffbd719e6d5de6577386d39f38ffc26458",
-)];
+const IDENTITY_DDL_HISTORY: &[(i32, &str)] = &[
+    (
+        1,
+        "2b75755fb17a0d9d8c1ac8e0820b42ffbd719e6d5de6577386d39f38ffc26458",
+    ),
+    // Version 2 changed the heading locator keys, not the tables.
+    (
+        2,
+        "2b75755fb17a0d9d8c1ac8e0820b42ffbd719e6d5de6577386d39f38ffc26458",
+    ),
+];
 
 #[test]
 fn the_identity_ddl_hash_follows_the_version() {
@@ -579,8 +586,8 @@ fn the_identity_ddl_hash_follows_the_version() {
     );
     assert_eq!(
         crate::identity::MIGRATIONS.len() as i32,
-        IDENTITY_VERSION - 1,
-        "each version after the first needs one migration"
+        IDENTITY_VERSION,
+        "entry n changes version n to version n + 1: each version needs one entry"
     );
 }
 

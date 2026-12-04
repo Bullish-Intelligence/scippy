@@ -20,7 +20,7 @@ use crate::schema::storage;
 /// Marks a database file as a Scippy identity store. The bytes spell "SCID".
 pub(crate) const IDENTITY_APPLICATION_ID: i32 = 0x5343_4944;
 /// The identity store format version that this code reads and writes.
-pub const IDENTITY_VERSION: i32 = 1;
+pub const IDENTITY_VERSION: i32 = 2;
 /// A locator history holds the newest entries only. Seq 0 is the current locator.
 pub(crate) const LOCATOR_HISTORY: usize = 16;
 /// The separator of the display names in `Locator::container`.
@@ -71,8 +71,9 @@ const META_BOUND_INPUT_DIGEST: &str = "bound_input_digest";
 pub(crate) type Migration = fn(&Transaction<'_>) -> Result<(), ScippyError>;
 
 /// The forward migrations. Entry `n` changes version `n` to version `n + 1`.
-/// The list is empty: no format older than version 1 exists.
-pub(crate) const MIGRATIONS: &[Migration] = &[];
+/// Entry 0 refuses: no format older than version 1 exists. Entry 1 rewrites the heading locators
+/// to the version 2 encoding (`migrate.rs`).
+pub(crate) const MIGRATIONS: &[Migration] = &[migrate::no_version_0, migrate::heading_locators_v2];
 
 /// The default path of the identity store: `<db dir>/<db stem>.identity.db`.
 pub fn default_identity_path(db: &Path) -> PathBuf {
@@ -424,6 +425,7 @@ pub struct Annotation {
     pub snapshot: String,
 }
 
+mod migrate;
 mod ops;
 
 pub use ops::{

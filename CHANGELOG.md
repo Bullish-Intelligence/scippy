@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Heading locators use a length-prefixed encoding: `h2:<n>:<len>:<ancestor>…<len>:<text>#<ordinal>`. Before, `A/B > C` and `A > B > C` had the same locator, so the second heading got no entity. The identity store moves to version 2. The first command that writes a version 1 store copies it to `<name>.bak-v1`, then rewrites each heading locator and veto in one transaction. Entity ids and annotations do not change. A row that the migration cannot parse keeps its key and gets an `ambiguous` outcome. A read command on a version 1 store still reports `identity-schema-mismatch`. To roll back, restore the `.bak-v1` copy with the previous scippy.
+
+
 ### Fixed
 
 - `scippy metalayer export` accepts a file with no module site. A project-root `__init__.py` has no module symbol, and `scippy index` accepts it, but the export failed with the error kind `export-module`. A document now has zero or one module site, and two module sites still give `export-module`. A site of any kind may have `container: null`, which means the document root. A `container` that is not null must still name an enclosing site of the same file.

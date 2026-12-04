@@ -136,7 +136,7 @@ fn the_envelope_has_no_revision() {
     ]);
     let envelope: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(envelope["format_version"], 1);
-    assert_eq!(envelope["identity"]["version"], 1);
+    assert_eq!(envelope["identity"]["version"], 2);
     assert_eq!(envelope["identity"]["bound_input_digest"], "digest-2");
     assert!(envelope.get("revision").is_none());
 }

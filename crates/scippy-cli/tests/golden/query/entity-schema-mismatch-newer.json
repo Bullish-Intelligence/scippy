@@ -8,6 +8,6 @@
   "ok": false,
   "error": {
     "kind": "identity-schema-mismatch",
-    "message": "the identity store has format version 99, but this build reads version 1; use a newer scippy"
+    "message": "the identity store has format version 99, but this build reads version 2; use a newer scippy"
   }
 }
