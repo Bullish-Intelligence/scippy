@@ -343,7 +343,7 @@ pub(crate) struct Capture {
 
 impl Capture {
     /// Add the facts that a later part of the run captured.
-    pub(crate) fn absorb(&mut self, other: Capture) {
+    pub(crate) fn merge(&mut self, other: Capture) {
         self.references.extend(other.references);
         self.edges.extend(other.edges);
     }

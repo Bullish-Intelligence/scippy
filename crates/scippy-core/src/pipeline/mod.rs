@@ -11,6 +11,7 @@ mod identities;
 mod inputs;
 mod load;
 mod memory;
+mod merge;
 mod native;
 mod parallel;
 mod run;
@@ -22,6 +23,8 @@ pub use run::{PreparedWorkspace, analyze};
 pub use stagelog::{Mark, StageLog};
 
 use crate::IndexRequest;
+use crate::bindings::ResolveMemo;
+use crate::cache::CacheGate;
 use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
@@ -96,8 +99,8 @@ struct Declared {
     decl: Option<DeclRecord>,
 }
 
-/// What the index of one pack shares with the run: the pack, its files, and the run outputs
-/// that the pack adds to.
+/// What one pack reads: the pack, its files, and the inputs that the run shares. The pack
+/// changes none of it. The pack writes only its [`PackOutput`].
 struct PackRun<'a> {
     pack: &'a dyn LanguagePack,
     /// The configuration of the pack, read once before discovery.
@@ -107,17 +110,32 @@ struct PackRun<'a> {
     files: &'a [&'a FoundFile],
     store: &'a SourceStore,
     request: &'a IndexRequest,
-    report: &'a mut IndexReport,
-    trace: &'a mut Vec<String>,
-    capture: Option<&'a mut Capture>,
 }
 
-/// What one pack gives back: its documents and the external symbols that they reference.
-struct PackIndex {
+/// What one pack gives back. The pack owns all of it. The run merges the outputs of the packs in
+/// registry order. See [`merge::merge_outputs`].
+#[derive(Default)]
+struct PackOutput {
     documents: Vec<Document>,
     /// Documents of a native pack that only define symbols. See [`NativeDocument::stub`].
     stubs: Vec<Document>,
+    /// The external symbols that the documents reference.
     external_symbols: BTreeMap<SymbolId, SymbolInfo>,
+    /// The diagnostics, the losses, and the counters of the pack.
+    report: IndexReport,
+    /// The trace lines of the pack, when the request asks for a trace.
+    trace: Vec<String>,
+    /// The references and the edges that the snapshot records.
+    capture: Capture,
+}
+
+/// The services that the packs of one run share: the graph cache gate and the stored resolve
+/// memo. Their counters are not facts of a pack, so a [`PackOutput`] does not hold them.
+struct Services {
+    cache: Arc<CacheGate>,
+    /// The memo that lives in the graph cache file. `None` when the run has no cache, the
+    /// request carries a memo of a session, or the user turned the memo off.
+    stored_memo: Option<ResolveMemo>,
 }
 
 /// Prepare every enabled pack for the project at `root`, in the order of `languages`.

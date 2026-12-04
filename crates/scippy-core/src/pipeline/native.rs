@@ -4,7 +4,7 @@ use super::finish::Finisher;
 use super::identities::{assign_identities, identity_builder};
 use super::load::read_source;
 use super::stagelog::StageLog;
-use super::{Doc, PackIndex, PackRun, SCHEME};
+use super::{Doc, PackOutput, PackRun, SCHEME};
 use crate::bindings::Place;
 use crate::emit::SymbolInfo;
 use crate::error::ScippyError;
@@ -30,10 +30,10 @@ use std::sync::Arc;
 /// identities, and builds the documents. The path rules of Stack Graphs have nothing to act on,
 /// because a native reference has no paths. The shared outcome function decides each reference.
 pub(super) fn index_native_pack(
-    run: &mut PackRun,
+    run: &PackRun,
     native: &dyn NativeAnalysis,
     all_files: &[ProjectFile],
-) -> Result<PackIndex, ScippyError> {
+) -> Result<PackOutput, ScippyError> {
     let PackRun {
         pack,
         prepared,
@@ -43,12 +43,13 @@ pub(super) fn index_native_pack(
         request,
         ..
     } = *run;
+    let mut pack_out = PackOutput::default();
     let mut stages = StageLog::new();
     // Read the files that the pack accepts.
     let mark = stages.start();
     let mut sources: Vec<NativeSource> = Vec::with_capacity(files.len());
     for file in files {
-        if let Some(text) = read_source(store, file, run.report) {
+        if let Some(text) = read_source(store, file, &mut pack_out.report) {
             sources.push(NativeSource {
                 path: file.path.clone(),
                 text,
@@ -63,11 +64,12 @@ pub(super) fn index_native_pack(
         sources: &sources,
     });
     stages.add("analyze", mark);
-    run.report.diagnostics.extend(output.diagnostics);
-    run.report.losses.extend(output.losses);
-    if let Some(capture) = run.capture.as_deref_mut() {
-        capture.edges.extend(output.links.iter().map(link_edge));
-    }
+    pack_out.report.diagnostics.extend(output.diagnostics);
+    pack_out.report.losses.extend(output.losses);
+    pack_out
+        .capture
+        .edges
+        .extend(output.links.iter().map(link_edge));
     let model = native.project_model(root);
 
     let package = model.package().unwrap_or_else(|| native.default_package());
@@ -94,7 +96,7 @@ pub(super) fn index_native_pack(
         };
         doc.declared = assign_identities(&*model, &mut builder, &doc)?;
         join_outlines(&mut doc, native_doc);
-        run.report.declarations += doc.declared.len();
+        pack_out.report.declarations += doc.declared.len();
         for d in &doc.declared {
             index.insert_scoped(
                 d.fact.anchor.clone(),
@@ -110,7 +112,7 @@ pub(super) fn index_native_pack(
 
     // The symbols that no document declares. A reference to one of them is external.
     let (externals, virtual_anchors) =
-        declare_virtual(&output.virtual_symbols, &mut index, run.report)?;
+        declare_virtual(&output.virtual_symbols, &mut index, &mut pack_out.report)?;
 
     // Stage E: reconcile. Stage G: build the documents.
     let mark = stages.start();
@@ -120,7 +122,7 @@ pub(super) fn index_native_pack(
     for (doc, native_doc) in docs {
         let targeting = Targeting::new(&*model, Vec::new());
         let reconciled = reconcile_native(&index, &virtual_anchors, native_doc, &targeting);
-        finisher.account(run, &doc, &reconciled);
+        finisher.account(request, &mut pack_out, &doc, &reconciled);
         let built = finisher.build(doc, &reconciled, native_doc.stub);
         if native_doc.stub {
             stubs.push(built);
@@ -130,11 +132,10 @@ pub(super) fn index_native_pack(
     }
     stages.add("reconcile_build", mark);
     stages.print(&format!("native-{}", pack.id()));
-    Ok(PackIndex {
-        documents: out,
-        stubs,
-        external_symbols: finisher.into_referenced(),
-    })
+    pack_out.documents = out;
+    pack_out.stubs = stubs;
+    pack_out.external_symbols = finisher.into_referenced();
+    Ok(pack_out)
 }
 
 /// The facts of a native document: its module, its declarations, and its reads.

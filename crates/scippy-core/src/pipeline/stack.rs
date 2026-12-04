@@ -8,10 +8,10 @@ use super::memory::{MemoryMeter, shard_estimate};
 use super::parallel::load_parallel;
 use super::shard::{dependency_closure, shard_groups, shard_of};
 use super::stagelog::StageLog;
-use super::{Doc, PackIndex, PackRun};
+use super::{Doc, PackOutput, PackRun};
 mod reuse;
 use crate::IndexRequest;
-use crate::bindings::{BindingEngine, CompiledRules, RawBinding, ResolveMemo};
+use crate::bindings::{BindingEngine, CompiledRules, RawBinding};
 use crate::cache::CacheGate;
 use crate::error::ScippyError;
 use crate::extract::{Extractor, SourceAnchor};
@@ -31,13 +31,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub(super) fn index_pack(
-    run: &mut PackRun,
+    run: &PackRun,
     analysis: &dyn Analysis,
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
     aliases: &[DependencyAlias],
     cache: &Arc<CacheGate>,
-) -> Result<PackIndex, ScippyError> {
+) -> Result<PackOutput, ScippyError> {
     let PackRun {
         pack,
         prepared,
@@ -47,24 +47,7 @@ pub(super) fn index_pack(
         request,
         ..
     } = *run;
-    // A run with a graph cache keeps the resolve memo in the cache file. It is the same memo
-    // as the memo of a session, so the output does not change.
-    let stored_memo = request
-        .memo
-        .is_none()
-        .then(|| ResolveMemo::persistent_for(request))
-        .flatten();
-    let with_memo;
-    let request = match &stored_memo {
-        Some(memo) => {
-            with_memo = IndexRequest {
-                memo: Some(memo.clone()),
-                ..request.clone()
-            };
-            &with_memo
-        }
-        None => request,
-    };
+    let mut pack_out = PackOutput::default();
     let paths: Vec<ProjectRelativePath> = files.iter().map(|f| f.path.clone()).collect();
     let (manifests, problems) = analysis
         .manifest_name()
@@ -74,8 +57,8 @@ pub(super) fn index_pack(
         .into_iter()
         .chain(analysis.input_problems(root, &paths, &manifests))
     {
-        run.report.diagnostics.push(diagnostic);
-        run.report.losses.push(loss);
+        pack_out.report.diagnostics.push(diagnostic);
+        pack_out.report.losses.push(loss);
     }
     let model = analysis.project_model(root, &paths, &manifests);
     // One extractor for each dialect. The first one is the primary dialect.
@@ -182,14 +165,11 @@ pub(super) fn index_pack(
             out
         },
     );
-    if let Some(memo) = &stored_memo {
-        run.report.memo_runs.extend(memo.take_runs());
-    }
-    run.report.graph_cache_enabled = request.graph_cache.is_some();
-    run.report.root_reuse_enabled = reuse_roots;
+    pack_out.report.graph_cache_enabled = request.graph_cache.is_some();
+    pack_out.report.root_reuse_enabled = reuse_roots;
     let mut stages = StageLog::new();
     let mark = stages.start();
-    let (mut docs, mut by_document) = merge_shard_outputs(results, run.report)?;
+    let (mut docs, mut by_document) = merge_shard_outputs(results, &mut pack_out.report)?;
     stages.add("merge_shards", mark);
     // Stage F: assign identities.
     let package = model
@@ -198,12 +178,24 @@ pub(super) fn index_pack(
     let mut builder = identity_builder(request, package);
     let mut index = DeclarationIndex::default();
     let mark = stages.start();
-    declare_documents(&mut docs, &*model, &mut builder, run.report, &mut index)?;
+    declare_documents(
+        &mut docs,
+        &*model,
+        &mut builder,
+        &mut pack_out.report,
+        &mut index,
+    )?;
     stages.add("identities", mark);
 
     // The declarations of external assets, such as the builtins.
     let mark = stages.start();
-    let externals = declare_external(&extractors[0], analysis, &*model, run.report, &mut index);
+    let externals = declare_external(
+        &extractors[0],
+        analysis,
+        &*model,
+        &mut pack_out.report,
+        &mut index,
+    );
     stages.add("externals", mark);
 
     // A binding name takes the target of its reference. It joins as a module-like binding.
@@ -252,12 +244,7 @@ pub(super) fn index_pack(
         let reconciled = reconcile(&index, bindings, &members, &keywords, &targeting);
         stages.add("reconcile", mark);
         let mark = stages.start();
-        record_inheritance(
-            &doc,
-            &reconciled,
-            &mut inheritance,
-            run.capture.as_deref_mut(),
-        );
+        record_inheritance(&doc, &reconciled, &mut inheritance, &mut pack_out.capture);
         for d in doc.declared.iter().filter(|d| is_method(d)) {
             method_documents.insert(d.symbol.clone(), staged.len());
         }
@@ -279,7 +266,7 @@ pub(super) fn index_pack(
             .map_or((None, None), |(file, range)| {
                 (Some(file.clone()), Some(*range))
             });
-        run.report.diagnostics.push(Diagnostic {
+        pack_out.report.diagnostics.push(Diagnostic {
             severity: Severity::Warning,
             stage: Stage::Reconcile,
             file,
@@ -300,7 +287,7 @@ pub(super) fn index_pack(
         mark_unions(&mut reconciled, &inheritance);
         stages.add("mark_unions", mark);
         let mark = stages.start();
-        finisher.account(run, &doc, &reconciled);
+        finisher.account(request, &mut pack_out, &doc, &reconciled);
         stages.add("account", mark);
         let mark = stages.start();
         out.push(finisher.build(doc, &reconciled, false));
@@ -319,11 +306,9 @@ pub(super) fn index_pack(
     }
     stages.add("overrides", mark);
     stages.print(pack.id());
-    Ok(PackIndex {
-        documents: out,
-        stubs: Vec::new(),
-        external_symbols: finisher.into_referenced(),
-    })
+    pack_out.documents = out;
+    pack_out.external_symbols = finisher.into_referenced();
+    Ok(pack_out)
 }
 
 /// The raw bindings of the references of each document.

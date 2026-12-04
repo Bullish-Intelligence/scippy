@@ -232,7 +232,7 @@ pub struct IndexReport {
 impl IndexReport {
     /// Add the counts and the lists of a report that a later part of the run made. The lists
     /// of `other` come after the lists of `self`.
-    pub(crate) fn absorb(&mut self, other: IndexReport) {
+    pub(crate) fn merge(&mut self, other: IndexReport) {
         // The pattern names every field, so a new field fails to compile until it is merged.
         let IndexReport {
             graph_cache_enabled,
