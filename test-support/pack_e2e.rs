@@ -21,6 +21,7 @@ fn index_to_file(
     packs: &[&dyn LanguagePack],
 ) -> Result<IndexReport, ScippyError> {
     let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    result.write_trace()?;
     write_scip(&request.output, &result.encode_scip()?)?;
     Ok(result.into_report())
 }

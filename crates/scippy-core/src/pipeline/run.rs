@@ -22,8 +22,6 @@ use crate::result::AnalysisResult;
 use crate::snapshot::{AnalysisInput, Capture, RunContext};
 use crate::source::SourceStore;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -165,13 +163,16 @@ impl<'a> PreparedWorkspace<'a> {
 /// caller. An error that prevents a meaningful result stays an error. `memo` is the resolve
 /// memo of a [`Session`](crate::Session). A plain run passes `None`.
 ///
-/// The function writes the trace file when the request names one. It writes no other output.
+/// The function writes no output file. A run that names a trace file keeps the trace lines in
+/// the result. [`AnalysisResult::write_trace`] writes them: call it after the strictness check
+/// passes, so that a refused run writes no file. The graph cache and the stored memo are caches,
+/// not output: a refused run can update them.
 pub fn analyze(
     workspace: &PreparedWorkspace<'_>,
     memo: Option<&ResolveMemo>,
 ) -> Result<AnalysisResult, ScippyError> {
-    let Collected { result, trace } = collect(workspace, memo)?;
-    write_trace(&workspace.request, trace)?;
+    let Collected { mut result, trace } = collect(workspace, memo)?;
+    result.keep_trace(workspace.request.trace.clone(), trace);
     Ok(result)
 }
 
@@ -553,21 +554,4 @@ fn complete_lost_files(
     }
     report.lost_files.sort_by(|a, b| a.path.cmp(&b.path));
     report.lost_files.dedup_by(|b, a| a.path == b.path);
-}
-
-/// Write the trace file, one sorted line for each reference, when the request asks for it.
-fn write_trace(request: &IndexRequest, mut trace: Vec<String>) -> Result<(), ScippyError> {
-    let Some(path) = &request.trace else {
-        return Ok(());
-    };
-    trace.sort();
-    let io = |source| ScippyError::Io {
-        path: path.clone(),
-        source,
-    };
-    let mut file = File::create(path).map_err(io)?;
-    for line in trace {
-        writeln!(file, "{line}").map_err(io)?;
-    }
-    Ok(())
 }

@@ -518,3 +518,47 @@ mod lister {
         assert_eq!(root_pairs.len(), 3, "{root_pairs:?}");
     }
 }
+
+/// A refusal writes no output file. The trace file is output. The graph cache is a cache: a
+/// refused run can fill it.
+#[test]
+fn a_refused_run_writes_no_trace_file_and_a_passing_run_writes_it() {
+    use scippy_metalayer::{Strictness, index_and_publish};
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let gone = base.join("no-such-folder");
+    let v = vault(&root_table("gone", &gone, "walk"));
+    write(
+        &v.root,
+        "m.py",
+        "def f():\n    return 1\n\n\ndef g():\n    return f()\n",
+    );
+    let trace = base.join("trace.tsv");
+    fs::write(&trace, "old trace\n").unwrap();
+    let cache = base.join("graph-cache.sqlite");
+    let mut request = IndexRequest::new(&v.root, v.base.join("index.scip"));
+    request.trace = Some(trace.clone());
+    request.graph_cache = Some(cache.clone());
+    let packs: [&dyn scippy_core::LanguagePack; 2] = [&PythonPack, &LociPack];
+
+    // The strict run refuses: the root is lost. The old trace stays, and so does the absence of
+    // the SCIP file.
+    let refused = index_and_publish(&request, &packs, &Strictness::Run, None);
+    assert!(refused.is_err());
+    assert_eq!(fs::read_to_string(&trace).unwrap(), "old trace\n");
+    assert!(!request.output.exists());
+
+    // The same run with no trace file of its own does not create one.
+    fs::remove_file(&trace).unwrap();
+    assert!(index_and_publish(&request, &packs, &Strictness::Run, None).is_err());
+    assert!(!trace.exists());
+
+    // The graph cache is not output. The refused runs filled it.
+    assert!(cache.exists());
+
+    // A run that passes writes the trace.
+    let passed = index_and_publish(&request, &packs, &Strictness::Off, None);
+    assert!(passed.is_ok());
+    assert!(!fs::read_to_string(&trace).unwrap().is_empty());
+    assert!(request.output.exists());
+}

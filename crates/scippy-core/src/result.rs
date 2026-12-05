@@ -59,6 +59,9 @@ pub struct AnalysisResult {
     /// The counters and the timings of the run. They are not part of the result: they stay out
     /// of its equality and out of the publish key.
     report: IndexReport,
+    /// The trace file and its lines, when the request names a trace file. The result keeps them
+    /// until [`AnalysisResult::write_trace`] writes them. They are not part of the result.
+    trace: Option<(PathBuf, Vec<String>)>,
 }
 
 /// Every field of an [`AnalysisResult`] that a publication depends on, with the flags that the
@@ -188,6 +191,7 @@ impl AnalysisResult {
             root_mode: context.root_mode,
             support_inputs: context.support_inputs,
             report,
+            trace: None,
         }
     }
 
@@ -271,6 +275,33 @@ impl AnalysisResult {
         &self.support_inputs
     }
 
+    pub(crate) fn keep_trace(&mut self, path: Option<PathBuf>, lines: Vec<String>) {
+        self.trace = path.map(|path| (path, lines));
+    }
+
+    /// Write the trace file of the request, one sorted line for each reference. It does nothing
+    /// when the request names no trace file.
+    ///
+    /// A trace file is output. A caller that checks strictness calls this after the check
+    /// passes, so a refused run does not create or overwrite the file.
+    pub fn write_trace(&self) -> Result<(), ScippyError> {
+        use std::io::Write;
+        let Some((path, lines)) = &self.trace else {
+            return Ok(());
+        };
+        let mut lines = lines.clone();
+        lines.sort();
+        let io = |source| ScippyError::Io {
+            path: path.clone(),
+            source,
+        };
+        let mut file = std::fs::File::create(path).map_err(io)?;
+        for line in lines {
+            writeln!(file, "{line}").map_err(io)?;
+        }
+        Ok(())
+    }
+
     /// The counters and the timings of the run. They are not part of the result.
     pub fn report(&self) -> &IndexReport {
         &self.report
@@ -298,6 +329,7 @@ impl AnalysisResult {
             root_mode,
             support_inputs,
             report: _,
+            trace: _,
         } = self;
         AnalysisParts {
             documents,
@@ -366,6 +398,7 @@ impl PartialEq for AnalysisResult {
             root_mode,
             support_inputs,
             report: _,
+            trace: _,
         } = self;
         *documents == other.documents
             && *lost_files == other.lost_files
@@ -477,6 +510,7 @@ mod support {
                 root_mode: RootMode::All,
                 support_inputs: Vec::new(),
                 report: IndexReport::default(),
+                trace: None,
             }
         }
 

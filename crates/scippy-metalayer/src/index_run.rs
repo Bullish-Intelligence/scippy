@@ -109,6 +109,8 @@ pub fn index_and_publish(
     }
     let strict_scope = strictness.selection(&result);
     stages.add("strict_check", mark);
+    // The trace file is output. It comes after the check, so a refusal never writes it.
+    result.write_trace()?;
     // Encode once. The publisher and the file writer share the bytes.
     let mark = stages.start();
     let scip = result.encode_scip()?;
