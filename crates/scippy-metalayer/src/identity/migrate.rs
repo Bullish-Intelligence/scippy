@@ -93,6 +93,52 @@ fn flag_ambiguous(tx: &Transaction<'_>, entity_id: &str, since: &str) -> Result<
     Ok(())
 }
 
+/// Rewrite the candidates of each ambiguous heading outcome with the translation of the locator
+/// keys.
+///
+/// An old key that two locator rows hold with different new keys gives both new keys. A candidate
+/// that no locator row translates keeps its old key. No later step can bind it, and the entity
+/// stays `ambiguous` for review, as for any other row that the migration cannot translate.
+fn translate_candidates(
+    tx: &Transaction<'_>,
+    translation: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<(), ScippyError> {
+    let rows: Vec<(String, String)> = {
+        let mut statement = tx
+            .prepare(
+                "SELECT o.entity_id, o.candidates FROM outcome o JOIN entity e ON e.id = o.entity_id
+                 WHERE e.kind = 'heading' AND o.outcome = 'ambiguous' AND o.candidates IS NOT NULL
+                 ORDER BY o.entity_id",
+            )
+            .map_err(storage)?;
+        let found = statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(storage)?;
+        found.collect::<Result<_, _>>().map_err(storage)?
+    };
+    for (entity_id, text) in rows {
+        let old: Vec<String> = serde_json::from_str(&text)
+            .map_err(|e| ScippyError::Storage(format!("bad candidates: {e}")))?;
+        let mut new: BTreeSet<String> = BTreeSet::new();
+        for key in old {
+            match translation.get(&key) {
+                Some(keys) => new.extend(keys.iter().cloned()),
+                None => {
+                    new.insert(key);
+                }
+            }
+        }
+        let text = serde_json::to_string(&new.into_iter().collect::<Vec<_>>())
+            .map_err(|e| ScippyError::Storage(format!("bad candidates: {e}")))?;
+        tx.execute(
+            "UPDATE outcome SET candidates = ?2 WHERE entity_id = ?1",
+            params![entity_id, text],
+        )
+        .map_err(storage)?;
+    }
+    Ok(())
+}
+
 /// The migration of entry 0: no store of version 0 has data to keep.
 pub(crate) fn no_version_0(_: &Transaction<'_>) -> Result<(), ScippyError> {
     Err(ScippyError::Storage(
@@ -142,6 +188,11 @@ pub(crate) fn heading_locators_v2(tx: &Transaction<'_>) -> Result<(), ScippyErro
             None => flag_ambiguous(tx, &row.entity_id, &row.input_digest)?,
         }
     }
+
+    // Translate the candidates of the ambiguous headings. A candidate is the key of an item of the
+    // note, and an entity of that item holds the key as its locator. The locators are rewritten,
+    // so the candidate follows the same translation as a locator key.
+    translate_candidates(tx, &translation)?;
 
     // Translate the vetoes of the headings.
     let vetoes: Vec<(String, String)> = {

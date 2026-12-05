@@ -383,3 +383,135 @@ fn the_locator_encoding_is_the_one_of_concept_10_2() {
     // The length counts bytes.
     assert_eq!(heading_suffix(&[], "é", 0), "h2:0:2:é#0");
 }
+
+/// A version 1 copy where `Other > Item` of `repeat.md` is `ambiguous` between the first two
+/// `Item` headings of `Repeat`. The candidates hold the version 1 keys of those headings, as
+/// scippy 0.6.1 wrote them. The candidates have no annotation, so `accept` can bind them.
+/// The result is the path, the ambiguous entity, and the two candidate entities.
+fn ambiguous_v1() -> (tempfile::TempDir, PathBuf, String, [String; 2]) {
+    let (dir, path) = v1_copy();
+    let ambiguous = heading(&path, "Item", "Other");
+    let first = query::<String>(
+        &path,
+        "SELECT e.id FROM entity e JOIN locator l ON l.entity_id = e.id
+         WHERE l.container = 'Repeat' AND l.name = 'Item' AND l.key LIKE '%#0'",
+    )
+    .remove(0);
+    let second = query::<String>(
+        &path,
+        "SELECT e.id FROM entity e JOIN locator l ON l.entity_id = e.id
+         WHERE l.container = 'Repeat' AND l.name = 'Item' AND l.key LIKE '%#1'",
+    )
+    .remove(0);
+    let candidates = serde_json::to_string(&[key_of(&path, &first), key_of(&path, &second)])
+        .unwrap()
+        .replace('\'', "''");
+    execute(
+        &path,
+        &format!(
+            "INSERT INTO outcome (entity_id, outcome, tier, candidates, since_digest)
+             VALUES ('{ambiguous}', 'ambiguous', 'M5', '{candidates}', 'old');
+             DELETE FROM annotation WHERE entity_id IN ('{first}', '{second}');"
+        ),
+    );
+    (dir, path, ambiguous, [first, second])
+}
+
+fn candidates_of(path: &Path, id: &str) -> Vec<String> {
+    let text = query::<String>(
+        path,
+        &format!("SELECT candidates FROM outcome WHERE entity_id = '{id}'"),
+    )
+    .remove(0);
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn the_migration_rewrites_the_candidates_of_an_ambiguous_heading() {
+    let (_dir, path, ambiguous, [first, second]) = ambiguous_v1();
+    let note = parent_of(&path, &first);
+    let _ = open(&path);
+    // The candidates are the version 2 keys that the locators of the two headings now hold. The
+    // outcome stays `ambiguous`.
+    let mut expected = vec![key_of(&path, &first), key_of(&path, &second)];
+    expected.sort();
+    assert_eq!(
+        expected,
+        [
+            v2_key(&note, &["Repeat"], "Item", 0),
+            v2_key(&note, &["Repeat"], "Item", 1)
+        ]
+    );
+    assert_eq!(candidates_of(&path, &ambiguous), expected);
+    let outcome: Vec<String> = query(
+        &path,
+        &format!("SELECT outcome FROM outcome WHERE entity_id = '{ambiguous}'"),
+    );
+    assert_eq!(outcome, ["ambiguous"]);
+}
+
+#[test]
+fn a_candidate_that_no_locator_translates_keeps_its_key_and_the_outcome_stays_ambiguous() {
+    let (_dir, path, ambiguous, [first, _]) = ambiguous_v1();
+    let note = parent_of(&path, &first);
+    let stray = format!("{note}/Repeat/Missing#0");
+    execute(
+        &path,
+        &format!(
+            "UPDATE outcome SET candidates = json_insert(candidates, '$[#]', '{stray}')
+             WHERE entity_id = '{ambiguous}'"
+        ),
+    );
+    let _ = open(&path);
+    let found = candidates_of(&path, &ambiguous);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(found.contains(&stray));
+    assert!(found.contains(&v2_key(&note, &["Repeat"], "Item", 0)));
+}
+
+#[test]
+fn accept_with_a_version_2_candidate_key_binds_it() {
+    let (_dir, path, ambiguous, [first, _]) = ambiguous_v1();
+    let note = parent_of(&path, &first);
+    let mut store = open(&path);
+    let key = v2_key(&note, &["Repeat"], "Item", 0);
+    let old = v2_key(&note, &["Other"], "Item", 0);
+    let result = store.accept(&ambiguous, Some(&key)).unwrap();
+    assert_eq!(result.entity_id, ambiguous);
+    drop(store);
+    // The entity takes the locator of the candidate, and the outcome is gone.
+    assert_eq!(key_of(&path, &ambiguous), key);
+    assert_ne!(key, old);
+    assert!(candidates_gone(&path, &ambiguous));
+}
+
+fn candidates_gone(path: &Path, id: &str) -> bool {
+    query::<String>(
+        path,
+        &format!("SELECT entity_id FROM outcome WHERE entity_id = '{id}'"),
+    )
+    .is_empty()
+}
+
+#[test]
+fn reject_of_a_migrated_ambiguous_entity_writes_version_2_vetoes() {
+    let (_dir, path, ambiguous, [first, second]) = ambiguous_v1();
+    let note = parent_of(&path, &first);
+    let mut store = open(&path);
+    let vetoed = store.reject(&ambiguous).unwrap();
+    drop(store);
+    let expected = vec![
+        v2_key(&note, &["Repeat"], "Item", 0),
+        v2_key(&note, &["Repeat"], "Item", 1),
+    ];
+    let mut vetoed_sorted = vetoed;
+    vetoed_sorted.sort();
+    assert_eq!(vetoed_sorted, expected);
+    let mut rows: Vec<String> = query(
+        &path,
+        &format!("SELECT key FROM veto WHERE entity_id = '{ambiguous}'"),
+    );
+    rows.sort();
+    assert_eq!(rows, expected);
+    let _ = second;
+}
