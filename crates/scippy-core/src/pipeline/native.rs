@@ -58,14 +58,14 @@ pub(super) fn index_native_pack(
     }
     stages.add("read_sources", mark);
     let mark = stages.start();
-    let output = prepared.analyze(&NativeInput {
+    let mut output = prepared.analyze(&NativeInput {
         root,
         files: all_files,
         sources: &sources,
     });
     stages.add("analyze", mark);
+    pack_out.report.losses.extend(output.take_losses());
     pack_out.report.diagnostics.extend(output.diagnostics);
-    pack_out.report.losses.extend(output.losses);
     pack_out
         .capture
         .edges

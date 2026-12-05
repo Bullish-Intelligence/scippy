@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ScippyError;
 use crate::language::{ExtraFile, ProjectFile};
-use crate::loss::InputLoss;
+use crate::loss::{InputLoss, InputProblem};
 use crate::report::{Diagnostic, LostFile, Severity, Stage};
 
 /// What the walker needs from a language pack: the name and the file test.
@@ -258,8 +258,13 @@ impl Walk<'_> {
             Ok(entries) => entries,
             Err(e) => {
                 let file = (!prefix.is_empty()).then(|| prefix.trim_end_matches('/').to_string());
-                self.lose_folder(prefix, "unreadable-directory");
-                self.warn(Severity::Error, "unreadable-directory", file, e.to_string());
+                self.lose_folder(
+                    Severity::Error,
+                    "unreadable-directory",
+                    prefix,
+                    file,
+                    e.to_string(),
+                );
                 return;
             }
         };
@@ -297,10 +302,10 @@ impl Walk<'_> {
                     Some(n) => self.directory(&path, &format!("{prefix}{n}/"), owner),
                     None => {
                         self.found.files_skipped += 1;
-                        self.lose_folder(prefix, "non-utf8-path");
-                        self.warn(
+                        self.lose_folder(
                             Severity::Warning,
                             "non-utf8-path",
+                            prefix,
                             None,
                             format!("skipped directory with a non-UTF-8 name: {name:?}"),
                         );
@@ -318,12 +323,15 @@ impl Walk<'_> {
                 if let (Some(n), false) = (utf8, accepting.is_empty()) {
                     self.found.files_skipped += 1;
                     let pack = (accepting.len() == 1).then(|| self.languages[accepting[0]].id());
-                    self.lose(format!("{prefix}{n}"), pack, None, "symlink-skipped");
-                    self.warn(
-                        Severity::Warning,
+                    self.lose_file(
+                        format!("{prefix}{n}"),
+                        pack,
+                        None,
                         "symlink-skipped",
-                        Some(format!("{prefix}{n}")),
-                        "symbolic links are not indexed".to_string(),
+                        Some((
+                            Severity::Warning,
+                            "symbolic links are not indexed".to_string(),
+                        )),
                     );
                 }
                 continue;
@@ -349,10 +357,10 @@ impl Walk<'_> {
             }
             let Some(n) = utf8 else {
                 self.found.files_skipped += 1;
-                self.lose_folder(prefix, "non-utf8-path");
-                self.warn(
+                self.lose_folder(
                     Severity::Warning,
                     "non-utf8-path",
+                    prefix,
                     None,
                     format!("skipped file with a non-UTF-8 name: {name:?}"),
                 );
@@ -363,8 +371,13 @@ impl Walk<'_> {
                 Ok(relative) => relative,
                 Err(e) => {
                     self.found.files_skipped += 1;
-                    self.lose_folder(prefix, "invalid-path");
-                    self.warn(Severity::Warning, "invalid-path", None, e.to_string());
+                    self.lose_folder(
+                        Severity::Warning,
+                        "invalid-path",
+                        prefix,
+                        None,
+                        e.to_string(),
+                    );
                     continue;
                 }
             };
@@ -399,67 +412,64 @@ impl Walk<'_> {
         if accepting.len() > 1 {
             self.found.files_skipped += 1;
             let ids: Vec<_> = accepting.iter().map(|&i| self.languages[i].id()).collect();
-            self.lose(
+            self.lose_file(
                 relative.as_str().to_owned(),
                 None,
                 real.as_deref(),
                 "ambiguous-language",
-            );
-            self.warn(
-                Severity::Error,
-                "ambiguous-language",
-                Some(relative.as_str().to_string()),
-                format!("claimed by more than one language pack: {}", ids.join(", ")),
+                Some((
+                    Severity::Error,
+                    format!("claimed by more than one language pack: {}", ids.join(", ")),
+                )),
             );
             return;
         }
         let pack = Some(self.languages[accepting[0]].id());
         if size > self.limits.max_file_bytes {
             self.found.files_skipped += 1;
-            self.lose(
+            self.lose_file(
                 relative.as_str().to_owned(),
                 pack,
                 real.as_deref(),
                 "file-too-large",
-            );
-            self.warn(
-                Severity::Warning,
-                "file-too-large",
-                Some(relative.as_str().to_string()),
-                format!(
-                    "skipped: {size} bytes exceed the limit of {} bytes",
-                    self.limits.max_file_bytes
-                ),
+                Some((
+                    Severity::Warning,
+                    format!(
+                        "skipped: {size} bytes exceed the limit of {} bytes",
+                        self.limits.max_file_bytes
+                    ),
+                )),
             );
             return;
         }
         if self.limit_reached {
             self.found.files_skipped += 1;
-            self.lose(
+            // The diagnostic of the first file that hit the limit already says that every later
+            // file is lost.
+            self.lose_file(
                 relative.as_str().to_owned(),
                 pack,
                 real.as_deref(),
                 "input-limit-reached",
+                None,
             );
             return;
         }
         if self.total_bytes + size > self.limits.max_total_bytes {
             self.limit_reached = true;
             self.found.files_skipped += 1;
-            self.lose(
+            self.lose_file(
                 relative.as_str().to_owned(),
                 pack,
                 real.as_deref(),
                 "input-limit-reached",
-            );
-            self.warn(
-                Severity::Error,
-                "input-limit-reached",
-                Some(relative.as_str().to_string()),
-                format!(
-                    "skipped this file and every later file: the total input would exceed {} bytes",
-                    self.limits.max_total_bytes
-                ),
+                Some((
+                    Severity::Error,
+                    format!(
+                        "skipped this file and every later file: the total input would exceed {} bytes",
+                        self.limits.max_total_bytes
+                    ),
+                )),
             );
             return;
         }
@@ -471,14 +481,27 @@ impl Walk<'_> {
         });
     }
 
-    /// Record a skipped file that has a valid path.
-    fn lose(
+    /// Record a skipped file that has a valid path, and the diagnostic that reports it. The
+    /// code of the diagnostic is the reason. `warning` is `None` only for a file that an earlier
+    /// diagnostic covers.
+    fn lose_file(
         &mut self,
         path: String,
         pack: Option<&'static str>,
         real: Option<&Path>,
         reason: &'static str,
+        warning: Option<(Severity, String)>,
     ) {
+        if let Some((severity, message)) = warning {
+            self.found.diagnostics.push(Diagnostic {
+                severity,
+                stage: Stage::Discover,
+                file: Some(path.clone()),
+                range: None,
+                code: reason,
+                message,
+            });
+        }
         self.found.lost.push(LostFile {
             path,
             pack: pack.map(str::to_owned),
@@ -489,29 +512,21 @@ impl Walk<'_> {
     }
 
     /// Record input that the walker lost below the folder `prefix` (`""` for the project root,
-    /// else a path that ends in `/`). The loss lies at the folder. It lies in the run when the
-    /// folder is not a valid project path.
-    fn lose_folder(&mut self, prefix: &str, reason: &str) {
-        self.found
-            .losses
-            .push(InputLoss::at_text(prefix.trim_end_matches('/'), reason));
-    }
-
-    fn warn(
+    /// else a path that ends in `/`), and the diagnostic that reports it. The loss lies at the
+    /// folder. It lies in the run when the folder is not a valid project path.
+    fn lose_folder(
         &mut self,
         severity: Severity,
         code: &'static str,
+        prefix: &str,
         file: Option<String>,
         message: String,
     ) {
-        self.found.diagnostics.push(Diagnostic {
-            severity,
-            stage: Stage::Discover,
-            file,
-            range: None,
-            code,
-            message,
-        });
+        let scope = InputLoss::at_text(prefix.trim_end_matches('/'), code).scope;
+        let (diagnostic, loss) =
+            InputProblem::new(severity, Stage::Discover, code, scope, file, message).into_parts();
+        self.found.diagnostics.push(diagnostic);
+        self.found.losses.push(loss);
     }
 }
 

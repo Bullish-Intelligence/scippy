@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::identity::{Descriptor, Package};
-use crate::loss::InputLoss;
+use crate::loss::{InputLoss, InputProblem};
 use crate::project::{InputLimits, ProjectRelativePath};
 use crate::report::Diagnostic;
 
@@ -310,13 +310,6 @@ pub struct Manifest {
     /// An alias names the root that a dependency name means, even when other roots share the
     /// name. A pack matches the name in the form that it uses for dependency names.
     pub aliases: Vec<(String, String)>,
-}
-
-/// Input that a pack cannot use: the diagnostic that reports it and the loss that it causes.
-#[derive(Clone, Debug)]
-pub struct InputProblem {
-    pub diagnostic: Diagnostic,
-    pub loss: InputLoss,
 }
 
 /// A project file that is not source code and still shapes name resolution.
@@ -656,7 +649,30 @@ pub struct ExtraFiles {
     /// the engine before the next folder. The peak memory then follows the largest folder.
     pub shards: Vec<ProjectRelativePath>,
     /// The input that the pack lost while it listed the files, such as a root that it cannot list.
-    pub losses: Vec<InputLoss>,
+    /// [`ExtraFiles::lose`] is the only way to add one: the loss and its diagnostic go together.
+    losses: Vec<InputLoss>,
+}
+
+impl ExtraFiles {
+    /// No file and no loss, and the virtual folders `shards`.
+    pub fn with_shards(shards: Vec<ProjectRelativePath>) -> Self {
+        Self {
+            shards,
+            ..Self::default()
+        }
+    }
+
+    /// Record input that the pack lost while it listed the files. The diagnostic and the loss
+    /// of `problem` both go into the result.
+    pub fn lose(&mut self, problem: InputProblem) {
+        let (diagnostic, loss) = problem.into_parts();
+        self.diagnostics.push(diagnostic);
+        self.losses.push(loss);
+    }
+
+    pub(crate) fn take_losses(&mut self) -> Vec<InputLoss> {
+        std::mem::take(&mut self.losses)
+    }
 }
 
 /// How a pack changes the walk of the project.
@@ -820,7 +836,22 @@ pub struct NativeOutput {
     pub virtual_symbols: Vec<VirtualSymbol>,
     pub diagnostics: Vec<Diagnostic>,
     /// The input that the pack lost, such as a note over its size limit.
-    pub losses: Vec<InputLoss>,
+    /// [`NativeOutput::lose`] is the only way to add one: the loss and its diagnostic go together.
+    losses: Vec<InputLoss>,
+}
+
+impl NativeOutput {
+    /// Record input that the pack lost. The diagnostic and the loss of `problem` both go into
+    /// the output.
+    pub fn lose(&mut self, problem: InputProblem) {
+        let (diagnostic, loss) = problem.into_parts();
+        self.diagnostics.push(diagnostic);
+        self.losses.push(loss);
+    }
+
+    pub(crate) fn take_losses(&mut self) -> Vec<InputLoss> {
+        std::mem::take(&mut self.losses)
+    }
 }
 
 /// A pack that reads its own files and resolves its own references.

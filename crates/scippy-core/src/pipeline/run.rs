@@ -95,11 +95,11 @@ impl<'a> PreparedWorkspace<'a> {
                 continue;
             }
             let mark = stages.start();
-            let extra = pack.extra_files();
+            let mut extra = pack.extra_files();
             stages.add("extra_files", mark);
+            extra_losses.extend(extra.take_losses());
             extra_files.extend(extra.files);
             extra_diagnostics.extend(extra.diagnostics);
-            extra_losses.extend(extra.losses);
             aliases.extend(extra.aliases);
             roots.extend(extra.shards.iter().cloned());
             // A links-only run indexes no root, so no pack with a binding engine gets a shard.

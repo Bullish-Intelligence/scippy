@@ -95,10 +95,11 @@ use std::sync::{Mutex, OnceLock};
 
 use scippy_core::{
     DeclKind, Descriptor, Diagnostic, Engine, ExternalIdentity, ExtraFile, ExtraFiles, Identity,
-    IdentityFamily, InputLimits, InputLoss, LanguagePack, NativeAnalysis, NativeDeclaration,
-    NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference, NativeTarget, Package,
-    PrepareError, PreparedPack, ProjectFile, ProjectModel, ProjectRelativePath, Reach,
-    ReferenceRole, RootMode, Scope, Severity, Stage, SymbolKind, VirtualSymbol, WalkRules,
+    IdentityFamily, InputLimits, InputLoss, InputProblem, LanguagePack, NativeAnalysis,
+    NativeDeclaration, NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference,
+    NativeTarget, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
+    ProjectRelativePath, Reach, ReferenceRole, RootMode, Scope, Severity, Stage, SymbolKind,
+    VirtualSymbol, WalkRules,
 };
 
 pub use config::{GlobSet, Settings};
@@ -200,30 +201,45 @@ impl PreparedPack for Prepared {
         stages.add("listing", mark);
         stages.print("loci-extra-files");
         // Each root is a repository of its own. Only notes link across roots.
-        let mut extra = ExtraFiles {
-            shards: settings
+        let mut extra = ExtraFiles::with_shards(
+            settings
                 .roots
                 .iter()
                 .filter_map(|r| ProjectRelativePath::new(&r.name).ok())
                 .collect(),
-            ..ExtraFiles::default()
-        };
+        );
         for (name, code) in &listing.diagnostics {
             let code = if *code == "root_unavailable" {
                 "root-unavailable"
             } else {
                 "root-list-failed"
             };
-            extra.diagnostics.push(Diagnostic {
-                severity: Severity::Warning,
-                stage: Stage::Discover,
-                file: None,
-                range: None,
-                code,
-                message: format!("the root {name} lists no files"),
-            });
             // The files of the root are lost. A valid empty root has no diagnostic.
-            extra.losses.push(InputLoss::at_text(name, code));
+            extra.lose(InputProblem::new(
+                Severity::Warning,
+                Stage::Discover,
+                code,
+                InputLoss::at_text(name, code).scope,
+                None,
+                format!("the root {name} lists no files"),
+            ));
+        }
+        // What a lister dropped inside a root: a folder that it cannot read, a name that it
+        // cannot use, a file that it cannot read.
+        for problem in &listing.problems {
+            extra.lose(problem.clone());
+        }
+        // A note over every cap. The core never sees it, so the pack reports it. A note that
+        // is smaller than the cap of the walker has its report in `analyze`.
+        let walker_cap = vault_walker_cap(settings);
+        for (path, size, cap) in listing.skipped.iter().filter(|(_, s, _)| *s > walker_cap) {
+            extra.lose(InputProblem::at(
+                Severity::Warning,
+                Stage::Discover,
+                "file-too-large",
+                path,
+                format!("skipped: {size} bytes exceed the limit of {cap} bytes"),
+            ));
         }
         // A root inside another root is legal. Each file that both list stays in the inner root.
         for overlap in &listing.overlaps {
@@ -284,14 +300,6 @@ impl PreparedPack for Prepared {
         let settings = &self.settings;
         let mut output = NativeOutput::default();
         let mut stages = scippy_core::StageLog::new();
-        let warn = |code, message: String| Diagnostic {
-            severity: Severity::Warning,
-            stage: Stage::Discover,
-            file: None,
-            range: None,
-            code,
-            message,
-        };
         let in_root = |path: &str| {
             path.split_once('/')
                 .is_some_and(|(head, _)| settings.roots.iter().any(|r| r.name == head))
@@ -309,16 +317,13 @@ impl PreparedPack for Prepared {
         let walker_cap = vault_walker_cap(settings);
         for (path, size, cap) in classified.skipped.iter() {
             if *size <= walker_cap {
-                output.diagnostics.push(Diagnostic {
-                    file: Some(path.clone()),
-                    ..warn(
-                        "file-too-large",
-                        format!("skipped: {size} bytes exceed the limit of {cap} bytes"),
-                    )
-                });
-                output
-                    .losses
-                    .push(InputLoss::at_text(path, "file-too-large"));
+                output.lose(InputProblem::at(
+                    Severity::Warning,
+                    Stage::Discover,
+                    "file-too-large",
+                    path,
+                    format!("skipped: {size} bytes exceed the limit of {cap} bytes"),
+                ));
             }
         }
         let wanted: HashSet<&str> = classified

@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scippy_core::{
     DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexReport, IndexRequest, InputLoss,
-    LanguagePack, LossScope, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput,
-    NativeOutput, Package, PrepareError, PreparedPack, PreparedWorkspace, ProjectModel,
-    ProjectRelativePath, Reach, RootMode, ScippyError, Scope, Severity, Stage, SymbolKind, analyze,
-    write_scip,
+    InputProblem, LanguagePack, LossScope, NativeAnalysis, NativeDeclaration, NativeDocument,
+    NativeInput, NativeOutput, Package, PrepareError, PreparedPack, PreparedWorkspace,
+    ProjectModel, ProjectRelativePath, Reach, RootMode, ScippyError, Scope, Severity, Stage,
+    SymbolKind, analyze, write_scip,
 };
 
 /// Analyze, encode, and write the SCIP file: what a publication does without a database.
@@ -34,7 +34,7 @@ struct Probe {
     fail: bool,
     prepared: Arc<AtomicUsize>,
     diagnostic: Option<Diagnostic>,
-    losses: Vec<InputLoss>,
+    problem: Option<InputProblem>,
 }
 
 impl Probe {
@@ -44,7 +44,7 @@ impl Probe {
             fail: false,
             prepared: Arc::default(),
             diagnostic: None,
-            losses: Vec::new(),
+            problem: None,
         }
     }
 }
@@ -108,7 +108,7 @@ impl LanguagePack for Probe {
         }
         Ok(Box::new(Prepared {
             diagnostic: self.diagnostic.clone(),
-            losses: self.losses.clone(),
+            problem: self.problem.clone(),
         }))
     }
 }
@@ -128,7 +128,7 @@ impl NativeAnalysis for Probe {
 
 struct Prepared {
     diagnostic: Option<Diagnostic>,
-    losses: Vec<InputLoss>,
+    problem: Option<InputProblem>,
 }
 
 impl PreparedPack for Prepared {
@@ -153,7 +153,9 @@ impl PreparedPack for Prepared {
             });
         }
         out.diagnostics.extend(self.diagnostic.clone());
-        out.losses.extend(self.losses.clone());
+        if let Some(problem) = self.problem.clone() {
+            out.lose(problem);
+        }
         out
     }
 }
@@ -257,10 +259,15 @@ fn an_error_with_no_producer_record_still_makes_the_input_incomplete() {
 
 #[test]
 fn a_producer_record_explains_its_error() {
-    // The record and the diagnostic name the same path and the same code.
+    // One constructor makes the record and the diagnostic: they name the same path and code.
     let pack = Probe {
-        diagnostic: Some(error("probe-failure", Some("n.txt"))),
-        losses: vec![InputLoss::at_text("n.txt", "probe-failure")],
+        problem: Some(InputProblem::at(
+            Severity::Error,
+            Stage::Discover,
+            "probe-failure",
+            "n.txt",
+            "the probe reports an error".to_string(),
+        )),
         ..Probe::new()
     };
     let snapshot = snapshot_of(&pack);

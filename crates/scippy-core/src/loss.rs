@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::project::ProjectRelativePath;
+use crate::report::{Diagnostic, Severity, Stage};
 
 /// Where a loss lies.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -27,6 +28,77 @@ pub struct InputLoss {
     pub scope: LossScope,
     /// A stable code, such as the code of the diagnostic that reports the loss.
     pub reason: String,
+}
+
+/// Input that a producer lost: the loss record and its diagnostic, made together.
+///
+/// This is the one constructor of a lost input. A producer gives it to a sink (`lose` of the
+/// walker, of the report, of `ExtraFiles`, or of `NativeOutput`). A sink has no way to take a
+/// loss record without its diagnostic, so no producer can emit one without the other. The
+/// record and the diagnostic share the code: the code of the diagnostic is the reason of the
+/// loss.
+#[derive(Clone, Debug)]
+pub struct InputProblem {
+    diagnostic: Diagnostic,
+    loss: InputLoss,
+}
+
+impl InputProblem {
+    /// A lost input with the loss at `scope` and a diagnostic of `code` at `file`.
+    ///
+    /// `file` is the path that the diagnostic names. It can differ from the scope: the loss of
+    /// a name that a producer cannot use lies at the parent folder, and the diagnostic has no
+    /// path.
+    pub fn new(
+        severity: Severity,
+        stage: Stage,
+        code: &'static str,
+        scope: LossScope,
+        file: Option<String>,
+        message: String,
+    ) -> Self {
+        Self {
+            diagnostic: Diagnostic {
+                severity,
+                stage,
+                file,
+                range: None,
+                code,
+                message,
+            },
+            loss: InputLoss {
+                scope,
+                reason: code.to_owned(),
+            },
+        }
+    }
+
+    /// A lost input at `path`: the loss and the diagnostic name the same path. The loss lies in
+    /// the run when `path` is not a valid project path.
+    pub fn at(
+        severity: Severity,
+        stage: Stage,
+        code: &'static str,
+        path: &str,
+        message: String,
+    ) -> Self {
+        let scope = InputLoss::at_text(path, code).scope;
+        Self::new(severity, stage, code, scope, Some(path.to_owned()), message)
+    }
+
+    /// The diagnostic that reports the loss.
+    pub fn diagnostic(&self) -> &Diagnostic {
+        &self.diagnostic
+    }
+
+    /// The loss record.
+    pub fn loss(&self) -> &InputLoss {
+        &self.loss
+    }
+
+    pub(crate) fn into_parts(self) -> (Diagnostic, InputLoss) {
+        (self.diagnostic, self.loss)
+    }
 }
 
 /// The reason of the loss that the result constructor adds for an error diagnostic that no

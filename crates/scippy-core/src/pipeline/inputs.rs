@@ -1,11 +1,9 @@
 //! The manifests and the support files of a run.
 
-use crate::language::{
-    DependencyAlias, ExtraFile, InputProblem, LanguagePack, Manifest, PreparedPack,
-};
-use crate::loss::InputLoss;
+use crate::language::{DependencyAlias, ExtraFile, LanguagePack, Manifest, PreparedPack};
+use crate::loss::InputProblem;
 use crate::project::ProjectRelativePath;
-use crate::report::{Diagnostic, Severity, Stage};
+use crate::report::{Severity, Stage};
 use crate::snapshot::AnalysisInput;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -139,17 +137,13 @@ pub(super) fn read_manifests(
             }),
             // A folder with no manifest is normal.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => problems.push(InputProblem {
-                loss: InputLoss::at_text(&virtual_path, "manifest-error"),
-                diagnostic: Diagnostic {
-                    severity: Severity::Warning,
-                    stage: Stage::Discover,
-                    file: Some(virtual_path),
-                    range: None,
-                    code: "manifest-error",
-                    message: format!("ignored: the manifest cannot be read: {e}"),
-                },
-            }),
+            Err(e) => problems.push(InputProblem::at(
+                Severity::Warning,
+                Stage::Discover,
+                "manifest-error",
+                &virtual_path,
+                format!("ignored: the manifest cannot be read: {e}"),
+            )),
         }
     }
     (manifests, problems)

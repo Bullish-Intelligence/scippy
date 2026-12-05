@@ -129,10 +129,10 @@
 use std::path::Path;
 
 use scippy_core::{
-    Analysis, BindingRules, Builtins, DeclKind, Descriptor, Diagnostic, Dialect, ExtractionSpec,
-    HierarchyFailure, Identity, InputLoss, InputProblem, LanguagePack, Manifest, Package,
-    PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, RootMode,
-    Scope, Severity, Stage, SupportFile, SymbolKind,
+    Analysis, BindingRules, Builtins, DeclKind, Descriptor, Dialect, ExtractionSpec,
+    HierarchyFailure, Identity, InputProblem, LanguagePack, Manifest, Package, PrepareError,
+    PreparedPack, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, RootMode, Scope,
+    Severity, Stage, SupportFile, SymbolKind,
 };
 use tree_sitter_stack_graphs::FileAnalyzer;
 use tree_sitter_stack_graphs_typescript as rules;
@@ -380,17 +380,13 @@ impl Analysis for TypeScriptPack {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
             Err(e) => format!("ignored: tsconfig.json cannot be read: {e}"),
         };
-        vec![InputProblem {
-            diagnostic: Diagnostic {
-                severity: Severity::Warning,
-                stage: Stage::Discover,
-                file: Some("tsconfig.json".to_string()),
-                range: None,
-                code: "support-file-error",
-                message,
-            },
-            loss: InputLoss::at_text("tsconfig.json", "support-file-error"),
-        }]
+        vec![InputProblem::at(
+            Severity::Warning,
+            Stage::Discover,
+            "support-file-error",
+            "tsconfig.json",
+            message,
+        )]
     }
 
     fn project_model(

@@ -220,7 +220,8 @@ pub struct IndexReport {
     pub lost_files: Vec<LostFile>,
     /// The input that producers lost and that no lost file row records, such as a manifest that
     /// does not parse or a root that the pack cannot list. The snapshot adds the lost files.
-    pub losses: Vec<crate::loss::InputLoss>,
+    /// Only [`IndexReport::lose`] adds one, so each loss has its diagnostic.
+    pub(crate) losses: Vec<crate::loss::InputLoss>,
     /// The indexed files whose content on disk differs, at the end of the run, from the content
     /// that the run read once and indexed. The facts of such a file stay. Sorted by path.
     pub stale_files: Vec<String>,
@@ -311,6 +312,14 @@ impl IndexReport {
         self.losses.extend(losses);
         self.stale_files.extend(stale_files);
         self.memo_runs.extend(memo_runs);
+    }
+
+    /// Record input that a producer lost. The diagnostic and the loss of `problem` both go into
+    /// the report.
+    pub fn lose(&mut self, problem: crate::loss::InputProblem) {
+        let (diagnostic, loss) = problem.into_parts();
+        self.diagnostics.push(diagnostic);
+        self.losses.push(loss);
     }
 
     /// The number of references that kept their earlier result, over all memo runs.

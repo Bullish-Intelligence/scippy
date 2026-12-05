@@ -173,7 +173,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use scippy_core::{
-    Analysis, BindingRules, DeclKind, Descriptor, Diagnostic, ExternalIdentity, ExtractionSpec,
+    Analysis, BindingRules, DeclKind, Descriptor, ExternalIdentity, ExtractionSpec,
     HierarchyFailure, Identity, InputLoss, InputProblem, LanguagePack, Manifest, Package,
     ProjectModel, ProjectRelativePath, Reach, ReferenceKind, Scope, Severity, Stage, SymbolKind,
 };
@@ -290,35 +290,20 @@ impl Analysis for PythonPack {
         manifests: &[Manifest],
     ) -> Vec<InputProblem> {
         let paths: Vec<&str> = files.iter().map(ProjectRelativePath::as_str).collect();
-        let problem = |file: Option<String>, loss: InputLoss, code, message| InputProblem {
-            diagnostic: Diagnostic {
-                severity: Severity::Warning,
-                stage: Stage::Discover,
-                file,
-                range: None,
-                code,
-                message,
-            },
-            loss,
+        let manifest_path = |folder: &str| match folder {
+            "" => "pyproject.toml".to_string(),
+            folder => format!("{folder}/pyproject.toml"),
         };
         let mut out = Vec::new();
         let mut projects = Vec::new();
         for manifest in manifests {
             match Project::from_manifest(manifest, &paths) {
                 Some(project) => projects.push(project),
-                None => out.push(problem(
-                    Some(match manifest.folder.as_str() {
-                        "" => "pyproject.toml".to_string(),
-                        folder => format!("{folder}/pyproject.toml"),
-                    }),
-                    InputLoss::at_text(
-                        &match manifest.folder.as_str() {
-                            "" => "pyproject.toml".to_string(),
-                            folder => format!("{folder}/pyproject.toml"),
-                        },
-                        "manifest-error",
-                    ),
+                None => out.push(InputProblem::at(
+                    Severity::Warning,
+                    Stage::Discover,
                     "manifest-error",
+                    &manifest_path(&manifest.folder),
                     "ignored: the manifest is not valid TOML".to_string(),
                 )),
             }
@@ -330,15 +315,14 @@ impl Analysis for PythonPack {
                 if owners.len() > 1 {
                     // The diagnostic names the manifest of the declaring root, so that a
                     // selection can tell whether it applies.
-                    out.push(problem(
-                        Some(match project.folder.as_str() {
-                            "" => "pyproject.toml".to_string(),
-                            folder => format!("{folder}/pyproject.toml"),
-                        }),
+                    out.push(InputProblem::new(
+                        Severity::Warning,
+                        Stage::Discover,
+                        "root-name-collision",
                         // The links of the declaring root are lost. The project root has no
                         // path of its own: its loss lies in the run.
-                        InputLoss::at_text(&project.folder, "root-name-collision"),
-                        "root-name-collision",
+                        InputLoss::at_text(&project.folder, "root-name-collision").scope,
+                        Some(manifest_path(&project.folder)),
                         format!(
                             "the dependency {name} of {:?} names more than one root: {}. \
                              Add a dependency alias for it to the vault",

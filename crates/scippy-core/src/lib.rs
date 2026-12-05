@@ -51,12 +51,14 @@ pub use identity::{Descriptor, Package};
 pub use language::{
     Analysis, BindingRules, Builtins, DeclKind, DependencyAlias, Dialect, Engine, ExternalAsset,
     ExternalIdentity, ExtraFile, ExtraFiles, ExtractionSpec, HierarchyFailure, Identity,
-    IdentityFamily, InputProblem, LanguagePack, Manifest, NativeAnalysis, NativeDeclaration,
-    NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference, NativeSource,
-    NativeTarget, PrepareError, PreparedPack, ProjectFile, ProjectModel, Reach, ReferenceKind,
-    ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
+    IdentityFamily, LanguagePack, Manifest, NativeAnalysis, NativeDeclaration, NativeDocument,
+    NativeInput, NativeLink, NativeOutput, NativeReference, NativeSource, NativeTarget,
+    PrepareError, PreparedPack, ProjectFile, ProjectModel, Reach, ReferenceKind, ReferenceRole,
+    RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
 };
-pub use loss::{InputLoss, LossScope, UNCLASSIFIED_ERROR, input_complete, lost_inside};
+pub use loss::{
+    InputLoss, InputProblem, LossScope, UNCLASSIFIED_ERROR, input_complete, lost_inside,
+};
 /// The stage timers, for the other crates of the workspace. They print only when
 /// `SCIPPY_SHARD_LOG` is set.
 #[doc(hidden)]

@@ -18,9 +18,9 @@ use crate::extract::{Extractor, SourceAnchor};
 use crate::identity::{IdentityBuilder, SymbolId};
 use crate::inherit::Inheritance;
 use crate::language::{
-    Analysis, DeclKind, DependencyAlias, ExtraFile, InputProblem, LanguagePack, ProjectModel, Scope,
+    Analysis, DeclKind, DependencyAlias, ExtraFile, LanguagePack, ProjectModel, Scope,
 };
-use crate::loss::InputLoss;
+use crate::loss::InputProblem;
 use crate::project::{FoundFile, ProjectRelativePath};
 use crate::reconcile::{DeclarationIndex, Reconciled, Targeting, reconcile};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
@@ -53,12 +53,11 @@ pub(super) fn index_pack(
         .manifest_name()
         .map(|name| read_manifests(root, name, shards, extra_files, aliases))
         .unwrap_or_default();
-    for InputProblem { diagnostic, loss } in problems
+    for problem in problems
         .into_iter()
         .chain(analysis.input_problems(root, &paths, &manifests))
     {
-        pack_out.report.diagnostics.push(diagnostic);
-        pack_out.report.losses.push(loss);
+        pack_out.report.lose(problem);
     }
     let model = analysis.project_model(root, &paths, &manifests);
     // One extractor for each dialect. The first one is the primary dialect.
@@ -542,17 +541,13 @@ fn build_shard(
             continue;
         }
         if let Err(failure) = engine.add_support_file(&support, &sources) {
-            report
-                .losses
-                .push(InputLoss::at(support.path.clone(), "support-file-error"));
-            report.diagnostics.push(Diagnostic {
-                severity: Severity::Warning,
-                stage: Stage::Bind,
-                file: Some(support.path.as_str().to_string()),
-                range: None,
-                code: "support-file-error",
-                message: format!("ignored: {}", failure.message),
-            });
+            report.lose(InputProblem::at(
+                Severity::Warning,
+                Stage::Bind,
+                "support-file-error",
+                support.path.as_str(),
+                format!("ignored: {}", failure.message),
+            ));
         }
     }
     report.graph_cache_hits = engine.cache_hits;

@@ -12,6 +12,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use scippy_core::{InputLoss, InputProblem, ProjectRelativePath, Severity, Stage};
+
 use crate::config::GlobSet;
 use crate::policy::{IdTemplate, expand_user, read_limited};
 use crate::text::{casefold, py_strip};
@@ -485,10 +487,10 @@ fn drop_shared_files(roots: &[RootSpec], listings: &mut [RootListing], overlaps:
     // of a file is the folder and the path in the root.
     let bases: Vec<PathBuf> = roots.iter().map(|r| safe_resolve(&r.base())).collect();
     let rel_of = |root: usize, vault_path: &str| -> PathBuf {
+        // The path of a lost folder can be the root name itself.
         let rel = vault_path
             .strip_prefix(roots[root].name.as_str())
-            .and_then(|r| r.strip_prefix('/'))
-            .unwrap_or(vault_path);
+            .map_or(vault_path, |r| r.strip_prefix('/').unwrap_or(r));
         bases[root].join(rel)
     };
     let depth = |root: usize| bases[root].components().count();
@@ -500,7 +502,9 @@ fn drop_shared_files(roots: &[RootSpec], listings: &mut [RootListing], overlaps:
             .iter()
             .chain(&l.link_targets)
             .map(|(p, _)| p)
-            .chain(l.skipped.iter().map(|(p, _, _)| p));
+            .chain(l.skipped.iter().map(|(p, _, _)| p))
+            .map(String::as_str)
+            .chain(l.problems.iter().filter_map(|p| p.loss().path()));
         for path in paths {
             let real = rel_of(i, path);
             match owner.get(&real) {
@@ -517,6 +521,7 @@ fn drop_shared_files(roots: &[RootSpec], listings: &mut [RootListing], overlaps:
         l.sources.retain(|(p, _)| keep(p));
         l.link_targets.retain(|(p, _)| keep(p));
         l.skipped.retain(|(p, _, _)| keep(p));
+        l.problems.retain(|p| p.loss().path().is_none_or(keep));
     }
 }
 
@@ -583,10 +588,38 @@ pub struct RootListing {
     /// The notes and claimed files over the size cap, dropped from every tier.
     /// `(vault path, size, cap)`.
     pub skipped: Vec<(String, u64, u64)>,
+    /// The input that the lister dropped for a reason other than a size cap. Each is a lost
+    /// input with the same code and scope as the one of the vault walker.
+    pub problems: Vec<InputProblem>,
+}
+
+/// A name that a lister found: the path below the root. A path that is not UTF-8 holds its
+/// lossy text, so that the filters of the root can apply, and the second item is the folder
+/// that holds it: the longest prefix of whole components that is UTF-8.
+type Name = (String, Option<String>);
+
+/// A lister fault below a root folder: a folder that it cannot read, or a name that it cannot use.
+struct Fault {
+    code: &'static str,
+    /// The folder, below the root, where the fault lies. The root itself is `""`.
+    folder: String,
+    message: String,
+}
+
+/// The lossy text of the longest prefix of whole components of `parent` that is valid UTF-8.
+fn utf8_folder(parent: &[u8]) -> String {
+    let mut folder = Vec::new();
+    for part in parent.split(|&b| b == b'/') {
+        match std::str::from_utf8(part) {
+            Ok(part) if !part.is_empty() => folder.push(part.to_string()),
+            _ => break,
+        }
+    }
+    folder.join("/")
 }
 
 /// The tracked paths of a git root, sorted, or `None` when `git` fails.
-fn git_names(base: &Path, untracked: bool) -> Option<Vec<String>> {
+fn git_names(base: &Path, untracked: bool) -> Option<Vec<Name>> {
     let mut command = Command::new("git");
     command
         .args(["-c", "core.fsmonitor=false", "-C"])
@@ -599,31 +632,73 @@ fn git_names(base: &Path, untracked: bool) -> Option<Vec<String>> {
     if !output.status.success() {
         return None;
     }
-    let names: BTreeSet<String> = output
+    let names: BTreeSet<Vec<u8>> = output
         .stdout
         .split(|&b| b == 0)
         .filter(|n| !n.is_empty())
-        .filter_map(|n| std::str::from_utf8(n).ok().map(str::to_string))
+        .map(<[u8]>::to_vec)
         .collect();
-    Some(names.into_iter().collect())
+    let names = names
+        .into_iter()
+        .map(|n| match String::from_utf8(n) {
+            Ok(name) => (name, None),
+            Err(e) => {
+                let bytes = e.into_bytes();
+                let parent = bytes
+                    .iter()
+                    .rposition(|&b| b == b'/')
+                    .map_or(&[][..], |i| &bytes[..i]);
+                (
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                    Some(utf8_folder(parent)),
+                )
+            }
+        })
+        .collect();
+    Some(names)
 }
 
 /// The paths of a walk root. A folder link is not entered. A file link is listed and dropped later.
-fn walk_names(spec: &RootSpec, base: &Path) -> Vec<String> {
+/// The second result holds each folder that the walk cannot read or cannot name.
+fn walk_names(spec: &RootSpec, base: &Path) -> (Vec<Name>, Vec<Fault>) {
     let exclude = GlobSet::new(&spec.exclude);
     let mut names = Vec::new();
+    let mut faults = Vec::new();
     let mut stack = vec![(base.to_path_buf(), String::new())];
     while let Some((dir, key)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                faults.push(Fault {
+                    code: "unreadable-directory",
+                    folder: key,
+                    message: e.to_string(),
+                });
+                continue;
+            }
         };
         let mut dirs: Vec<(String, PathBuf)> = Vec::new();
-        let mut files: Vec<String> = Vec::new();
+        let mut files: Vec<Name> = Vec::new();
         for entry in entries.flatten() {
+            let is_dir = std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                if is_dir {
+                    faults.push(Fault {
+                        code: "non-utf8-path",
+                        folder: key.clone(),
+                        message: format!(
+                            "skipped directory with a non-UTF-8 name: {:?}",
+                            entry.file_name()
+                        ),
+                    });
+                } else {
+                    files.push((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        Some(key.clone()),
+                    ));
+                }
                 continue;
             };
-            let is_dir = std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
             if is_dir {
                 let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
                 let rel = if key.is_empty() {
@@ -635,23 +710,24 @@ fn walk_names(spec: &RootSpec, base: &Path) -> Vec<String> {
                     dirs.push((rel, entry.path()));
                 }
             } else {
-                files.push(name);
+                files.push((name, None));
             }
         }
         files.sort();
-        for name in files {
-            names.push(if key.is_empty() {
+        for (name, parent) in files {
+            let rel = if key.is_empty() {
                 name
             } else {
                 format!("{key}/{name}")
-            });
+            };
+            names.push((rel, parent));
         }
         dirs.sort();
         for (rel, path) in dirs.into_iter().rev() {
             stack.push((path, rel));
         }
     }
-    names
+    (names, faults)
 }
 
 fn is_lock_or_vendor(spec: &RootSpec, rel: &str) -> bool {
@@ -668,20 +744,64 @@ fn is_lock_or_vendor(spec: &RootSpec, rel: &str) -> bool {
             .any(|p| spec.exclude_dirs.iter().any(|d| d == p))
 }
 
-/// True when the first bytes of a file hold a NUL byte, or the file cannot be read.
-fn proves_binary(path: &Path) -> Option<bool> {
+/// True when the first bytes of a file hold a NUL byte. The error says why the read failed.
+fn proves_binary(path: &Path) -> Result<bool, std::io::Error> {
     use std::io::Read;
     let mut buffer = vec![0u8; BINARY_SNIFF_BYTES];
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(path)?;
     let mut filled = 0;
     while filled < buffer.len() {
-        match file.read(&mut buffer[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(_) => return None,
+        match file.read(&mut buffer[filled..])? {
+            0 => break,
+            n => filled += n,
         }
     }
-    Some(buffer[..filled].contains(&0))
+    Ok(buffer[..filled].contains(&0))
+}
+
+/// The vault path of a folder or a file below the root `spec`. The root itself is `""`.
+fn vault_path_of(spec: &RootSpec, rel: &str) -> String {
+    if rel.is_empty() {
+        spec.name.clone()
+    } else {
+        format!("{}/{rel}", spec.name)
+    }
+}
+
+/// The parent folder of a path below a root, `""` for the root itself.
+fn parent_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// Why a lister dropped a name. The code and the scope are the ones of the vault walker.
+fn fault_problem(spec: &RootSpec, fault: Fault) -> InputProblem {
+    let folder = vault_path_of(spec, &fault.folder);
+    // A folder that cannot be read names itself. A name that cannot be used lies in its parent.
+    let file = (fault.code == "unreadable-directory").then(|| folder.clone());
+    let severity = if file.is_some() {
+        Severity::Error
+    } else {
+        Severity::Warning
+    };
+    InputProblem::new(
+        severity,
+        Stage::Discover,
+        fault.code,
+        InputLoss::at_text(&folder, fault.code).scope,
+        file,
+        fault.message,
+    )
+}
+
+/// A file that the lister cannot read: the loss lies at the file.
+fn unreadable_file(vault_path: &str, e: &std::io::Error) -> InputProblem {
+    InputProblem::at(
+        Severity::Warning,
+        Stage::Discover,
+        "unreadable-file",
+        vault_path,
+        format!("skipped: {e}"),
+    )
 }
 
 /// List one root. It never fails for a missing folder or a failed `git`.
@@ -698,11 +818,14 @@ pub fn list_root(
         out.diagnostic = Some("root_unavailable");
         return out;
     }
-    let names = if spec.git {
-        git_names(&base, spec.untracked)
+    let (names, faults) = if spec.git {
+        (git_names(&base, spec.untracked), Vec::new())
     } else {
-        Some(walk_names(spec, &base))
+        let (names, faults) = walk_names(spec, &base);
+        (Some(names), faults)
     };
+    out.problems
+        .extend(faults.into_iter().map(|f| fault_problem(spec, f)));
     let Some(names) = names else {
         out.diagnostic = Some("root_list_failed");
         return out;
@@ -716,14 +839,8 @@ pub fn list_root(
         .collect();
     let root_claims = GlobSet::new(&root_claims);
     let has_root_claims = !root_claims.is_empty();
-    for rel in names {
-        if rel.contains('\\') || rel.contains('\n') {
-            continue;
-        }
+    for (rel, non_utf8_folder) in names {
         let vault_path = format!("{}/{rel}", spec.name);
-        if vault_path.split('/').any(|p| p.is_empty() || p == "..") {
-            continue;
-        }
         if !include.is_match(&rel) || exclude.is_match(&rel) {
             continue;
         }
@@ -733,17 +850,55 @@ pub fn list_root(
         if is_lock_or_vendor(spec, &rel) {
             continue;
         }
-        let full = base.join(&rel);
-        let Ok(meta) = std::fs::symlink_metadata(&full) else {
+        let is_note = rel.to_lowercase().ends_with(".md");
+        let vault_claimed = !vault_claims.is_empty() && vault_claims.is_match(&vault_path);
+        let root_claimed = has_root_claims && root_claims.is_match(&rel);
+        let tier_one = is_note || vault_claimed || root_claimed;
+        // A name that no tier-1 file can have is not input of the vault: the vault walker
+        // reports a name only when a pack accepts the file.
+        let unusable = non_utf8_folder.is_some()
+            || rel.contains('\\')
+            || rel.contains('\n')
+            || ProjectRelativePath::new(&vault_path).is_err();
+        if unusable {
+            if tier_one {
+                let (code, folder, message) = match non_utf8_folder {
+                    Some(folder) => (
+                        "non-utf8-path",
+                        folder,
+                        format!("skipped file with a non-UTF-8 name: {rel:?}"),
+                    ),
+                    None => (
+                        "invalid-path",
+                        parent_of(&rel).to_string(),
+                        format!("invalid document path {vault_path:?}"),
+                    ),
+                };
+                out.problems.push(fault_problem(
+                    spec,
+                    Fault {
+                        code,
+                        folder,
+                        message,
+                    },
+                ));
+            }
             continue;
+        }
+        let full = base.join(&rel);
+        let meta = match std::fs::symlink_metadata(&full) {
+            Ok(meta) => meta,
+            Err(e) => {
+                if tier_one {
+                    out.problems.push(unreadable_file(&vault_path, &e));
+                }
+                continue;
+            }
         };
         if !meta.file_type().is_file() {
             continue;
         }
-        let is_note = rel.to_lowercase().ends_with(".md");
-        let vault_claimed = !vault_claims.is_empty() && vault_claims.is_match(&vault_path);
-        let root_claimed = has_root_claims && root_claims.is_match(&rel);
-        if !(is_note || vault_claimed || root_claimed) {
+        if !tier_one {
             out.link_targets.push((vault_path, meta.len()));
             continue;
         }
@@ -764,12 +919,15 @@ pub fn list_root(
         // The read of the file: a binary file moves to tier 2. Any other fault drops the file.
         if spec.binary_sniff {
             match proves_binary(&full) {
-                Some(true) => {
+                Ok(true) => {
                     out.link_targets.push((vault_path, meta.len()));
                     continue;
                 }
-                Some(false) => {}
-                None => continue,
+                Ok(false) => {}
+                Err(e) => {
+                    out.problems.push(unreadable_file(&vault_path, &e));
+                    continue;
+                }
             }
         }
         out.sources.push((vault_path, meta.len()));
@@ -786,6 +944,8 @@ pub struct Listing {
     pub diagnostics: Vec<(String, &'static str)>,
     /// The notes and claimed files over the size cap. `(vault path, size, cap)`.
     pub skipped: Vec<(String, u64, u64)>,
+    /// The input that the listers dropped for a reason other than a size cap.
+    pub problems: Vec<InputProblem>,
     /// Each root that lies inside another root.
     pub overlaps: Vec<Overlap>,
 }
@@ -808,6 +968,7 @@ impl Listing {
             all.sources.extend(one.sources);
             all.link_targets.extend(one.link_targets);
             all.skipped.extend(one.skipped);
+            all.problems.extend(one.problems);
             if let Some(code) = one.diagnostic {
                 all.diagnostics.push((spec.name.clone(), code));
             }
