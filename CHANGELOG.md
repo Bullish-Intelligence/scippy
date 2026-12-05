@@ -18,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ReferenceOutcome` has one shape for each outcome: `Resolved { target, limit }`, `Ambiguous { candidates, kind }`, `Unresolved { reason }`, and `Bounded { bound }`. `AnalysisReference::limited` and `ReferenceRecord::limited` are gone: the limit belongs to a resolved outcome. `AmbiguityKind` is `Competing` or `Union`. The union flag of the reconciler now reaches the snapshot and the database. `analysis_exact` follows from the outcomes.
 - `scippy metalayer export` and `scippy metalayer explain` add `ambiguity` to each reference: `competing` or `union` for an `ambiguous` reference, `null` for every other outcome. The publish key and the input digest include it.
 - The storage format version is 17 (it was 15). It adds the table `lost_input` and the column `reference.ambiguity`. A check constraint requires `ambiguity` for `ambiguous` rows only.
+- `analyze` is now the only analysis entry point. It returns an `AnalysisResult`, which replaces `IndexData` and `AnalysisSnapshot`. The functions `index`, `index_project`, `index_project_with_snapshot`, and `index_project_for_publish` are removed. Each publication encodes SCIP once. The output does not change.
+- `Strictness::check` is now the only strictness check. `IndexRequest.strict` is removed, and `publish` no longer takes a `strict` parameter. `PublishOptions.record_strict` only records `revision.strict`.
+- The native adapter and Stack Graphs now use one outcome function. Native references add no `multi_target` counts, and the native report has no `unjoined_end_kinds`. Native trace lines end with `joined=N targets=[..]`.
+- Each language pack now returns a `PackOutput`, and the merge follows the registry order. Two packs with the same document path give an internal error. Two packs with different content for one external symbol also give an internal error. The output does not change.
 
 ### Fixed
 
