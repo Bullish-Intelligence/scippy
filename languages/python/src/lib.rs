@@ -174,8 +174,9 @@ use std::path::Path;
 
 use scippy_core::{
     Analysis, BindingRules, DeclKind, Descriptor, ExternalIdentity, ExtractionSpec,
-    HierarchyFailure, Identity, InputLoss, InputProblem, LanguagePack, Manifest, Package,
-    ProjectModel, ProjectRelativePath, Reach, ReferenceKind, Scope, Severity, Stage, SymbolKind,
+    HeaderSupertype, HierarchyFailure, Identity, InputLoss, InputProblem, LanguagePack, Manifest,
+    Package, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, Scope, Severity, Stage,
+    SymbolKind,
 };
 
 mod manifest;
@@ -262,6 +263,25 @@ impl Analysis for PythonPack {
         HierarchyFailure::Unordered
     }
 
+    /// `Generic[T].__mro_entries__` of CPython: `Generic[...]` leaves the base list when a later
+    /// base has type arguments, or when the bare `Protocol` is a base. The base class that
+    /// follows adds `Generic` to the order again, so the order stays valid.
+    fn omitted_supertypes(&self, header: &[HeaderSupertype<'_>]) -> Vec<usize> {
+        let bare_protocol = header
+            .iter()
+            .any(|b| !b.has_arguments && typing_name(b.symbol) == Some("Protocol"));
+        header
+            .iter()
+            .enumerate()
+            .filter(|(i, b)| {
+                b.has_arguments
+                    && typing_name(b.symbol) == Some("Generic")
+                    && (bare_protocol || header[i + 1..].iter().any(|later| later.has_arguments))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     fn default_package(&self) -> Package {
         Package {
             manager: "python".into(),
@@ -335,6 +355,16 @@ impl Analysis for PythonPack {
         }
         out
     }
+}
+
+/// The name of a class that `typing` or `typing_extensions` defines, from its SCIP symbol:
+/// `typing/Generic.` gives `Generic`. A symbol of another module gives `None`.
+fn typing_name(symbol: &str) -> Option<&str> {
+    let mut parts = symbol.split(' ');
+    let descriptors = parts.nth(4)?;
+    let (module, name) = descriptors.split_once('/')?;
+    let name = name.strip_suffix('.')?;
+    matches!(module, "typing" | "typing_extensions").then_some(name)
 }
 
 /// The set of package directories decides the import root of each file.

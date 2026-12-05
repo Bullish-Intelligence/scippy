@@ -195,8 +195,8 @@
   superclasses: (argument_list
     [(identifier) @supertype
      (attribute attribute: (identifier) @supertype)
-     (subscript value: (identifier) @supertype)
-     (subscript value: (attribute attribute: (identifier) @supertype))]))
+     (subscript value: (identifier) @supertype @supertype.arguments)
+     (subscript value: (attribute attribute: (identifier) @supertype @supertype.arguments))]))
 
 ; The object of a member: `self` in `self.x`, `Request` in `Request.x`, `super()` in `super().x`.
 ; The extractor keeps the members of the own object of a method (the first parameter, or `super()`).

@@ -30,6 +30,9 @@ pub(crate) struct Inheritance {
     failure: HierarchyFailure,
     /// For each class, the symbols of its resolved supertypes in header order.
     supertypes: BTreeMap<SymbolId, Vec<SymbolId>>,
+    /// For each class, the supertypes that the language leaves out of its base list at run
+    /// time. The method resolution order skips them. The overrides and the edges keep them.
+    omitted: BTreeMap<SymbolId, BTreeSet<SymbolId>>,
     /// For each class, its methods by name.
     methods: BTreeMap<SymbolId, BTreeMap<String, SymbolId>>,
     /// The class that owns each member: a method, an attribute, or a property.
@@ -85,6 +88,7 @@ impl Inheritance {
         Self {
             failure,
             supertypes: BTreeMap::new(),
+            omitted: BTreeMap::new(),
             methods: BTreeMap::new(),
             owners: BTreeMap::new(),
             method_symbols: BTreeSet::new(),
@@ -109,6 +113,16 @@ impl Inheritance {
         if !list.contains(&supertype) {
             list.push(supertype);
         }
+    }
+
+    /// Record that the language leaves `supertype` out of the base list of `class`. The
+    /// method resolution order of `class` then skips it.
+    pub fn omit_supertype(&mut self, class: &SymbolId, supertype: SymbolId) {
+        self.forget_derived();
+        self.omitted
+            .entry(class.clone())
+            .or_default()
+            .insert(supertype);
     }
 
     /// Record a method that `class` declares. A symbol that the code declares twice is one method.
@@ -300,12 +314,20 @@ impl Inheritance {
         class: &SymbolId,
         orders: &mut HashMap<SymbolId, Linearization>,
     ) -> Option<Arc<[SymbolId]>> {
-        let bases: &[SymbolId] = self.supertypes.get(class).map_or(&[], |v| v.as_slice());
+        let omitted = self.omitted.get(class);
+        let bases: Vec<SymbolId> = self
+            .supertypes
+            .get(class)
+            .into_iter()
+            .flatten()
+            .filter(|b| omitted.is_none_or(|o| !o.contains(*b)))
+            .cloned()
+            .collect();
         let mut lists: Vec<Vec<SymbolId>> = Vec::new();
-        for base in bases {
+        for base in &bases {
             lists.push(self.linearize(base, orders)?.to_vec());
         }
-        lists.push(bases.to_vec());
+        lists.push(bases.clone());
         let mut out = vec![class.clone()];
         loop {
             lists.retain(|l| !l.is_empty());
@@ -1031,6 +1053,21 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["Loop", "P", "Q", "W", "Z"]);
+    }
+
+    #[test]
+    fn an_omitted_supertype_leaves_the_order_and_keeps_the_edge() {
+        // `Q(G, B)` with `B(G)` has no order. With `G` omitted from the base list of `Q`, the
+        // order is Q, B, G. The supertype list of `Q` still holds `G`.
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
+        class(&mut i, "B", &["G"], &[]);
+        class(&mut i, "Q", &["G", "B"], &[]);
+        assert_eq!(i.unordered(), [sym("Q")]);
+        i.omit_supertype(&sym("Q"), sym("G"));
+        assert!(i.unordered().is_empty());
+        let order: Vec<SymbolId> = i.mro(&sym("Q")).unwrap().to_vec();
+        assert_eq!(order, [sym("Q"), sym("B"), sym("G")]);
+        assert_eq!(i.supertypes[&sym("Q")], [sym("G"), sym("B")]);
     }
 
     /// Each class inherits the previous two: `C(n)` has the supertypes `C(n-1)` and `C(n-2)`.

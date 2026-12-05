@@ -435,6 +435,9 @@ pub struct Builtins {
 /// the project, a method of the subclass that has the name of a method of the supertype overrides
 /// that method.
 ///
+/// A match with `@supertype.arguments` on the same node says that the header entry of the
+/// supertype gives type arguments, such as `Base[T]`. [`Analysis::omitted_supertypes`] reads it.
+///
 /// A match with `@own.member` and `@own.object` marks a member and its object. The member is a
 /// member of the own object of a method when [`Analysis::receiver_spans`] lists the span of the
 /// object.
@@ -866,6 +869,15 @@ pub trait NativeAnalysis: Send + Sync {
     fn project_model(&self, root: &Path) -> Box<dyn ProjectModel>;
 }
 
+/// A resolved supertype in the header of a class, for [`Analysis::omitted_supertypes`].
+#[derive(Clone, Copy, Debug)]
+pub struct HeaderSupertype<'a> {
+    /// The SCIP symbol of the supertype.
+    pub symbol: &'a str,
+    /// The header entry gives type arguments, such as `Base[T]`.
+    pub has_arguments: bool,
+}
+
 /// What the core does with a class whose C3 order fails: an inconsistent hierarchy or a cycle.
 ///
 /// Each pack sets the behavior with [`Analysis::hierarchy_failure`].
@@ -906,6 +918,15 @@ pub trait Analysis: Send + Sync {
     }
     /// What the core does with a class that has no C3 method resolution order.
     fn hierarchy_failure(&self) -> HierarchyFailure;
+    /// The supertypes of a class header that the runtime of the language leaves out of the base
+    /// list when it builds the class. The core leaves them out of the method resolution order of
+    /// the class. It still records the inheritance edge. `header` lists the supertypes that the
+    /// core resolved, in header order. Return the indexes of the supertypes to leave out. The
+    /// default leaves out none.
+    fn omitted_supertypes(&self, header: &[HeaderSupertype<'_>]) -> Vec<usize> {
+        let _ = header;
+        Vec::new()
+    }
     /// The file name of the manifest that the project model reads, such as `pyproject.toml`.
     /// The core reads it in the project root and in each shard. The default is none.
     fn manifest_name(&self) -> Option<&'static str> {

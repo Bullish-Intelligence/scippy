@@ -243,7 +243,13 @@ pub(super) fn index_pack(
         let reconciled = reconcile(&index, bindings, &members, &keywords, &targeting);
         stages.add("reconcile", mark);
         let mark = stages.start();
-        record_inheritance(&doc, &reconciled, &mut inheritance, &mut pack_out.capture);
+        record_inheritance(
+            &doc,
+            &reconciled,
+            analysis,
+            &mut inheritance,
+            &mut pack_out.capture,
+        );
         for d in doc.declared.iter().filter(|d| is_method(d)) {
             method_documents.insert(d.symbol.clone(), staged.len());
         }

@@ -74,6 +74,8 @@ pub(crate) struct Facts {
     pub keywords: Vec<(u32, u32)>,
     /// Spans of identifiers that name a supertype in the header of a class.
     pub supertypes: Vec<(u32, u32)>,
+    /// The spans of `supertypes` whose header entry gives type arguments, such as `Base[T]`.
+    pub supertype_arguments: Vec<(u32, u32)>,
     /// Spans of the names of declarations that carry a type annotation, such as the `x` in
     /// `x: int = 0` or in `self.x: int = 0`.
     pub annotated: Vec<(u32, u32)>,
@@ -113,6 +115,7 @@ pub(crate) struct Extractor {
     keyword: Option<u32>,
     module: Option<u32>,
     supertype: Option<u32>,
+    supertype_arguments: Option<u32>,
     annotated: Option<u32>,
     own_member: Option<u32>,
     own_object: Option<u32>,
@@ -144,6 +147,7 @@ impl Extractor {
         let mut keyword = None;
         let mut module = None;
         let mut supertype = None;
+        let mut supertype_arguments = None;
         let mut annotated = None;
         let mut own_member = None;
         let mut own_object = None;
@@ -164,6 +168,7 @@ impl Extractor {
                 "keyword" => keyword = Some(index),
                 "module" => module = Some(index),
                 "supertype" => supertype = Some(index),
+                "supertype.arguments" => supertype_arguments = Some(index),
                 "annotated" => annotated = Some(index),
                 "own.member" => own_member = Some(index),
                 "own.object" => own_object = Some(index),
@@ -193,6 +198,7 @@ impl Extractor {
             keyword,
             module,
             supertype,
+            supertype_arguments,
             annotated,
             own_member,
             own_object,
@@ -242,6 +248,7 @@ impl Extractor {
         let mut members = Vec::new();
         let mut keywords = Vec::new();
         let mut supertypes = Vec::new();
+        let mut supertype_arguments = Vec::new();
         let mut annotated_spans = Vec::new();
         let mut own_members = Vec::new();
         let mut scopes = Vec::new();
@@ -302,6 +309,10 @@ impl Extractor {
             }
             if let Some(supertype) = self.supertype.and_then(node) {
                 supertypes.push((supertype.start_byte() as u32, supertype.end_byte() as u32));
+            }
+            if let Some(arguments) = self.supertype_arguments.and_then(node) {
+                supertype_arguments
+                    .push((arguments.start_byte() as u32, arguments.end_byte() as u32));
             }
             if let Some(annotated) = self.annotated.and_then(node) {
                 annotated_spans.push((annotated.start_byte() as u32, annotated.end_byte() as u32));
@@ -422,6 +433,9 @@ impl Extractor {
         supertypes.sort_unstable();
         supertypes.dedup();
         facts.supertypes = supertypes;
+        supertype_arguments.sort_unstable();
+        supertype_arguments.dedup();
+        facts.supertype_arguments = supertype_arguments;
         annotated_spans.sort_unstable();
         annotated_spans.dedup();
         facts.annotated = annotated_spans;

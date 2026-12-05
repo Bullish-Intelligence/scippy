@@ -2336,6 +2336,39 @@ fn a_cycle_of_supertypes_ends_and_gives_the_diagnostic() {
 }
 
 #[test]
+fn generic_leaves_the_base_list_when_a_later_base_has_arguments() {
+    // CPython drops `Generic[T]` from the bases when a later base has type arguments. The order
+    // of `Q` is Q, Base, Generic, object.
+    let (_scratch, indexed) = index_files(&[(
+        "m.py",
+        "from typing import Generic, TypeVar\n\
+         T = TypeVar(\"T\")\n\n\n\
+         class Base(Generic[T]):\n    def m(self):\n        pass\n\n\n\
+         class Q(Generic[T], Base[T]):\n    def n(self):\n        return self.m()\n\n\n\
+         class S(Q[int]):\n    def k(self):\n        return self.m()\n",
+    )]);
+    // Before the fix, `Q` and its subclass `S` both got the diagnostic.
+    assert_eq!(inconsistent_classes(&indexed), []);
+}
+
+#[test]
+fn a_generic_base_still_fails_when_no_later_base_has_arguments() {
+    // `Generic[T]` before a base class with no type arguments has no consistent order in CPython.
+    // Two plain classes in the wrong order have none either.
+    let (_scratch, indexed) = index_files(&[(
+        "m.py",
+        "from typing import Generic, TypeVar\n\
+         T = TypeVar(\"T\")\n\n\n\
+         class Base(Generic[T]):\n    pass\n\n\n\
+         class Bad(Generic[T], Base):\n    pass\n\n\n\
+         class A:\n    pass\n\n\n\
+         class B(A):\n    pass\n\n\n\
+         class C(A, B):\n    pass\n",
+    )]);
+    assert_eq!(inconsistent_classes(&indexed).len(), 2);
+}
+
+#[test]
 fn a_set_above_the_cap_stays_ambiguous() {
     let indexed = index("unions");
     // Four classes are a union. Five are ambiguous, as before.

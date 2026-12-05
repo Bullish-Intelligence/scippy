@@ -6,7 +6,7 @@ use crate::bindings::Bound;
 use crate::emit::{Document, Occurrence, Role, SymbolInfo};
 use crate::identity::SymbolId;
 use crate::inherit::Inheritance;
-use crate::language::{DeclKind, ReferenceKind};
+use crate::language::{Analysis, DeclKind, HeaderSupertype, ReferenceKind};
 use crate::positions::LineIndex;
 use crate::project::ProjectRelativePath;
 use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
@@ -48,6 +48,7 @@ pub(super) fn enclosing_class(declared: &[Declared], start: u32, end: u32) -> Op
 pub(super) fn record_inheritance(
     doc: &Doc,
     reconciled: &[Reconciled],
+    analysis: &dyn Analysis,
     inheritance: &mut Inheritance,
     capture: &mut Capture,
 ) {
@@ -83,6 +84,9 @@ pub(super) fn record_inheritance(
             _ => None,
         })
         .collect();
+    // The resolved supertypes of each class in header order, with the header facts that the
+    // pack needs to tell what the runtime leaves out.
+    let mut headers: BTreeMap<SymbolId, Vec<(SymbolId, bool)>> = BTreeMap::new();
     for &(start, end) in &doc.facts.supertypes {
         let (Some(class), Some(supertype)) = (
             enclosing_class(&doc.declared, start, end),
@@ -91,6 +95,11 @@ pub(super) fn record_inheritance(
             continue;
         };
         if !class.symbol.is_local() {
+            let header = headers.entry(class.symbol.clone()).or_default();
+            if !header.iter().any(|(s, _)| s == *supertype) {
+                let arguments = doc.facts.supertype_arguments.binary_search(&(start, end));
+                header.push(((*supertype).clone(), arguments.is_ok()));
+            }
             inheritance.add_supertype(&class.symbol, (*supertype).clone());
             capture.edges.push(AnalysisEdge {
                 kind: "inheritance".to_owned(),
@@ -104,6 +113,20 @@ pub(super) fn record_inheritance(
                 state: None,
                 anchor_state: None,
             });
+        }
+    }
+    for (class, header) in headers {
+        let listed: Vec<HeaderSupertype<'_>> = header
+            .iter()
+            .map(|(symbol, has_arguments)| HeaderSupertype {
+                symbol: symbol.as_str(),
+                has_arguments: *has_arguments,
+            })
+            .collect();
+        for index in analysis.omitted_supertypes(&listed) {
+            if let Some((symbol, _)) = header.get(index) {
+                inheritance.omit_supertype(&class, symbol.clone());
+            }
         }
     }
 }
