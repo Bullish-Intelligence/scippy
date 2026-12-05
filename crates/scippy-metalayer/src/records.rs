@@ -221,6 +221,8 @@ pub enum StoredOutcome {
     Ambiguous {
         candidates: Vec<SymbolRef>,
         kind: AmbiguityKind,
+        /// The choice needs the order of a class that has none. The analysis is not exact.
+        unordered: bool,
     },
     Unresolved {
         /// The reason code.

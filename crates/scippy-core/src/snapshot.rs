@@ -227,6 +227,10 @@ pub enum ReferenceOutcome {
     Ambiguous {
         candidates: Vec<String>,
         kind: AmbiguityKind,
+        /// The choice between the candidates needs the order of a class that has none, so the
+        /// kind is `Competing` and the analysis is not exact. See [`crate::HierarchyFailure`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unordered: bool,
     },
     /// No target, with the reason code.
     Unresolved { reason: String },
@@ -263,6 +267,7 @@ impl AnalysisReference {
                 } else {
                     AmbiguityKind::Competing
                 },
+                unordered: r.resolution.unordered,
             },
             BindingOutcome::Unresolved(r) => ReferenceOutcome::Unresolved {
                 reason: match r {
@@ -283,6 +288,17 @@ impl AnalysisReference {
             outcome,
             kind: (!native).then_some(r.kind),
         }
+    }
+
+    /// True when the choice between the candidates needs the order of a class that has none.
+    pub fn is_unordered(&self) -> bool {
+        matches!(
+            self.outcome,
+            ReferenceOutcome::Ambiguous {
+                unordered: true,
+                ..
+            }
+        )
     }
 
     /// True when a search stopped at a limit: the outcome is bounded, or it keeps the nearest
@@ -463,6 +479,7 @@ mod tests {
         let union = reference(ReferenceOutcome::Ambiguous {
             candidates: vec!["a".into(), "b".into()],
             kind: AmbiguityKind::Union,
+            unordered: false,
         });
         assert!(bounded.is_inexact());
         assert!(kept.is_inexact());
@@ -484,6 +501,7 @@ mod tests {
         let union = reference(ReferenceOutcome::Ambiguous {
             candidates: vec!["a".into()],
             kind: AmbiguityKind::Union,
+            unordered: false,
         });
         let json = serde_json::to_string(&union).unwrap();
         assert!(json.contains(r#""kind":"union""#), "{json}");

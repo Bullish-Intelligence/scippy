@@ -57,7 +57,7 @@ pub(crate) const DDL_HISTORY: &[(i32, &str)] = &[
     ),
     (
         17,
-        "78a28a0ec4ef4d3520bca20338eb65da33b1121ef1728520924728b090680933",
+        "3d627ebfba62d4428b4c48e7ce8f27466b1d0e2ade8a018e7d27286379505f28",
     ),
 ];
 
@@ -162,11 +162,13 @@ CREATE TABLE reference (
   reason TEXT,
   limited TEXT CHECK (limited IN ('work','queue-length','arena-cells','failed')),
   ambiguity TEXT CHECK (ambiguity IN ('competing','union')),
+  unordered INTEGER NOT NULL DEFAULT 0 CHECK (unordered IN (0,1)),
   UNIQUE (file_id, start, end),
   CHECK ((outcome = 'resolved') = (target_id IS NOT NULL)),
   CHECK ((outcome IN ('unresolved','bounded')) = (reason IS NOT NULL)),
   CHECK (limited IS NULL OR outcome = 'resolved'),
-  CHECK ((outcome = 'ambiguous') = (ambiguity IS NOT NULL))
+  CHECK ((outcome = 'ambiguous') = (ambiguity IS NOT NULL)),
+  CHECK (unordered = 0 OR ambiguity = 'competing')
 );
 CREATE INDEX reference_target ON reference(target_id) WHERE target_id IS NOT NULL;
 CREATE INDEX reference_open ON reference(outcome, reason) WHERE outcome <> 'resolved';

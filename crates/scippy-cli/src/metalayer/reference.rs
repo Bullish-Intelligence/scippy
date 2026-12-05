@@ -24,7 +24,9 @@ pub(super) fn reference_value(
 ) -> Map<String, Value> {
     let (outcome, reason, limited, ambiguity, candidates) = match &reference.outcome {
         StoredOutcome::Resolved { limit, .. } => ("resolved", None, *limit, None, Vec::new()),
-        StoredOutcome::Ambiguous { candidates, kind } => {
+        StoredOutcome::Ambiguous {
+            candidates, kind, ..
+        } => {
             let mut sorted = candidates.clone();
             sorted.sort();
             sorted.dedup();

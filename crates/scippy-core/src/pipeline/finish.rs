@@ -5,7 +5,7 @@ use crate::IndexRequest;
 use crate::bindings::Bound;
 use crate::emit::{Document, Occurrence, Role, SymbolInfo};
 use crate::identity::SymbolId;
-use crate::inherit::Inheritance;
+use crate::inherit::{Inheritance, Selection};
 use crate::language::{Analysis, DeclKind, HeaderSupertype, ReferenceKind};
 use crate::positions::LineIndex;
 use crate::project::ProjectRelativePath;
@@ -141,7 +141,8 @@ pub(super) fn mark_unions(reconciled: &mut [Reconciled], inheritance: &Inheritan
                 r.resolution.outcome = BindingOutcome::Resolved(pick);
                 continue;
             }
-            r.resolution.union = inheritance.is_union(candidates);
+            // A reference that needs the order of a failed class is competing, never a union.
+            r.resolution.union = !r.resolution.unordered && inheritance.is_union(candidates);
         }
     }
 }
@@ -176,8 +177,13 @@ pub(super) fn order_by_mro(
             enclosing_class(&doc.declared, r.reference.start_byte, r.reference.end_byte)
                 .map(|c| &c.symbol)
                 .filter(|s| own && !s.is_local());
-        if let Some(chosen) = inheritance.select(&candidates, enclosing, &is_external) {
-            r.resolution.outcome = BindingOutcome::Resolved(chosen);
+        match inheritance.choose(&candidates, enclosing, &is_external) {
+            Selection::Chosen(chosen) => r.resolution.outcome = BindingOutcome::Resolved(chosen),
+            // The failed hierarchy keeps the candidates as competing. It is not a union.
+            Selection::NoOrder if matches!(r.resolution.outcome, BindingOutcome::Ambiguous(_)) => {
+                r.resolution.unordered = true;
+            }
+            Selection::NoOrder | Selection::Open => {}
         }
     }
 }

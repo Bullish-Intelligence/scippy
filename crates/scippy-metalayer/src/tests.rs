@@ -92,6 +92,7 @@ fn ambiguous(candidates: &[&str], kind: AmbiguityKind) -> ReferenceOutcome {
     ReferenceOutcome::Ambiguous {
         candidates: candidates.iter().map(|c| (*c).into()).collect(),
         kind,
+        unordered: false,
     }
 }
 
@@ -268,6 +269,7 @@ fn a_union_stores_one_occurrence_for_each_candidate_and_one_ambiguous_reference(
                 SymbolRef::global("g B#items.")
             ],
             kind: AmbiguityKind::Union,
+            unordered: false,
         }
     );
     // Find references: the site is listed for each candidate, and for no other symbol.
@@ -379,7 +381,8 @@ fn the_rows_equal_the_snapshot_and_hold_no_dangling_key() {
         candidates[0].outcome,
         StoredOutcome::Ambiguous {
             candidates: vec![SymbolRef::global("g ext."), SymbolRef::global("g z.")],
-            kind: AmbiguityKind::Competing
+            kind: AmbiguityKind::Competing,
+            unordered: false,
         }
     );
 }
@@ -550,6 +553,39 @@ fn the_flags_follow_the_content() {
     publish(&mut layer, &bounded);
     let info = layer.view().unwrap().unwrap().revision().clone();
     assert!(info.input_complete && !info.analysis_exact);
+}
+
+#[test]
+fn an_unordered_reference_makes_the_analysis_inexact_and_a_competing_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let both = |unordered: bool| ReferenceOutcome::Ambiguous {
+        candidates: vec!["g A#m().".into(), "g B#m().".into()],
+        kind: AmbiguityKind::Competing,
+        unordered,
+    };
+    let mut competing = snapshot("s");
+    *competing.references_mut() = vec![reference("a.py", 0, 1, both(false))];
+    assert!(competing.analysis_exact());
+    publish(&mut layer, &competing);
+    assert!(layer.view().unwrap().unwrap().revision().analysis_exact);
+    let mut unordered = snapshot("s");
+    *unordered.references_mut() = vec![reference("a.py", 0, 1, both(true))];
+    assert!(!unordered.analysis_exact());
+    // The run has no bound: the cause is the failed order.
+    assert_eq!(unordered.bounded_references(), 0);
+    publish(&mut layer, &unordered);
+    let view = layer.view().unwrap().unwrap();
+    assert!(view.revision().input_complete && !view.revision().analysis_exact);
+    let stored = view.references_at("a.py", (0, 1)).unwrap().unwrap();
+    assert!(matches!(
+        stored.outcome,
+        StoredOutcome::Ambiguous {
+            kind: AmbiguityKind::Competing,
+            unordered: true,
+            ..
+        }
+    ));
 }
 
 #[test]

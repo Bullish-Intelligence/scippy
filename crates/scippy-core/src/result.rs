@@ -230,11 +230,13 @@ impl AnalysisResult {
         loss::input_complete(&self.lost_input)
     }
 
-    /// False when a reference search stopped at a limit. A reference with the outcome
-    /// `Bounded` has no target. A resolved reference with a limit keeps the nearest binding.
-    /// This does not depend on [`input_complete`](Self::input_complete).
+    /// False when a reference search stopped at a limit, or when a reference needs the order of
+    /// a class that has none. A reference with the outcome `Bounded` has no target. A resolved
+    /// reference with a limit keeps the nearest binding. An unordered reference is ambiguous
+    /// with the kind `Competing`. Any other `Competing` reference does not change this. This does
+    /// not depend on [`input_complete`](Self::input_complete).
     pub fn analysis_exact(&self) -> bool {
-        self.bounded_references() == 0
+        self.bounded_references() == 0 && !self.references.iter().any(|r| r.is_unordered())
     }
 
     /// The count of references whose search stopped at a limit. It counts both kinds.

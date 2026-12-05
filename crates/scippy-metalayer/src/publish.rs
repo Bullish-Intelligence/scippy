@@ -842,28 +842,29 @@ pub(crate) fn insert_references<'r>(
                 r.path
             ))
         })?;
-        let (outcome, target, reason, limited, ambiguity) = match &r.outcome {
+        let (outcome, target, reason, limited, ambiguity, unordered) = match &r.outcome {
             ReferenceOutcome::Resolved { target, limit } => (
                 "resolved",
                 Some(symbols.of_fact(tx, file, target)?),
                 None,
                 limit.map(Bound::code),
                 None,
+                false,
             ),
-            ReferenceOutcome::Ambiguous { kind, .. } => {
-                ("ambiguous", None, None, None, Some(kind.code()))
-            }
+            ReferenceOutcome::Ambiguous {
+                kind, unordered, ..
+            } => ("ambiguous", None, None, None, Some(kind.code()), *unordered),
             ReferenceOutcome::Unresolved { reason } => {
-                ("unresolved", None, Some(reason.as_str()), None, None)
+                ("unresolved", None, Some(reason.as_str()), None, None, false)
             }
             ReferenceOutcome::Bounded { bound } => {
-                ("bounded", None, Some(bound.code()), None, None)
+                ("bounded", None, Some(bound.code()), None, None, false)
             }
         };
         tx.prepare_cached(
             "INSERT INTO reference
-               (file_id, start, end, kind, outcome, target_id, reason, limited, ambiguity)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+               (file_id, start, end, kind, outcome, target_id, reason, limited, ambiguity, unordered)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .and_then(|mut st| {
             st.execute(params![
@@ -875,7 +876,8 @@ pub(crate) fn insert_references<'r>(
                 target,
                 reason,
                 limited,
-                ambiguity
+                ambiguity,
+                unordered
             ])
         })
         .map_err(storage)?;
@@ -1070,7 +1072,8 @@ fn check_flags(tx: &Transaction<'_>, s: &AnalysisResult) -> Result<(bool, bool),
     let input_complete = scippy_core::input_complete(&read_lost_input(tx)?);
     let analysis_exact: bool = tx
         .query_row(
-            "SELECT NOT EXISTS (SELECT 1 FROM reference WHERE outcome = 'bounded' OR limited IS NOT NULL)",
+            "SELECT NOT EXISTS (SELECT 1 FROM reference
+               WHERE outcome = 'bounded' OR limited IS NOT NULL OR unordered = 1)",
             [],
             |r| r.get(0),
         )

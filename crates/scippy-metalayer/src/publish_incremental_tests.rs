@@ -491,6 +491,7 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
                     } else {
                         AmbiguityKind::Competing
                     },
+                    unordered: false,
                 },
                 3 => ReferenceOutcome::Unresolved {
                     reason: "no-path".into(),

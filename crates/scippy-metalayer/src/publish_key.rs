@@ -177,10 +177,15 @@ impl Fields {
                 self.text(target);
                 self.maybe(limit.map(scippy_core::Bound::code));
             }
-            ReferenceOutcome::Ambiguous { candidates, kind } => {
+            ReferenceOutcome::Ambiguous {
+                candidates,
+                kind,
+                unordered,
+            } => {
                 self.0.update([1]);
                 self.list(candidates);
                 self.text(kind.code());
+                self.0.update([u8::from(*unordered)]);
             }
             ReferenceOutcome::Unresolved { reason } => {
                 self.0.update([2]);

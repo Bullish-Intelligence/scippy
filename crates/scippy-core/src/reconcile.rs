@@ -240,6 +240,10 @@ pub(crate) struct Resolution {
     /// classes with no inheritance relation. The finishing stage sets it, after it has read the
     /// classes of every document. The index then holds one occurrence for each candidate.
     pub union: bool,
+    /// True when the outcome is `Ambiguous` because the order of a class decides it and the class
+    /// has no order (`HierarchyFailure::Unordered`). The finishing stage sets it. Such a
+    /// reference is never a union, and the analysis is not exact.
+    pub unordered: bool,
     /// Joined declarations in the project that the rules before the outcome left, counted by
     /// anchor.
     pub joined: usize,
@@ -372,6 +376,7 @@ pub(crate) fn decide(
         outcome,
         limited,
         union: false,
+        unordered: false,
         joined,
         refused,
         targets,

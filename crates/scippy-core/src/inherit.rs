@@ -64,6 +64,17 @@ enum Linearization {
     Failed,
 }
 
+/// What [`Inheritance::choose`] decides for the candidates of a member reference.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Selection {
+    /// One candidate wins.
+    Chosen(SymbolId),
+    /// The choice stays open: the candidates are a union, or ambiguous.
+    Open,
+    /// The choice needs the order of a class that has none (`HierarchyFailure::Unordered`).
+    NoOrder,
+}
+
 /// What `select` derives from the classes. It is a cache: it holds no fact of its own.
 #[derive(Default)]
 struct Derived {
@@ -373,11 +384,39 @@ impl Inheritance {
     /// A candidate that no project class owns must be external (`is_external`), such as a member
     /// of the builtin `object`. It comes after the classes of the project, so it is not chosen
     /// while a project candidate exists.
+    pub fn choose(
+        &self,
+        candidates: &[SymbolId],
+        enclosing: Option<&SymbolId>,
+        is_external: &dyn Fn(&SymbolId) -> bool,
+    ) -> Selection {
+        let mut no_order = false;
+        match self.select_inner(candidates, enclosing, is_external, &mut no_order) {
+            Some(chosen) => Selection::Chosen(chosen),
+            None if no_order => Selection::NoOrder,
+            None => Selection::Open,
+        }
+    }
+
+    /// The choice of [`Inheritance::choose`] as an option.
+    #[cfg(test)]
     pub fn select(
         &self,
         candidates: &[SymbolId],
         enclosing: Option<&SymbolId>,
         is_external: &dyn Fn(&SymbolId) -> bool,
+    ) -> Option<SymbolId> {
+        let mut no_order = false;
+        self.select_inner(candidates, enclosing, is_external, &mut no_order)
+    }
+
+    /// `no_order` is set when the receiver class has no order and that stopped the choice.
+    fn select_inner(
+        &self,
+        candidates: &[SymbolId],
+        enclosing: Option<&SymbolId>,
+        is_external: &dyn Fn(&SymbolId) -> bool,
+        no_order: &mut bool,
     ) -> Option<SymbolId> {
         let mut owned: Vec<(&SymbolId, &SymbolId)> = Vec::new();
         for c in candidates {
@@ -412,8 +451,11 @@ impl Inheritance {
                 self.lead_class(&owners)?
             }
         };
-        // Without an order, the choice stays open.
-        let order = self.mro(&receiver)?;
+        // Without an order, the choice stays open. The failure of the hierarchy caused it.
+        let Some(order) = self.mro(&receiver) else {
+            *no_order = true;
+            return None;
+        };
         // Policy 1: an annotated declaration of the member.
         for class in order.iter() {
             let Some(symbols) = self.named.get(class).and_then(|m| m.get(name)) else {

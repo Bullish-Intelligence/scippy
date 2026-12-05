@@ -280,7 +280,7 @@ impl<'a> View<'a> {
     /// The references that match the query, sorted by path and span.
     pub fn references(&self, q: ReferenceQuery) -> Result<Vec<ReferenceRecord>, ScippyError> {
         let sql = format!(
-            "SELECT f.path, r.start, r.end, r.kind, r.outcome, r.reason, r.limited, r.ambiguity, r.id, {}
+            "SELECT f.path, r.start, r.end, r.kind, r.outcome, r.reason, r.limited, r.ambiguity, r.unordered, r.id, {}
              FROM reference r
              JOIN file f ON f.id = r.file_id
              LEFT JOIN symbol t ON t.id = r.target_id
@@ -298,6 +298,7 @@ impl<'a> View<'a> {
             Option<String>,
             Option<String>,
             Option<String>,
+            bool,
             i64,
             Option<SymbolRef>,
         );
@@ -312,7 +313,8 @@ impl<'a> View<'a> {
                     r.get(6)?,
                     r.get(7)?,
                     r.get(8)?,
-                    optional_symbol_at(r, 9)?,
+                    r.get(9)?,
+                    optional_symbol_at(r, 10)?,
                 ))
             })
             .map_err(storage)?;
@@ -328,7 +330,7 @@ impl<'a> View<'a> {
             .map_err(storage)?;
         let mut out = Vec::new();
         for row in rows {
-            let (path, span, kind, outcome, reason, limited, ambiguity, id, target) =
+            let (path, span, kind, outcome, reason, limited, ambiguity, unordered, id, target) =
                 row.map_err(storage)?;
             let outcome = match OutcomeKind::parse(&outcome)? {
                 OutcomeKind::Resolved => StoredOutcome::Resolved {
@@ -346,6 +348,7 @@ impl<'a> View<'a> {
                         .map(parse_ambiguity)
                         .transpose()?
                         .ok_or_else(|| missing("an ambiguity kind"))?,
+                    unordered,
                 },
                 OutcomeKind::Unresolved => StoredOutcome::Unresolved {
                     reason: reason.ok_or_else(|| missing("a reason"))?,

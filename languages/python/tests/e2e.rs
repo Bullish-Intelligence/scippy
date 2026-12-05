@@ -2304,15 +2304,16 @@ fn an_inconsistent_hierarchy_gives_a_diagnostic_and_chooses_no_order() {
         [("classes.py".to_string(), (start as u32, start as u32 + 1))]
     );
     // `self.m()` in `Z` needs the order, so no order picks one method. The reference keeps both
-    // candidates as a union. The old output chose `X.m`, the first class of the depth-first
-    // order. In `Fine(Y)`, the order is consistent.
-    assert_eq!(
-        indexed.symbols_of(
-            "classes.py",
-            "class Z(X, Y):\n    def run(self):\n        return self.m()",
-            "m"
-        ),
-        [global("classes/X#m()."), global("classes/Y#m().")]
+    // candidates as competing, not as a union, so it has no occurrence. The old output chose
+    // `X.m`, the first class of the depth-first order. In `Fine(Y)`, the order is consistent.
+    assert!(
+        indexed
+            .symbols_of(
+                "classes.py",
+                "class Z(X, Y):\n    def run(self):\n        return self.m()",
+                "m"
+            )
+            .is_empty()
     );
     assert_eq!(
         indexed.symbols_of(
@@ -2322,6 +2323,50 @@ fn an_inconsistent_hierarchy_gives_a_diagnostic_and_chooses_no_order() {
         ),
         [global("classes/Y#m().")]
     );
+}
+
+/// The analysis of a fixture.
+fn analysis_of(name: &str) -> scippy_core::AnalysisResult {
+    let request = IndexRequest::new(fixture(name), "");
+    PreparedWorkspace::new(&request, &[&PythonPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap()
+}
+
+#[test]
+fn a_reference_that_needs_a_failed_order_is_competing_and_makes_the_analysis_inexact() {
+    use scippy_core::{AmbiguityKind, ReferenceOutcome};
+    let result = analysis_of("inconsistent_hierarchy");
+    let ambiguous: Vec<_> = result
+        .references()
+        .iter()
+        .filter_map(|r| match &r.outcome {
+            ReferenceOutcome::Ambiguous {
+                candidates,
+                kind,
+                unordered,
+            } if candidates.len() == 2 && candidates[0].contains("classes/X#m().") => {
+                Some((kind, *unordered))
+            }
+            _ => None,
+        })
+        .collect();
+    // `Z.run` is the one reference that needs the order of `Z`.
+    assert_eq!(ambiguous, [(&AmbiguityKind::Competing, true)]);
+    assert!(!result.analysis_exact());
+    // A bound did not cause it.
+    assert_eq!(result.bounded_references(), 0);
+    // A union and a competing reference of a consistent hierarchy keep the analysis exact.
+    let exact = analysis_of("unions");
+    assert!(exact.analysis_exact());
+    assert!(exact.references().iter().any(|r| matches!(
+        r.outcome,
+        ReferenceOutcome::Ambiguous {
+            kind: AmbiguityKind::Union,
+            unordered: false,
+            ..
+        }
+    )));
 }
 
 #[test]
