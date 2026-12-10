@@ -89,7 +89,6 @@ in
         "CLAUDE.md"
         ".gitignore"
         ".tmuxp.yaml"
-        ".copyroom.json"
         "scripts/**"
         "flake.nix"
         "flake.lock"
