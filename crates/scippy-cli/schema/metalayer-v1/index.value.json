@@ -13,20 +13,11 @@
     "strict_scope": {
       "type": "object",
       "description": "The result of `--strict-scope`. The key exists only when the flag is set. `complete` is true when the run lost no input inside the selection. A diagnostic with no path (`path` null) explains a loss of the whole run, which applies to every selection. It is never listed for a loss at a path: that loss shows in `losses` with its path.",
-      "required": ["prefixes", "complete", "lost_files", "diagnostics"],
+      "required": ["prefixes", "complete", "lost_files", "diagnostics", "losses"],
       "properties": {
         "prefixes": {"type": "array", "items": {"type": "string"}},
         "complete": {"type": "boolean"},
-        "resolve_memo": {
-      "description": "Present only when the stored resolve memo resolved a shard. The references that kept their earlier result, and the references that searched again.",
-      "type": "object",
-      "required": ["reused", "searched"],
-      "properties": {
-        "reused": {"type": "integer", "minimum": 0},
-        "searched": {"type": "integer", "minimum": 0}
-      }
-    },
-    "lost_files": {
+        "lost_files": {
           "type": "array",
           "items": {
             "type": "object",
@@ -49,7 +40,28 @@
               "message": {"type": "string"}
             }
           }
+        },
+        "losses": {
+          "type": "array",
+          "description": "Every loss of input inside the selection. A loss with no path (`path` null) belongs to the whole run and applies to every selection.",
+          "items": {
+            "type": "object",
+            "required": ["path", "reason"],
+            "properties": {
+              "path": {"type": ["string", "null"]},
+              "reason": {"type": "string"}
+            }
+          }
         }
+      }
+    },
+    "resolve_memo": {
+      "description": "Present only when the stored resolve memo resolved a shard. The references that kept their earlier result, and the references that searched again.",
+      "type": "object",
+      "required": ["reused", "searched"],
+      "properties": {
+        "reused": {"type": "integer", "minimum": 0},
+        "searched": {"type": "integer", "minimum": 0}
       }
     },
     "output": {

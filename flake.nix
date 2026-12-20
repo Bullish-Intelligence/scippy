@@ -8,7 +8,9 @@
   #   packages.default / packages.scippy   the `scippy` command
   #   checks.scippy                        the package build and its smoke command
   #
-  # The nixpkgs input is a rev that carries a Rust toolchain for the 2024 edition.
+  # The nixpkgs input is a rev that carries rustc 1.98.1. The workspace declares
+  # `rust-version = 1.88` (edition 2024 needs 1.85, let chains need 1.88).
+  # A consumer nixpkgs must carry rustc 1.88 or newer.
   # A consumer can follow its own nixpkgs: `inputs.scippy.inputs.nixpkgs.follows = "nixpkgs"`.
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/e7439b6b14ad3cc35d05608ebca9bce01a25f5f8";
