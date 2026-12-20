@@ -2231,8 +2231,9 @@ fn super_in_a_method_selects_the_member_through_the_order_of_the_class() {
 fn super_in_a_static_method_is_not_the_receiver() {
     let indexed = index("receivers");
     let found = indexed.symbols_of("a.py", "def no_super():\n        return super().x", "x");
-    // The member has no receiver, so the order of the class does not choose.
-    assert_ne!(found, [global("a/Right#x.")]);
+    // The member has no receiver, so the order of the class does not choose `Right#x`. The two
+    // unrelated owners stay a union.
+    assert_eq!(found, [global("a/Left#x."), global("a/Right#x.")]);
 }
 
 #[test]
@@ -2409,6 +2410,78 @@ fn a_generic_base_still_fails_when_no_later_base_has_arguments() {
          class A:\n    pass\n\n\n\
          class B(A):\n    pass\n\n\n\
          class C(A, B):\n    pass\n",
+    )]);
+    assert_eq!(inconsistent_classes(&indexed).len(), 2);
+}
+
+#[test]
+fn the_branches_of_an_if_and_an_else_do_not_merge_their_bases() {
+    // Only one `class Compat` runs. `MixinImpl` derives `Mixin`, so the bases of both branches
+    // together (`Mixin`, `MixinImpl`) have no C3 order. Each branch alone has one.
+    let (_scratch, indexed) = index_files(&[(
+        "m.py",
+        "import sys\n\n\n\
+         class Mixin:\n    def m(self):\n        pass\n\n\n\
+         class MixinImpl(Mixin):\n    def m(self):\n        pass\n\n\n\
+         if sys.argv:\n    class Compat(Mixin):\n        pass\nelse:\n    class Compat(MixinImpl):\n        pass\n\n\n\
+         class Sub(Compat):\n    def k(self):\n        return self.m()\n",
+    )]);
+    // Before the fix, `Compat` and `Sub` got a false `hierarchy-inconsistent` warning, and
+    // `self.m()` became a union of `Mixin#m` and `MixinImpl#m`.
+    assert_eq!(inconsistent_classes(&indexed), []);
+    // The first branch that names a base gives the order: `Sub`, `Compat`, `Mixin`.
+    assert_eq!(
+        indexed.symbols_of("m.py", "return self.m()", "m"),
+        [global("m/Mixin#m().")]
+    );
+}
+
+#[test]
+fn a_class_that_names_its_earlier_declaration_as_a_base_has_no_cycle() {
+    // `class A(A)` extends the earlier class `A`. Both have one symbol, so it is no cycle.
+    let (_scratch, indexed) = index_files(&[(
+        "m.py",
+        "class A:\n    def f(self):\n        pass\n\n\n\
+         class A(A):\n    def g(self):\n        return self.f()\n\n\n\
+         class C(A):\n    def h(self):\n        return self.g()\n",
+    )]);
+    assert_eq!(inconsistent_classes(&indexed), []);
+    assert_eq!(
+        indexed.symbols_of("m.py", "return self.f()", "f"),
+        [global("m/A#f().")]
+    );
+    assert_eq!(
+        indexed.symbols_of("m.py", "return self.g()", "g"),
+        [global("m/A#g().")]
+    );
+}
+
+#[test]
+fn a_later_declaration_gives_the_bases_when_the_first_has_none() {
+    // The first declaration has no base, so the second one gives the order of `A`.
+    let (_scratch, indexed) = index_files(&[(
+        "m.py",
+        "class B:\n    def f(self):\n        pass\n\n\n\
+         class A:\n    pass\n\n\n\
+         class A(B):\n    def g(self):\n        return self.f()\n",
+    )]);
+    assert_eq!(inconsistent_classes(&indexed), []);
+    assert_eq!(
+        indexed.symbols_of("m.py", "return self.f()", "f"),
+        [global("m/B#f().")]
+    );
+}
+
+#[test]
+fn a_real_failure_in_one_declaration_still_warns() {
+    // The one declaration that gives the order has no C3 order. `Compat` and `Sub` warn.
+    let (_scratch, indexed) = index_files(&[(
+        "m.py",
+        "import sys\n\n\n\
+         class A:\n    pass\n\n\n\
+         class B(A):\n    pass\n\n\n\
+         if sys.argv:\n    class Compat(A, B):\n        pass\nelse:\n    class Compat(B):\n        pass\n\n\n\
+         class Sub(Compat):\n    pass\n",
     )]);
     assert_eq!(inconsistent_classes(&indexed).len(), 2);
 }

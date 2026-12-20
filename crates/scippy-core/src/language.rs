@@ -889,6 +889,23 @@ pub enum HierarchyFailure {
     DepthFirst,
 }
 
+/// What the core does with two class declarations that have one symbol, such as the two
+/// branches of an `if` and an `else`.
+///
+/// Each pack sets the behavior with [`Analysis::redeclaration`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redeclaration {
+    /// The declarations are one class. Their supertypes join in one list. TypeScript declaration
+    /// merging works this way.
+    Merge,
+    /// Each declaration is its own class at run time, and the name has one of them. The core
+    /// cannot tell which one. The order of the class comes from the header of its first
+    /// declaration that names a supertype. The overrides still use the supertypes of all
+    /// declarations. A supertype that is the class itself names the earlier declaration, and
+    /// the core drops it. Python works this way.
+    First,
+}
+
 /// What a pack supplies so that the core can extract, resolve, and identify.
 pub trait Analysis: Send + Sync {
     /// Return a key for all runtime inputs that affect the file graph.
@@ -918,6 +935,11 @@ pub trait Analysis: Send + Sync {
     }
     /// What the core does with a class that has no C3 method resolution order.
     fn hierarchy_failure(&self) -> HierarchyFailure;
+    /// What the core does with two class declarations that have one symbol. The default merges
+    /// their supertypes.
+    fn redeclaration(&self) -> Redeclaration {
+        Redeclaration::Merge
+    }
     /// The supertypes of a class header that the runtime of the language leaves out of the base
     /// list when it builds the class. The core leaves them out of the method resolution order of
     /// the class. It still records the inheritance edge. `header` lists the supertypes that the

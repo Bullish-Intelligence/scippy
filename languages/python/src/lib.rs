@@ -175,8 +175,8 @@ use std::path::Path;
 use scippy_core::{
     Analysis, BindingRules, DeclKind, Descriptor, ExternalIdentity, ExtractionSpec,
     HeaderSupertype, HierarchyFailure, Identity, InputLoss, InputProblem, LanguagePack, Manifest,
-    Package, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, Scope, Severity, Stage,
-    SymbolKind,
+    Package, ProjectModel, ProjectRelativePath, Reach, Redeclaration, ReferenceKind, Scope,
+    Severity, Stage, SymbolKind,
 };
 
 mod manifest;
@@ -261,6 +261,14 @@ impl Analysis for PythonPack {
     /// An inconsistent hierarchy raises an error in Python, so no order exists.
     fn hierarchy_failure(&self) -> HierarchyFailure {
         HierarchyFailure::Unordered
+    }
+
+    /// Each `class` statement makes its own class. A class in each branch of an `if` and an
+    /// `else` never has the bases of both, and a base that names the class itself is the earlier
+    /// class of the name. The index cannot tell which statement runs, so the first statement
+    /// that names a base gives the bases.
+    fn redeclaration(&self) -> Redeclaration {
+        Redeclaration::First
     }
 
     /// `Generic[T].__mro_entries__` of CPython: `Generic[...]` leaves the base list when a later

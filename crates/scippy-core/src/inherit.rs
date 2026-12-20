@@ -28,8 +28,13 @@ use crate::language::HierarchyFailure;
 pub(crate) struct Inheritance {
     /// What `mro` does for a class that has no C3 order.
     failure: HierarchyFailure,
-    /// For each class, the symbols of its resolved supertypes in header order.
+    /// For each class, the symbols of its resolved supertypes in header order. A class with
+    /// several declarations has the supertypes of all of them.
     supertypes: BTreeMap<SymbolId, Vec<SymbolId>>,
+    /// For each class that the language lets one declaration define, the bases that give its
+    /// order: the header of that declaration. A class with no entry takes its supertypes. See
+    /// [`Inheritance::set_bases`].
+    bases: BTreeMap<SymbolId, Vec<SymbolId>>,
     /// For each class, the supertypes that the language leaves out of its base list at run
     /// time. The method resolution order skips them. The overrides and the edges keep them.
     omitted: BTreeMap<SymbolId, BTreeSet<SymbolId>>,
@@ -99,6 +104,7 @@ impl Inheritance {
         Self {
             failure,
             supertypes: BTreeMap::new(),
+            bases: BTreeMap::new(),
             omitted: BTreeMap::new(),
             methods: BTreeMap::new(),
             owners: BTreeMap::new(),
@@ -124,6 +130,31 @@ impl Inheritance {
         if !list.contains(&supertype) {
             list.push(supertype);
         }
+    }
+
+    /// Record the header of one declaration of `class` as the bases that give its order. The
+    /// first call for a class counts, and a later call changes nothing. Return true when the
+    /// call counted.
+    ///
+    /// Use it for a language where each declaration is its own class at run time, and only one
+    /// is live. Without it, the order of the class comes from all supertypes that
+    /// [`Inheritance::add_supertype`] recorded. The overrides and the other relations still use
+    /// all of them: the live declaration is not known.
+    pub fn set_bases(&mut self, class: &SymbolId, bases: Vec<SymbolId>) -> bool {
+        if self.bases.contains_key(class) {
+            return false;
+        }
+        self.forget_derived();
+        self.bases.insert(class.clone(), bases);
+        true
+    }
+
+    /// The bases that give the order of `class`.
+    fn bases_of(&self, class: &SymbolId) -> &[SymbolId] {
+        self.bases
+            .get(class)
+            .or_else(|| self.supertypes.get(class))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Record that the language leaves `supertype` out of the base list of `class`. The
@@ -285,7 +316,7 @@ impl Inheritance {
             return;
         }
         out.push(class.clone());
-        for supertype in self.supertypes.get(class).into_iter().flatten() {
+        for supertype in self.bases_of(class) {
             self.depth_first(supertype, out);
         }
     }
@@ -327,10 +358,8 @@ impl Inheritance {
     ) -> Option<Arc<[SymbolId]>> {
         let omitted = self.omitted.get(class);
         let bases: Vec<SymbolId> = self
-            .supertypes
-            .get(class)
-            .into_iter()
-            .flatten()
+            .bases_of(class)
+            .iter()
             .filter(|b| omitted.is_none_or(|o| !o.contains(*b)))
             .cloned()
             .collect();
@@ -882,6 +911,38 @@ mod tests {
         class(&mut i, "X", &["Y"], &["go"]);
         class(&mut i, "Y", &["X"], &["go"]);
         assert_eq!(i.ancestors(&sym("X")).len(), 2);
+    }
+
+    #[test]
+    fn the_first_bases_give_the_order_and_all_supertypes_give_the_overrides() {
+        // `Compat` has two declarations: `Compat(Mixin)` and `Compat(MixinImpl)`. The supertypes
+        // of both have no C3 order, because `MixinImpl` derives `Mixin`.
+        let mut i = Inheritance::new(HierarchyFailure::Unordered);
+        class(&mut i, "Mixin", &[], &["m"]);
+        class(&mut i, "MixinImpl", &["Mixin"], &["m"]);
+        class(&mut i, "Compat", &["Mixin", "MixinImpl"], &["m"]);
+        assert!(i.mro(&sym("Compat")).is_none());
+        assert_eq!(i.unordered(), [sym("Compat")]);
+        // The first header gives the order. A later header changes nothing.
+        assert!(i.set_bases(&sym("Compat"), vec![sym("Mixin")]));
+        assert!(!i.set_bases(&sym("Compat"), vec![sym("MixinImpl")]));
+        assert_eq!(mro_names(&i, "Compat"), ["Compat", "Mixin"]);
+        assert!(i.unordered().is_empty());
+        // The overrides still follow the supertypes of both declarations.
+        assert_eq!(
+            i.overrides().get(&sym("Compat.m")),
+            Some(&BTreeSet::from([sym("Mixin.m"), sym("MixinImpl.m")]))
+        );
+    }
+
+    #[test]
+    fn the_depth_first_order_follows_the_bases_too() {
+        let mut i = Inheritance::new(HierarchyFailure::DepthFirst);
+        class(&mut i, "Mixin", &[], &[]);
+        class(&mut i, "MixinImpl", &["Mixin"], &[]);
+        class(&mut i, "Compat", &["Mixin", "MixinImpl"], &[]);
+        assert!(i.set_bases(&sym("Compat"), vec![sym("MixinImpl")]));
+        assert_eq!(mro_names(&i, "Compat"), ["Compat", "MixinImpl", "Mixin"]);
     }
 
     /// A member `name.m` of the class `name`, with a type annotation when `annotated` is true.

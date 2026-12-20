@@ -170,7 +170,33 @@ fn is_static(function: Node, source: &str) -> bool {
     decorated
         .children(&mut cursor)
         .filter(|c| c.kind() == "decorator")
-        .any(|d| text(d, source).trim_start_matches('@').trim() == "staticmethod")
+        .any(|d| {
+            let mut cursor = d.walk();
+            // A comment after the decorator is a child of it. It is no expression.
+            d.named_children(&mut cursor)
+                .find(|n| n.kind() != "comment")
+                .is_some_and(|expression| names_static(expression, source))
+        })
+}
+
+/// True when the expression of a decorator is `staticmethod` or `builtins.staticmethod`, with
+/// or without parentheses around it.
+fn names_static(expression: Node, source: &str) -> bool {
+    match expression.kind() {
+        "identifier" => text(expression, source) == "staticmethod",
+        "attribute" => {
+            let named = |field: &str, name: &str| {
+                expression
+                    .child_by_field_name(field)
+                    .is_some_and(|n| n.kind() == "identifier" && text(n, source) == name)
+            };
+            named("object", "builtins") && named("attribute", "staticmethod")
+        }
+        "parenthesized_expression" => expression
+            .named_child(0)
+            .is_some_and(|inner| names_static(inner, source)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +227,34 @@ mod tests {
     fn a_static_method_and_a_starred_first_parameter_have_no_receiver() {
         let source = "class A:\n    @staticmethod\n    def s(o):\n        return o.x\n    def t(*o):\n        return o.x\n";
         assert!(receivers(source).is_empty());
+    }
+
+    #[test]
+    fn a_static_method_is_found_through_a_comment_a_module_prefix_and_parentheses() {
+        for decorator in [
+            "@staticmethod  # a comment",
+            "@builtins.staticmethod",
+            "@builtins.staticmethod  # a comment",
+            "@(staticmethod)",
+            "@ staticmethod",
+        ] {
+            let source = format!("class A:\n    {decorator}\n    def s(o):\n        return o.x\n");
+            assert!(receivers(&source).is_empty(), "{decorator}");
+        }
+    }
+
+    #[test]
+    fn another_decorator_keeps_the_receiver() {
+        for decorator in [
+            "@staticmethod_like",
+            "@other.staticmethod",
+            "@builtins.staticmethod2",
+            "@staticmethod()",
+            "@property  # staticmethod",
+        ] {
+            let source = format!("class A:\n    {decorator}\n    def s(o):\n        return o.x\n");
+            assert_eq!(receivers(&source), ["o"], "{decorator}");
+        }
     }
 
     #[test]

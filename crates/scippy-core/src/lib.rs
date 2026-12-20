@@ -53,8 +53,8 @@ pub use language::{
     ExternalIdentity, ExtraFile, ExtraFiles, ExtractionSpec, HeaderSupertype, HierarchyFailure,
     Identity, IdentityFamily, LanguagePack, Manifest, NativeAnalysis, NativeDeclaration,
     NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference, NativeSource,
-    NativeTarget, PrepareError, PreparedPack, ProjectFile, ProjectModel, Reach, ReferenceKind,
-    ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
+    NativeTarget, PrepareError, PreparedPack, ProjectFile, ProjectModel, Reach, Redeclaration,
+    ReferenceKind, ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
 };
 pub use loss::{
     InputLoss, InputProblem, LossScope, UNCLASSIFIED_ERROR, input_complete, lost_inside,

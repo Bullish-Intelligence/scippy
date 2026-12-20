@@ -6,7 +6,7 @@ use crate::bindings::Bound;
 use crate::emit::{Document, Occurrence, Role, SymbolInfo};
 use crate::identity::SymbolId;
 use crate::inherit::{Inheritance, Selection};
-use crate::language::{Analysis, DeclKind, HeaderSupertype, ReferenceKind};
+use crate::language::{Analysis, DeclKind, HeaderSupertype, Redeclaration, ReferenceKind};
 use crate::positions::LineIndex;
 use crate::project::ProjectRelativePath;
 use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
@@ -43,6 +43,10 @@ pub(super) fn enclosing_class(declared: &[Declared], start: u32, end: u32) -> Op
         .filter(|d| d.fact.extent.0 <= start && end <= d.fact.extent.1)
         .min_by_key(|d| d.fact.extent.1 - d.fact.extent.0)
 }
+
+/// The class symbol of a header, and the extent of its declaration when each declaration has
+/// its own header.
+type HeaderKey = (SymbolId, Option<(u32, u32)>);
 
 /// Add the supertypes and the methods of the classes of one document.
 pub(super) fn record_inheritance(
@@ -85,8 +89,11 @@ pub(super) fn record_inheritance(
         })
         .collect();
     // The resolved supertypes of each class in header order, with the header facts that the
-    // pack needs to tell what the runtime leaves out.
-    let mut headers: BTreeMap<SymbolId, Vec<(SymbolId, bool)>> = BTreeMap::new();
+    // pack needs to tell what the runtime leaves out. A pack that says `Redeclaration::First`
+    // gets one header for each declaration, in source order. Else the headers of the
+    // declarations of one symbol join.
+    let first = analysis.redeclaration() == Redeclaration::First;
+    let mut headers: BTreeMap<HeaderKey, Vec<(SymbolId, bool)>> = BTreeMap::new();
     for &(start, end) in &doc.facts.supertypes {
         let (Some(class), Some(supertype)) = (
             enclosing_class(&doc.declared, start, end),
@@ -95,12 +102,17 @@ pub(super) fn record_inheritance(
             continue;
         };
         if !class.symbol.is_local() {
-            let header = headers.entry(class.symbol.clone()).or_default();
-            if !header.iter().any(|(s, _)| s == *supertype) {
-                let arguments = doc.facts.supertype_arguments.binary_search(&(start, end));
-                header.push(((*supertype).clone(), arguments.is_ok()));
+            let site = first.then_some(class.fact.extent);
+            let header = headers.entry((class.symbol.clone(), site)).or_default();
+            // With `First`, a supertype that is the class itself names the earlier declaration
+            // of the name (`class A(A)`). It is no supertype.
+            if !(first && **supertype == class.symbol) {
+                if !header.iter().any(|(s, _)| s == *supertype) {
+                    let arguments = doc.facts.supertype_arguments.binary_search(&(start, end));
+                    header.push(((*supertype).clone(), arguments.is_ok()));
+                }
+                inheritance.add_supertype(&class.symbol, (*supertype).clone());
             }
-            inheritance.add_supertype(&class.symbol, (*supertype).clone());
             capture.edges.push(AnalysisEdge {
                 kind: "inheritance".to_owned(),
                 path: doc.path.as_str().to_owned(),
@@ -115,7 +127,15 @@ pub(super) fn record_inheritance(
             });
         }
     }
-    for (class, header) in headers {
+    for ((class, _), header) in headers {
+        // With `First`, the first declaration that names a supertype gives the order. A
+        // later declaration changes neither the order nor what the runtime leaves out.
+        if first {
+            let bases = header.iter().map(|(s, _)| s.clone()).collect();
+            if header.is_empty() || !inheritance.set_bases(&class, bases) {
+                continue;
+            }
+        }
         let listed: Vec<HeaderSupertype<'_>> = header
             .iter()
             .map(|(symbol, has_arguments)| HeaderSupertype {
