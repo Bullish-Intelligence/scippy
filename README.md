@@ -17,14 +17,20 @@ annotated declaration, else the most derived store).
 `scippy languages` lists the built-in language packs.
 
 The Loci pack (Gate 5) indexes a notes vault: a project root that has `.loci/vault.toml`.
-Without that file, the pack is off and `.md` files belong to no pack. The pack follows
+Without that file, the pack is off and `.md` files belong to no pack. A `.loci/vault.toml` that is
+not a file (a folder, for example) fails the run with `vault-manifest-invalid`: the pack does not
+turn itself off. A malformed manifest fails the run the same way, for every set of files, before
+the run reads or writes any output. The pack follows
 `loci-core`: the same scanner, the same resolution order, and the same states. A tie is
 `ambiguous` and gets no occurrence. The test oracle is `loci --json graph/relations`.
 The pack reads `[[root]]`, `roots_file`, and `[policy] ignore_file`, as `loci-core` does. A root is a
 code repository. Its Python files go to the Python pack and its notes to the Loci pack. A path that
 the ignore list or `discovery.exclude` hides is hidden from every pack. A note that is not UTF-8 is
-skipped with a warning, where `loci-core` reads it lossy. A link with a resolved anchor has two
-occurrences: one over the target part, for the note, and one over the anchor part.
+skipped with a warning, where `loci-core` reads it lossy. A note name with a newline is valid in the
+vault and in an extra root. A name with a backslash is `invalid-path` in both. The vault walk and
+the root lister of `loci-core` treat a newline name differently. Scippy follows the vault walk. A
+link with a resolved anchor has two occurrences: one over the target part, for the note, and one
+over the anchor part.
 
 A root can lie inside another root. The Loci pack finds each such pair when it lists the roots.
 It compares the canonical real path of each folder, and the device and inode of the folder and of
@@ -129,6 +135,8 @@ project, through the `.loci` link):
 - The owner class differs from `scip-python` at 3,041 positions on mypy. The rebind convention
   differs at 5,028 positions.
 - Base relationships to external (builtin) classes are not emitted.
+- Two declarations of one Python class that form a loop, such as `class A`, `class B(A)`, and
+  `class A(B)`, give a false `hierarchy-inconsistent` warning (see "Class order").
 - Identity evaluation limits: the truth is a proxy, only Python was measured at scale, few moves
   exist, and annotation survival is not measured (`identity-eval-2026-11-16/REPORT.md`, section 10).
 - The metalayer makes no promise for entity IDs or the schema. A version change rebuilds the database.
@@ -247,7 +255,7 @@ rebuilds it.
   flag changes the key, and the run publishes a new revision. A database with an older storage
   format version is rebuilt, so the next run publishes.
 - The tables are `file`, `symbol`, `occurrence`, `reference`, `reference_candidate`, `edge`,
-  `diagnostic`, and the relation `file_reference`. A reference row exists for every outcome:
+  `diagnostic`, `lost_input`, and the relation `file_reference`. A reference row exists for every outcome:
   resolved, ambiguous, unresolved, and bounded. Spans are UTF-8 byte offsets. The store holds no
   source text. `View::source` reads a file again and checks its SHA-256.
 - `file_reference` has one row for each file, target symbol, and kind. A support is one resolved
@@ -281,9 +289,9 @@ rebuilds it.
 - `Metalayer::view` starts one read transaction. Its methods read one revision. Integer ids
   stay inside the database. `Metalayer::open_read_only` never writes, creates, or rebuilds.
 - A database with an older format version is dropped and rebuilt. A database with a newer
-  version is refused. Before `scippy index` drops an older database, it checks the root set of the
+  version is refused with the advice `use a newer scippy, or delete the database`. Before `scippy index` drops an older database, it checks the root set of the
   database and the identity store. A refusal leaves the database as it was.
-- `analyze` returns the structured analysis result to a Rust caller: `AnalysisResult` replaces the old snapshot and the old SCIP input. The caller checks the strictness with `Strictness::check`, takes the SCIP bytes from `AnalysisResult::scip_bytes`, which encodes them once, and writes the same bytes with `write_scip`. `Metalayer::publish` takes no bytes: it reads them from the result, and it refuses a result with lost input when `record_strict` is set.
+- `analyze` returns the structured analysis result to a Rust caller: `AnalysisResult` replaces the old snapshot and the old SCIP input. The caller checks the strictness with `Strictness::check`, takes the SCIP bytes from `AnalysisResult::scip_bytes`, which encodes them once, and writes the same bytes with `write_scip`. `Metalayer::publish` takes no bytes: it reads them from the result, and it refuses a result with lost input when `record_strict` is set. The revision table also checks that `strict` implies `input_complete`.
 - A publish rewrites only the files that changed. Each `file` row holds a digest: a SHA-256 over all
   that the snapshot says about the file (its file row with the content hash, its document, its
   references with their resolved targets, and its edges). The publish compares the new digests
@@ -319,14 +327,23 @@ other and with the stored `sha256`. A stale file does not change `input_complete
 A path with no valid UTF-8 name has no row. Its diagnostic (`non-utf8-path` or `invalid-path`)
 makes the input incomplete instead.
 
-The snapshot field `input_complete` is true only when the run lost no input. It is false when:
+The snapshot field `input_complete` is true only when the run lost no input. The run keeps one
+list of losses. A loss has a reason (the enum `LossReason`, with a stable code) and a scope: a
+path or the whole run. `input_complete` is false when the list is not empty. The list holds:
 
-- a file has the status `skipped` or `failed`. A shadowed file does not count;
-- a diagnostic has the severity `Error`;
-- a diagnostic has the code `manifest-error`, `support-file-error`, `root-name-collision`,
-  `file-too-large`, `non-utf8-path`, or `invalid-path`. They report a `pyproject.toml` or
-  `tsconfig.json` that cannot be used, a dependency name that two roots share, a note over a
-  size cap, and a path that has no valid name. These losses have no file row.
+- a file with the status `skipped` or `failed`, at the path of the file. A shadowed file does not
+  count;
+- a folder that a lister cannot read, at the folder. A file that it cannot read, and a note over
+  its size cap, at the file;
+- a name that is not valid (`non-utf8-path`, `invalid-path`), at its parent folder, or in the whole
+  run when the parent is the project root;
+- a manifest or support file that cannot be used (`manifest-error`, `support-file-error`), and a
+  dependency name that two roots share (`root-name-collision`);
+- a root that a pack cannot list (`root-unavailable`, `root-list-failed`);
+- an error diagnostic that no other loss explains (`unclassified-error`), in the whole run.
+
+One constructor makes a loss and its diagnostic together, so a producer cannot lose input with no
+diagnostic. A loss with no file row, such as a bad manifest, still makes the input incomplete.
 
 The snapshot field `analysis_exact` is true only when no reference search stopped at a limit.
 It is independent of `input_complete`. A search that stops gives one of two results:
@@ -350,14 +367,8 @@ The run fails only when it lost input inside the selection. Each loss has a scop
 file or a folder prefix) or the whole run. One function decides the overlap. A loss at a path
 overlaps the selection when either path is a prefix of the other, by whole segments. So a loss
 at a root overlaps a selection inside that root. A loss of the whole run overlaps every
-selection. The run records a loss for each lost file (status `skipped` or `failed`), a folder
-that it cannot read, a manifest or support file that it cannot use, a root that a pack cannot
-list (`root-unavailable`, `root-list-failed`), a dependency name that two roots share, a note
-over its size limit, and a name that is not valid (at its parent folder, or in the whole run
-when the parent is the project root). It records a loss of the whole run with the reason
-`unclassified-error` for each error diagnostic that no other record explains. The facts
-database keeps the losses in the table `lost_input`, and `input_complete` is true exactly when
-the table is empty.
+selection. The losses are the list above. The facts database keeps them in the table
+`lost_input`, and `input_complete` is true exactly when the table is empty.
 
 This is the safe choice: a silent pass could hide a loss inside the selection. A prefix matches
 whole path segments: `1_Projects` matches `1_Projects/a.md` and not `1_Projects2/a.md`. A prefix
@@ -376,8 +387,8 @@ and exits with code 3 when there is any.
 `--project-root-only` limits the run to the project root (see the Loci pack above). The revision
 records it as `project_root_only`, and the options of the run (so the input digest) carry it.
 `index --json` prints it as `value.project_root_only`, and `metalayer show --json` prints it as
-`value.project_root_only`. The storage format version is 15 (it was 14): it adds the column
-`file.digest`. A run with an older database rebuilds it.
+`value.project_root_only`. The storage format version is 17. A run with an older database
+rebuilds it.
 
 `--roots-links-only` works the same way: the revision records it as `roots_links_only`, the
 options of the run (so the input digest) carry it, and `index --json` and `metalayer show --json`
@@ -388,9 +399,10 @@ promise for these IDs or for the schema. The metalayer has no history, watcher, 
 The CLI publishes first and then writes the SCIP file. A failed SCIP write reports the
 revision that the database already committed.
 An edit during indexing does not mix two versions of a file. The indexer reads live files and
-does not capture a filesystem snapshot, but it reads each file once. The manifests
-(`pyproject.toml`, `package.json`, `tsconfig.json`), the Loci configuration, and the binary
-check of the Loci listing are separate reads. They are not project sources in the snapshot.
+does not capture a filesystem snapshot, but it reads each file once. It also reads each manifest
+(`pyproject.toml`, `package.json`, `tsconfig.json`) once, so the hash of a manifest describes the
+text that the parser reads. The Loci configuration and the binary check of the Loci listing are
+separate reads. They are not project sources in the snapshot.
 Keep both databases outside the project and its roots.
 
 ### The result of `scippy index`
@@ -795,6 +807,27 @@ The rules read the written guard only. They infer no type.
 - The narrowing stays inside the guarded statements. An inner guard shadows an outer guard.
   The declared type still resolves a member that `C` lacks.
 
+### Class order
+
+A member lookup through a Python receiver searches the classes in the C3 order, as CPython does.
+The core computes the order of each class once per run.
+
+- A class with no C3 order, or in a cycle, gives the warning `hierarchy-inconsistent` and has no
+  order. The Python pack does not use the depth-first order then. A reference that needs the
+  order keeps its graph target, or is ambiguous with the cause `unordered`: the export shows
+  `ambiguity: competing` and `unordered: true`, and the run reports `analysis_exact: false`.
+  The TypeScript pack keeps the depth-first order.
+- `Generic[...]` leaves the order when a later base has type arguments, or when the bare
+  `Protocol` is a base, as CPython does. `class Q(Generic[T], Base[T])` is valid.
+  `Protocol[T]` stays in the order. `class Bad(Generic[T], Base)` still warns.
+- When two declarations give one class symbol (`if` and `else` branches, or a redefinition), the
+  first declaration that names a supertype gives the order. A supertype that is the class itself
+  is dropped: it names the earlier declaration. The overrides, the inheritance edges, and the
+  union checks use the supertypes of all declarations. TypeScript declaration merging does not
+  change.
+- A method with the decorator `staticmethod` has no receiver. The pack reads the decorator
+  expression, so `@staticmethod  # comment`, `@builtins.staticmethod`, and `@(staticmethod)` all count.
+
 ## Debugging an index
 
 `--trace FILE` writes one line for each reference location with its outcome:
@@ -879,7 +912,7 @@ The same variable prints the time of each step of the stages that run over all d
 The same variable prints the time of the other parts of a run. The label shows the part, in the order of the run.
 
 - `stage prepare NAME`: the steps of `PreparedWorkspace::new`: `extra_files` (the listing of the extra roots), `discover`, and `support_inputs`.
-- `stage run NAME`: the steps of the analysis. They are `packs` (the wall time of all packs), `native_wait` (the time that the run waits for the native pack after the other packs end), one step for each pack (named by the pack id), `merge_stubs`, `stale_files`, and `lost_files`.
+- `stage run NAME`: the steps of the analysis. They are `packs` (the wall time of all packs), `native_wait` (the time that the run waits for the native pack after the other packs end), one step for each pack (named by the pack id), `merge_outputs`, `stale_files`, and `lost_files`.
 - `stage native-PACK NAME`: the steps of a native pack inside its step: `read_sources`, `analyze`, `identities`, and `reconcile_build`.
 - `stage loci-extra-files listing` and `stage loci-analyze NAME`: the steps of the Loci pack: `settings`, `classify`, `analyze_notes`, `vault_new`, and `build_output`. The step `resolve` is the time of the link resolution. It is part of `build_output`.
 - `stage result NAME`: `documents` and `sort_and_flags`.
