@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::loss::LossReason;
+
 /// How serious a diagnostic is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 pub enum Severity {
@@ -61,8 +63,9 @@ pub struct LostFile {
     pub pack: Option<String>,
     /// Where the run read a file that lies outside the project root.
     pub real_path: Option<String>,
-    /// The code of the diagnostic that decided the loss.
-    pub reason: &'static str,
+    /// Why the run did not index the file. The code of the reason is the code of the diagnostic
+    /// that reports it.
+    pub reason: LossReason,
     /// The SHA-256 of the bytes that the run read, when it read them.
     pub sha256: Option<String>,
 }

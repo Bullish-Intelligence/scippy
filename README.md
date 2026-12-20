@@ -795,6 +795,12 @@ The rules read the written guard only. They infer no type.
 `--trace FILE` writes one line for each reference location with its outcome:
 resolved, ambiguous, unresolved, or bounded. The file is not part of the index.
 
+The `.scip` file and the trace file get the same atomic write. Scippy writes a temporary file
+named `.scippy-tmp-<process id>-<count>` in the output folder, syncs it, renames it to the output
+name, and syncs the folder. A failed write keeps the old file. A kill between the write and the
+rename leaves the temporary file behind. Scippy does not clean it up: delete a `.scippy-tmp-*`
+file by hand when no `scippy` process runs in that folder.
+
 ## Performance
 
 The index keeps its output when it gets faster. Three changes of the fork and one of Scippy

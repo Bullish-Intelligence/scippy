@@ -5,6 +5,7 @@ use super::finish::lose;
 use crate::bindings::{BindingEngine, BuildFailure};
 use crate::extract::{Extractor, Facts};
 use crate::language::{Analysis, ProjectModel};
+use crate::loss::LossReason;
 use crate::project::FoundFile;
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
 use crate::source::SourceStore;
@@ -19,15 +20,15 @@ pub(super) fn read_source(
 ) -> Option<Arc<str>> {
     match store.get(file) {
         Ok(stored) => Some(Arc::clone(&stored.text)),
-        Err((code, message)) => {
+        Err((reason, message)) => {
             report.files_skipped += 1;
-            lose(report, &file.path, code);
+            lose(report, &file.path, *reason);
             report.diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
                 stage: Stage::Discover,
                 file: Some(file.path.as_str().to_string()),
                 range: None,
-                code,
+                code: reason.code(),
                 message: message.clone(),
             });
             None
@@ -93,11 +94,11 @@ pub(super) fn parse_file(
     };
     if let Some(winner) = model.shadowed_by(&file.path) {
         report.files_shadowed += 1;
-        lose(report, &file.path, "shadowed-file");
+        lose(report, &file.path, LossReason::ShadowedFile);
         report.diagnostics.push(diagnostic(
             Stage::Identity,
             Severity::Warning,
-            "shadowed-file",
+            LossReason::ShadowedFile.code(),
             None,
             format!(
                 "skipped: {} shadows this file, so no import reaches it",
@@ -138,11 +139,11 @@ pub(super) fn parse_file(
                 tree
             } else {
                 report.files_skipped += 1;
-                lose(report, &file.path, "syntax-error");
+                lose(report, &file.path, LossReason::SyntaxError);
                 report.diagnostics.push(diagnostic(
                     Stage::Parse,
                     Severity::Warning,
-                    "syntax-error",
+                    LossReason::SyntaxError.code(),
                     Some((error.start_byte, error.end_byte)),
                     "skipped: the file has a syntax error".to_string(),
                 ));
@@ -173,12 +174,12 @@ pub(super) fn finish_file(
 ) -> Option<Doc> {
     if let Err(failure) = added {
         report.files_skipped += 1;
-        lose(report, &file.path, "bind-error");
+        lose(report, &file.path, LossReason::BindError);
         report.diagnostics.push(diagnostic_for(
             file,
             Stage::Bind,
             Severity::Warning,
-            "bind-error",
+            LossReason::BindError.code(),
             None,
             format!("skipped: {}", failure.message),
         ));

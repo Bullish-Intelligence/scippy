@@ -245,17 +245,15 @@ fn write_atomic_with(
         path: temp.clone(),
         source,
     };
-    let written = write_temp(file, bytes)
-        .map_err(on_temp)
-        .and_then(|()| {
-            fs::rename(&temp, path).map_err(|e| {
-                // The rename can fail because of the target. Name both paths.
-                on_temp(std::io::Error::new(
-                    e.kind(),
-                    format!("cannot rename it to {}: {e}", path.display()),
-                ))
-            })
-        });
+    let written = write_temp(file, bytes).map_err(on_temp).and_then(|()| {
+        fs::rename(&temp, path).map_err(|e| {
+            // The rename can fail because of the target. Name both paths.
+            on_temp(std::io::Error::new(
+                e.kind(),
+                format!("cannot rename it to {}: {e}", path.display()),
+            ))
+        })
+    });
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
         return Err(error);
@@ -1073,7 +1071,10 @@ mod tests {
         write_atomic_with(&out, b"new", counts(&[0, 1])).unwrap();
         assert_eq!(fs::read(&out).unwrap(), b"new");
         assert_eq!(fs::read(&taken).unwrap(), b"sentinel");
-        assert_eq!(dir_names(dir.path()), [temp_name(0), "index.scip".to_owned()]);
+        assert_eq!(
+            dir_names(dir.path()),
+            [temp_name(0), "index.scip".to_owned()]
+        );
     }
 
     #[test]

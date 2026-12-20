@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use scippy_core::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile,
     AnalysisOccurrence, AnalysisReference, AnalysisResult, AnalysisSite, AnalysisSymbol,
-    ReferenceOutcome,
+    Candidates, ReferenceOutcome,
 };
 
 use crate::publish::sha256_hex;
 use crate::publish_incremental::LAST_INCREMENTAL;
-use crate::tests::{layer, publish_with, rich, vault};
+use crate::tests::{layer, publish_with, reason_of, rich, vault};
 use crate::*;
 
 /// Every fact row as text, with each row id replaced by the name that it stands for. The dump
@@ -371,7 +371,7 @@ fn random_source(rng: &mut Rng) -> Source {
         kind: ["Function", "Class", "Variable"][rng.below(3)],
         references,
         lost: if rng.chance(10) {
-            Some(["shadowed-file", "syntax-error", "too-big"][rng.below(3)])
+            Some(["shadowed-file", "syntax-error", "file-too-large"][rng.below(3)])
         } else {
             None
         },
@@ -421,13 +421,13 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
                 path: path.clone(),
                 pack: Some("python".into()),
                 real_path: None,
-                status: scippy_core::file_status(reason).into(),
+                status: reason_of(reason).file_status().into(),
                 reason: reason.into(),
                 sha256: None,
             });
-            if matches!(scippy_core::file_status(reason), "skipped" | "failed") {
+            if matches!(reason_of(reason).file_status(), "skipped" | "failed") {
                 s.lost_input_mut()
-                    .push(scippy_core::InputLoss::at_text(path, reason));
+                    .push(scippy_core::InputLoss::at_text(path, reason_of(reason)));
             }
         }
         if !f.document {
@@ -477,7 +477,7 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
             at += 10;
             let mut limit = None;
             if r.kind == 1 && r.target.is_some() {
-                limit = Some(Bound::Work);
+                limit = Some(KeptBound::Work);
             }
             let outcome = match r.kind {
                 0 | 1 => ReferenceOutcome::Resolved {
@@ -485,7 +485,12 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
                     limit,
                 },
                 2 => ReferenceOutcome::Ambiguous {
-                    candidates: vec![POOL[n % 5].into(), POOL[(n + 1) % 5].into(), target.into()],
+                    candidates: Candidates::new(vec![
+                        POOL[n % 5].into(),
+                        POOL[(n + 1) % 5].into(),
+                        target.into(),
+                    ])
+                    .unwrap(),
                     kind: if n % 2 == 0 {
                         AmbiguityKind::Union
                     } else {

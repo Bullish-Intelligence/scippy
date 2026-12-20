@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ScippyError;
 use crate::language::{ExtraFile, ProjectFile};
-use crate::loss::{InputLoss, InputProblem};
+use crate::loss::{InputLoss, InputProblem, LossReason};
 use crate::report::{Diagnostic, LostFile, Severity, Stage};
 
 /// What the walker needs from a language pack: the name and the file test.
@@ -279,7 +279,7 @@ impl Walk<'_> {
                 let file = (!prefix.is_empty()).then(|| prefix.trim_end_matches('/').to_string());
                 self.lose_folder(
                     Severity::Error,
-                    "unreadable-directory",
+                    LossReason::UnreadableDirectory,
                     prefix,
                     file,
                     e.to_string(),
@@ -323,7 +323,7 @@ impl Walk<'_> {
                         self.found.files_skipped += 1;
                         self.lose_folder(
                             Severity::Warning,
-                            "non-utf8-path",
+                            LossReason::NonUtf8Path,
                             prefix,
                             None,
                             format!("skipped directory with a non-UTF-8 name: {name:?}"),
@@ -346,7 +346,7 @@ impl Walk<'_> {
                         format!("{prefix}{n}"),
                         pack,
                         None,
-                        "symlink-skipped",
+                        LossReason::SymlinkSkipped,
                         Some((
                             Severity::Warning,
                             "symbolic links are not indexed".to_string(),
@@ -378,7 +378,7 @@ impl Walk<'_> {
                 self.found.files_skipped += 1;
                 self.lose_folder(
                     Severity::Warning,
-                    "non-utf8-path",
+                    LossReason::NonUtf8Path,
                     prefix,
                     None,
                     format!("skipped file with a non-UTF-8 name: {name:?}"),
@@ -392,7 +392,7 @@ impl Walk<'_> {
                     self.found.files_skipped += 1;
                     self.lose_folder(
                         Severity::Warning,
-                        "invalid-path",
+                        LossReason::InvalidPath,
                         prefix,
                         None,
                         e.to_string(),
@@ -435,7 +435,7 @@ impl Walk<'_> {
                 relative.as_str().to_owned(),
                 None,
                 real.as_deref(),
-                "ambiguous-language",
+                LossReason::AmbiguousLanguage,
                 Some((
                     Severity::Error,
                     format!("claimed by more than one language pack: {}", ids.join(", ")),
@@ -450,7 +450,7 @@ impl Walk<'_> {
                 relative.as_str().to_owned(),
                 pack,
                 real.as_deref(),
-                "file-too-large",
+                LossReason::FileTooLarge,
                 Some((
                     Severity::Warning,
                     format!(
@@ -469,7 +469,7 @@ impl Walk<'_> {
                 relative.as_str().to_owned(),
                 pack,
                 real.as_deref(),
-                "input-limit-reached",
+                LossReason::InputLimitReached,
                 None,
             );
             return;
@@ -481,7 +481,7 @@ impl Walk<'_> {
                 relative.as_str().to_owned(),
                 pack,
                 real.as_deref(),
-                "input-limit-reached",
+                LossReason::InputLimitReached,
                 Some((
                     Severity::Error,
                     format!(
@@ -508,7 +508,7 @@ impl Walk<'_> {
         path: String,
         pack: Option<&'static str>,
         real: Option<&Path>,
-        reason: &'static str,
+        reason: LossReason,
         warning: Option<(Severity, String)>,
     ) {
         if let Some((severity, message)) = warning {
@@ -517,7 +517,7 @@ impl Walk<'_> {
                 stage: Stage::Discover,
                 file: Some(path.clone()),
                 range: None,
-                code: reason,
+                code: reason.code(),
                 message,
             });
         }
@@ -536,14 +536,14 @@ impl Walk<'_> {
     fn lose_folder(
         &mut self,
         severity: Severity,
-        code: &'static str,
+        reason: LossReason,
         prefix: &str,
         file: Option<String>,
         message: String,
     ) {
-        let scope = InputLoss::at_text(prefix.trim_end_matches('/'), code).scope;
+        let scope = InputLoss::at_text(prefix.trim_end_matches('/'), reason).scope;
         let (diagnostic, loss) =
-            InputProblem::new(severity, Stage::Discover, code, scope, file, message).into_parts();
+            InputProblem::new(severity, Stage::Discover, reason, scope, file, message).into_parts();
         self.found.diagnostics.push(diagnostic);
         self.found.losses.push(loss);
     }
@@ -558,7 +558,7 @@ mod tests {
         found
             .lost
             .iter()
-            .map(|l| (l.path.as_str(), l.pack.as_deref(), l.reason))
+            .map(|l| (l.path.as_str(), l.pack.as_deref(), l.reason.code()))
             .collect()
     }
 

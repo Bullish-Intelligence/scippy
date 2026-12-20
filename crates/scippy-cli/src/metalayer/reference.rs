@@ -27,7 +27,7 @@ pub(super) fn reference_value(
         StoredOutcome::Ambiguous {
             candidates, kind, ..
         } => {
-            let mut sorted = candidates.clone();
+            let mut sorted = candidates.to_vec();
             sorted.sort();
             sorted.dedup();
             ("ambiguous", None, None, Some(kind.code()), sorted)

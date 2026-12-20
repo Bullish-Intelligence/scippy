@@ -175,7 +175,7 @@ impl Fields {
             ReferenceOutcome::Resolved { target, limit } => {
                 self.0.update([0]);
                 self.text(target);
-                self.maybe(limit.map(scippy_core::Bound::code));
+                self.maybe(limit.map(scippy_core::KeptBound::code));
             }
             ReferenceOutcome::Ambiguous {
                 candidates,
@@ -247,7 +247,7 @@ impl Fields {
             LossScope::Path(path) => Some(path.as_str()),
             LossScope::Run => None,
         });
-        self.text(reason);
+        self.text(reason.code());
     }
 
     pub(crate) fn input(&mut self, input: &AnalysisInput) {

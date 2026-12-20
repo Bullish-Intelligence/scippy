@@ -1,7 +1,7 @@
 //! The orchestration of one run: discover, index each pack, merge, and write.
 
 use super::finish::lose;
-use super::inputs::read_support_inputs;
+use super::inputs::{ManifestTexts, SupportInputs, read_support_inputs};
 use super::merge::{Merged, in_registry_order, merge_outputs};
 use super::native::index_native_pack;
 use super::stack::index_pack;
@@ -15,7 +15,7 @@ use crate::error::ScippyError;
 use crate::language::{
     DependencyAlias, Engine, ExtraFile, IdentityFamily, LanguagePack, PreparedPack,
 };
-use crate::loss::InputLoss;
+use crate::loss::{InputLoss, LossReason};
 use crate::project::{self, Discovery, FoundFile, ProjectRelativePath, Router};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
 use crate::result::AnalysisResult;
@@ -49,6 +49,9 @@ pub struct PreparedWorkspace<'a> {
     roots: Vec<ProjectRelativePath>,
     aliases: Vec<DependencyAlias>,
     support_inputs: Vec<AnalysisInput>,
+    /// The bytes of the manifests, read once for the hash of `support_inputs`. The packs parse
+    /// these bytes, so the hash always describes the parsed text.
+    manifests: ManifestTexts,
     store: SourceStore,
 }
 
@@ -125,7 +128,10 @@ impl<'a> PreparedWorkspace<'a> {
         // the run then differs from its stored hash, and `check` reports it.
         let mark = stages.start();
         let prepared_refs: Vec<&dyn PreparedPack> = prepared.iter().map(|p| &**p).collect();
-        let support_inputs = read_support_inputs(
+        let SupportInputs {
+            inputs: support_inputs,
+            manifests,
+        } = read_support_inputs(
             &found.root,
             &languages,
             &prepared_refs,
@@ -153,6 +159,7 @@ impl<'a> PreparedWorkspace<'a> {
             roots,
             aliases,
             support_inputs,
+            manifests,
             store,
         })
     }
@@ -248,6 +255,7 @@ fn collect(
         roots,
         aliases,
         support_inputs,
+        manifests,
         store,
         ..
     } = workspace;
@@ -275,6 +283,7 @@ fn collect(
         shards,
         extra_files,
         aliases,
+        manifests,
         store,
         request,
         services: &services,
@@ -421,6 +430,7 @@ struct Lane<'a> {
     shards: &'a [ProjectRelativePath],
     extra_files: &'a [ExtraFile],
     aliases: &'a [DependencyAlias],
+    manifests: &'a ManifestTexts,
     store: &'a SourceStore,
     request: &'a IndexRequest,
     services: &'a Services,
@@ -482,6 +492,7 @@ impl Lane<'_> {
                 self.shards,
                 self.extra_files,
                 self.aliases,
+                self.manifests,
                 &self.services.cache,
             ),
             Engine::Native(native) => index_native_pack(&run, native, &self.found.all_files),
@@ -508,14 +519,14 @@ fn skip_unsupported(pack: &str, files: &[&FoundFile]) -> PackOutput {
     let report = &mut output.report;
     report.files_skipped += files.len();
     for file in files {
-        lose(report, &file.path, "unsupported-language");
+        lose(report, &file.path, LossReason::UnsupportedLanguage);
     }
     report.diagnostics.push(Diagnostic {
         severity: Severity::Warning,
         stage: Stage::Discover,
         file: None,
         range: None,
-        code: "unsupported-language",
+        code: LossReason::UnsupportedLanguage.code(),
         message: format!(
             "the {pack} pack does not support indexing yet: skipped {} file(s)",
             files.len()

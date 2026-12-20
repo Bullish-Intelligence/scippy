@@ -20,8 +20,8 @@ use crate::project::ProjectRelativePath;
 use crate::report::IndexReport;
 use crate::snapshot::{
     AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisOccurrence, AnalysisReference, AnalysisSymbol, Capture, RunContext, file_status,
-    lost_input, sha256_hex, symbol_info,
+    AnalysisOccurrence, AnalysisReference, AnalysisSymbol, Capture, RunContext, lost_input,
+    sha256_hex, symbol_info,
 };
 
 /// The facts and the diagnostics of one completed analysis run.
@@ -156,12 +156,12 @@ impl AnalysisResult {
                 path: l.path.clone(),
                 pack: l.pack.clone(),
                 real_path: l.real_path.clone(),
-                status: file_status(l.reason).to_owned(),
-                reason: l.reason.to_owned(),
+                status: l.reason.file_status().to_owned(),
+                reason: l.reason.code().to_owned(),
                 sha256: l.sha256.clone(),
             })
             .collect();
-        let lost_input = lost_input(&lost_files, &report);
+        let lost_input = lost_input(&report);
         stages.add("sort_and_flags", mark);
         stages.print("result");
         let diagnostics = report

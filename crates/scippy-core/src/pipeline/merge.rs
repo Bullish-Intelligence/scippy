@@ -250,11 +250,33 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_pack_with_losses_still_merges_its_report() {
-        let mut failed = PackOutput::default();
-        failed.report.files_skipped = 2;
-        let (_, report, _) = merged(vec![pack(&["a.py"], "ok"), failed]).unwrap();
+    fn a_pack_with_skipped_files_still_merges_its_report() {
+        let mut skipping = PackOutput::default();
+        skipping.report.files_skipped = 2;
+        let (_, report, _) = merged(vec![pack(&["a.py"], "ok"), skipping]).unwrap();
         assert_eq!(report.files_skipped, 2);
+    }
+
+    #[test]
+    fn a_failed_pack_gives_its_error_and_no_merge() {
+        // A pack that fails returns an `Err`, not an output. The error reaches the caller whole,
+        // and the outputs of the other packs are not merged.
+        let results = vec![
+            (0, Ok(pack(&["a.py"], "first"))),
+            (
+                1,
+                Err(ScippyError::Pack {
+                    pack: "broken",
+                    reason: "its query does not compile".to_owned(),
+                }),
+            ),
+            (2, Ok(pack(&["c.rs"], "third"))),
+        ];
+        let Err(ScippyError::Pack { pack, reason }) = in_registry_order(results) else {
+            panic!("a failed pack must fail the merge");
+        };
+        assert_eq!(pack, "broken");
+        assert_eq!(reason, "its query does not compile");
     }
 
     #[test]

@@ -19,6 +19,7 @@
 
 mod bindings;
 mod cache;
+mod candidates;
 mod emit;
 mod error;
 mod extract;
@@ -40,11 +41,14 @@ mod source;
 pub use snapshot::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
     AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSymbol, DeclRecord, OutlineKind,
-    OutlineRecord, ReferenceOutcome, file_status,
+    OutlineRecord, ReferenceOutcome,
 };
 
 use bindings::ResolveMemo;
-pub use bindings::{Bound, ResolveLimits, ResolveMemo as Memo, ShardRun, prebuild_assets};
+pub use bindings::{
+    Bound, KeptBound, ResolveLimits, ResolveMemo as Memo, ShardRun, prebuild_assets,
+};
+pub use candidates::{Candidates, TooFewCandidates};
 pub use emit::{SymbolKind, write_scip};
 pub use error::ScippyError;
 pub use identity::{Descriptor, Package};
@@ -56,9 +60,7 @@ pub use language::{
     NativeTarget, PrepareError, PreparedPack, ProjectFile, ProjectModel, Reach, Redeclaration,
     ReferenceKind, ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
 };
-pub use loss::{
-    InputLoss, InputProblem, LossScope, UNCLASSIFIED_ERROR, input_complete, lost_inside,
-};
+pub use loss::{InputLoss, InputProblem, LossReason, LossScope, input_complete, lost_inside};
 /// The stage timers, for the other crates of the workspace. They print only when
 /// `SCIPPY_SHARD_LOG` is set.
 #[doc(hidden)]

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scippy_core::{
     DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexReport, IndexRequest, InputLimits,
-    InputLoss, InputProblem, LanguagePack, LimitOverrides, LossScope, NativeAnalysis,
+    InputLoss, InputProblem, LanguagePack, LimitOverrides, LossReason, LossScope, NativeAnalysis,
     NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package, PrepareError,
     PreparedPack, PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach, RootMode,
     ScippyError, Scope, Severity, Stage, SymbolKind, analyze, write_scip,
@@ -262,7 +262,7 @@ fn an_error_with_no_producer_record_still_makes_the_input_incomplete() {
     assert!(!snapshot.input_complete());
     assert_eq!(
         snapshot.lost_input(),
-        [InputLoss::run("unclassified-error")]
+        [InputLoss::run(LossReason::UnclassifiedError)]
     );
 }
 
@@ -273,7 +273,7 @@ fn a_producer_record_explains_its_error() {
         problem: Some(InputProblem::at(
             Severity::Error,
             Stage::Discover,
-            "probe-failure",
+            LossReason::SupportFileError,
             "n.txt",
             "the probe reports an error".to_string(),
         )),
@@ -282,7 +282,11 @@ fn a_producer_record_explains_its_error() {
     let snapshot = snapshot_of(&pack);
     assert!(!snapshot.input_complete());
     assert_eq!(snapshot.lost_input().len(), 1);
-    assert_eq!(snapshot.lost_input()[0].reason, "probe-failure");
+    assert_eq!(
+        snapshot.lost_input()[0].reason,
+        LossReason::SupportFileError
+    );
+    assert_eq!(snapshot.diagnostics()[0].code, "support-file-error");
     assert!(matches!(snapshot.lost_input()[0].scope, LossScope::Path(_)));
 }
 

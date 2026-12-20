@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use scippy_core::{Bound, IndexRequest, PreparedWorkspace, ReferenceOutcome, analyze};
+use scippy_core::{IndexRequest, KeptBound, PreparedWorkspace, ReferenceOutcome, analyze};
 use scippy_metalayer::{Metalayer, PublishOptions};
 use scippy_python::PythonPack;
 use serde_json::Value;
@@ -200,10 +200,9 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
         .and_then(|workspace| analyze(&workspace, None))
         .unwrap();
     let table = [
-        (Bound::Work, "work"),
-        (Bound::QueueLength, "queue-length"),
-        (Bound::ArenaCells, "arena-cells"),
-        (Bound::Failed, "failed"),
+        (KeptBound::Work, "work"),
+        (KeptBound::QueueLength, "queue-length"),
+        (KeptBound::ArenaCells, "arena-cells"),
     ];
     let mut set = Vec::new();
     for reference in snapshot

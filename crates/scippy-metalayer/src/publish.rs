@@ -7,8 +7,8 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use scippy_core::{
-    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisResult, Bound, InputLoss, LossScope,
-    ReferenceKind, ReferenceOutcome, ScippyError,
+    AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisResult, InputLoss, KeptBound,
+    LossReason, LossScope, ReferenceKind, ReferenceOutcome, ScippyError,
 };
 use sha2::{Digest, Sha256};
 
@@ -847,7 +847,7 @@ pub(crate) fn insert_references<'r>(
                 "resolved",
                 Some(symbols.of_fact(tx, file, target)?),
                 None,
-                limit.map(Bound::code),
+                limit.map(KeptBound::code),
                 None,
                 false,
             ),
@@ -1005,7 +1005,7 @@ pub(crate) fn insert_lost_input(
                     LossScope::Path(path) => ("path", Some(path.as_str())),
                     LossScope::Run => ("run", None),
                 };
-                st.execute(params![scope, path, loss.reason])
+                st.execute(params![scope, path, loss.reason.code()])
             })
             .map_err(storage)?;
     }
@@ -1101,9 +1101,12 @@ pub(crate) fn read_lost_input(conn: &Connection) -> Result<Vec<InputLoss>, Scipp
     let mut losses = Vec::new();
     for row in rows {
         let (path, reason) = row.map_err(storage)?;
+        let reason = LossReason::from_code(&reason).ok_or_else(|| {
+            ScippyError::Storage(format!("unknown loss reason {reason:?} in the database"))
+        })?;
         losses.push(match path {
-            Some(path) => InputLoss::at_text(&path, &reason),
-            None => InputLoss::run(&reason),
+            Some(path) => InputLoss::at_text(&path, reason),
+            None => InputLoss::run(reason),
         });
     }
     Ok(losses)

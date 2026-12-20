@@ -7,6 +7,7 @@ use crate::emit::{Document, Occurrence, Role, SymbolInfo};
 use crate::identity::SymbolId;
 use crate::inherit::{Inheritance, Selection};
 use crate::language::{Analysis, DeclKind, HeaderSupertype, Redeclaration, ReferenceKind};
+use crate::loss::LossReason;
 use crate::positions::LineIndex;
 use crate::project::ProjectRelativePath;
 use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
@@ -186,7 +187,7 @@ pub(super) fn order_by_mro(
         }
         let candidates: Vec<SymbolId> = match &r.resolution.outcome {
             BindingOutcome::Resolved(symbol) => vec![symbol.clone()],
-            BindingOutcome::Ambiguous(candidates) => candidates.clone(),
+            BindingOutcome::Ambiguous(candidates) => candidates.to_vec(),
             _ => continue,
         };
         // The enclosing class is the receiver only for the own object of a method (`self.m`,
@@ -210,7 +211,7 @@ pub(super) fn order_by_mro(
 
 /// Record a file that the run accepted and did not index. The run fills the pack and the real
 /// path of the file at the end.
-pub(super) fn lose(report: &mut IndexReport, path: &ProjectRelativePath, reason: &'static str) {
+pub(super) fn lose(report: &mut IndexReport, path: &ProjectRelativePath, reason: LossReason) {
     report.lost_files.push(LostFile {
         path: path.as_str().to_owned(),
         pack: None,

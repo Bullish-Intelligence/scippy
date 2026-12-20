@@ -3,8 +3,8 @@ use std::path::Path;
 use rusqlite::Connection;
 use scippy_core::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile,
-    AnalysisOccurrence, AnalysisReference, AnalysisResult, AnalysisSymbol, InputLoss,
-    ReferenceOutcome, ScippyError,
+    AnalysisOccurrence, AnalysisReference, AnalysisResult, AnalysisSymbol, Candidates, InputLoss,
+    LossReason, ReferenceOutcome, ScippyError,
 };
 
 use crate::publish::sha256_hex;
@@ -47,12 +47,17 @@ fn document(path: &str, source: &str) -> AnalysisDocument {
     }
 }
 
+/// The loss reason with this code. A test names a real reason.
+pub(crate) fn reason_of(code: &str) -> LossReason {
+    LossReason::from_code(code).expect("a known loss reason")
+}
+
 fn lost(path: &str, reason: &str) -> AnalysisFile {
     AnalysisFile {
         path: path.into(),
         pack: Some("python".into()),
         real_path: None,
-        status: scippy_core::file_status(reason).into(),
+        status: reason_of(reason).file_status().into(),
         reason: reason.into(),
         sha256: None,
     }
@@ -75,7 +80,7 @@ fn resolved(target: &str) -> ReferenceOutcome {
     }
 }
 
-fn kept(target: &str, bound: Bound) -> ReferenceOutcome {
+fn kept(target: &str, bound: KeptBound) -> ReferenceOutcome {
     ReferenceOutcome::Resolved {
         target: target.into(),
         limit: Some(bound),
@@ -90,7 +95,8 @@ fn unresolved(reason: &str) -> ReferenceOutcome {
 
 fn ambiguous(candidates: &[&str], kind: AmbiguityKind) -> ReferenceOutcome {
     ReferenceOutcome::Ambiguous {
-        candidates: candidates.iter().map(|c| (*c).into()).collect(),
+        candidates: Candidates::new(candidates.iter().map(|c| (*c).into()).collect())
+            .expect("two candidates or more"),
         kind,
         unordered: false,
     }
@@ -115,7 +121,7 @@ pub(crate) fn derive_losses(s: &mut AnalysisResult) {
         .lost_files()
         .iter()
         .filter(|f| f.status != "shadowed")
-        .map(|f| InputLoss::at_text(&f.path, &f.reason))
+        .map(|f| InputLoss::at_text(&f.path, reason_of(&f.reason)))
         .collect();
     *s.lost_input_mut() = losses;
 }
@@ -161,7 +167,7 @@ pub(crate) fn rich() -> AnalysisResult {
     b.occurrences = vec![occurrence(0, 1, "local 0", "reference")];
     *s.documents_mut() = vec![a, b];
     *s.external_symbols_mut() = vec![symbol("g ext.")];
-    let limited = reference("a.py", 30, 31, kept("g f().", Bound::Work));
+    let limited = reference("a.py", 30, 31, kept("g f().", KeptBound::Work));
     *s.references_mut() = vec![
         // A write at the definition site resolves to its own declaration.
         reference("a.py", 4, 5, resolved("g f().")),
@@ -264,10 +270,11 @@ fn a_union_stores_one_occurrence_for_each_candidate_and_one_ambiguous_reference(
     assert_eq!(
         reference.outcome,
         StoredOutcome::Ambiguous {
-            candidates: vec![
+            candidates: Candidates::new(vec![
                 SymbolRef::global("g A#items."),
                 SymbolRef::global("g B#items.")
-            ],
+            ])
+            .unwrap(),
             kind: AmbiguityKind::Union,
             unordered: false,
         }
@@ -300,7 +307,7 @@ fn a_limited_reference_counts_and_shows_in_the_relation_and_its_supports() {
             .iter()
             .map(|s| (s.span, s.limited))
             .collect::<Vec<_>>(),
-        vec![((14, 15), None), ((30, 31), Some(Bound::Work))]
+        vec![((14, 15), None), ((30, 31), Some(KeptBound::Work))]
     );
     assert!(!view.revision().analysis_exact);
     assert!(view.revision().input_complete);
@@ -380,7 +387,11 @@ fn the_rows_equal_the_snapshot_and_hold_no_dangling_key() {
     assert_eq!(
         candidates[0].outcome,
         StoredOutcome::Ambiguous {
-            candidates: vec![SymbolRef::global("g ext."), SymbolRef::global("g z.")],
+            candidates: Candidates::new(vec![
+                SymbolRef::global("g ext."),
+                SymbolRef::global("g z.")
+            ])
+            .unwrap(),
             kind: AmbiguityKind::Competing,
             unordered: false,
         }
@@ -445,7 +456,7 @@ fn a_bounded_search_publishes_and_keeps_its_marks() {
     let mut layer = layer(dir.path());
     let mut s = snapshot("s");
     s.references_mut()
-        .push(reference("a.py", 2, 3, kept("s", Bound::Work)));
+        .push(reference("a.py", 2, 3, kept("s", KeptBound::Work)));
     s.references_mut().push(reference(
         "a.py",
         4,
@@ -462,7 +473,7 @@ fn a_bounded_search_publishes_and_keeps_its_marks() {
         all[1].outcome,
         StoredOutcome::Resolved {
             target: SymbolRef::global("s"),
-            limit: Some(Bound::Work)
+            limit: Some(KeptBound::Work)
         }
     );
     assert_eq!(
@@ -533,7 +544,10 @@ fn the_flags_follow_the_content() {
     let mut layer = layer(dir.path());
     // A loss with no file row makes the input incomplete.
     let mut lossy = snapshot("s");
-    *lossy.lost_input_mut() = vec![InputLoss::at_text("pyproject.toml", "manifest-error")];
+    *lossy.lost_input_mut() = vec![InputLoss::at_text(
+        "pyproject.toml",
+        LossReason::ManifestError,
+    )];
     assert!(!lossy.input_complete());
     assert!(lossy.analysis_exact());
     publish(&mut layer, &lossy);
@@ -560,7 +574,7 @@ fn an_unordered_reference_makes_the_analysis_inexact_and_a_competing_one_does_no
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let both = |unordered: bool| ReferenceOutcome::Ambiguous {
-        candidates: vec!["g A#m().".into(), "g B#m().".into()],
+        candidates: Candidates::new(vec!["g A#m().".into(), "g B#m().".into()]).unwrap(),
         kind: AmbiguityKind::Competing,
         unordered,
     };
@@ -1304,6 +1318,17 @@ fn every_bound_round_trips_through_publish_and_view() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("t");
+    // The limit of a resolved reference is a kept bound.
+    let kept_bounds = [
+        KeptBound::Work,
+        KeptBound::QueueLength,
+        KeptBound::ArenaCells,
+    ];
+    for (n, bound) in kept_bounds.into_iter().enumerate() {
+        let r = reference("a.py", 10 + n as u32, 11 + n as u32, kept("t", bound));
+        s.references_mut().push(r);
+    }
+    // A bounded reference has any bound. `Failed` belongs here, never to a resolved reference.
     let all = [
         Bound::Work,
         Bound::QueueLength,
@@ -1311,38 +1336,124 @@ fn every_bound_round_trips_through_publish_and_view() {
         Bound::Failed,
     ];
     for (n, bound) in all.into_iter().enumerate() {
-        let r = reference("a.py", 10 + n as u32, 11 + n as u32, kept("t", bound));
+        let r = reference(
+            "a.py",
+            100 + n as u32,
+            101 + n as u32,
+            ReferenceOutcome::Bounded { bound },
+        );
         s.references_mut().push(r);
     }
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
-    let limited: Vec<_> = view
-        .references(ReferenceQuery::default())
-        .unwrap()
-        .into_iter()
-        .map(|r| match r.outcome {
-            StoredOutcome::Resolved { limit, .. } => limit,
-            other => panic!("{other:?}"),
+    let stored = view.references(ReferenceQuery::default()).unwrap();
+    let limited: Vec<_> = stored
+        .iter()
+        .filter_map(|r| match &r.outcome {
+            StoredOutcome::Resolved { limit, .. } => Some(*limit),
+            _ => None,
         })
         .collect();
     assert_eq!(
         limited,
         vec![
             None,
-            Some(Bound::Work),
-            Some(Bound::QueueLength),
-            Some(Bound::ArenaCells),
-            Some(Bound::Failed)
+            Some(KeptBound::Work),
+            Some(KeptBound::QueueLength),
+            Some(KeptBound::ArenaCells),
         ]
     );
+    let bounded: Vec<_> = stored
+        .iter()
+        .filter_map(|r| match &r.outcome {
+            StoredOutcome::Bounded { bound } => Some(*bound),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bounded, all.to_vec());
     let supports = view.supports("a.py", &SymbolRef::global("t")).unwrap();
     assert_eq!(
         supports
             .iter()
             .filter_map(|s| s.limited)
             .collect::<Vec<_>>(),
-        all.to_vec()
+        kept_bounds.to_vec()
     );
+}
+
+#[test]
+fn a_loss_reason_round_trips_and_an_unknown_stored_reason_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let mut s = snapshot("t");
+    *s.lost_files_mut() = vec![lost("bad.py", "syntax-error")];
+    derive_losses(&mut s);
+    s.lost_input_mut()
+        .push(InputLoss::run(LossReason::NonUtf8Path));
+    publish(&mut layer, &s);
+    let stored = layer.view().unwrap().unwrap().lost_input().unwrap();
+    assert_eq!(
+        stored,
+        [
+            InputLoss::at_text("bad.py", LossReason::SyntaxError),
+            InputLoss::run(LossReason::NonUtf8Path)
+        ]
+    );
+    layer
+        .db
+        .execute("UPDATE lost_input SET reason = 'bogus'", [])
+        .unwrap();
+    let error = layer.view().unwrap().unwrap().lost_input().unwrap_err();
+    assert!(error.to_string().contains("unknown loss reason"), "{error}");
+}
+
+#[test]
+fn a_stored_invalid_outcome_is_rejected_on_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let mut s = snapshot("t");
+    s.references_mut()
+        .push(reference("a.py", 10, 11, kept("t", KeptBound::Work)));
+    s.references_mut().push(reference(
+        "a.py",
+        20,
+        21,
+        ambiguous(&["g A#m().", "g B#m()."], AmbiguityKind::Competing),
+    ));
+    publish(&mut layer, &s);
+    // The schema allows `failed` in `limited`. The reader refuses it on a resolved reference.
+    layer
+        .db
+        .execute(
+            "UPDATE reference SET limited = 'failed' WHERE start = 10",
+            [],
+        )
+        .unwrap();
+    {
+        let view = layer.view().unwrap().unwrap();
+        let error = view.references(ReferenceQuery::default()).unwrap_err();
+        assert!(error.to_string().contains("KeptBound"), "{error}");
+    }
+    layer
+        .db
+        .execute("UPDATE reference SET limited = NULL WHERE start = 10", [])
+        .unwrap();
+    {
+        let view = layer.view().unwrap().unwrap();
+        assert_eq!(view.references(ReferenceQuery::default()).unwrap().len(), 3);
+    }
+    // An ambiguous reference with one candidate left is refused too.
+    layer
+        .db
+        .execute(
+            "DELETE FROM reference_candidate WHERE ordinal = 1 AND reference_id IN
+               (SELECT id FROM reference WHERE start = 20)",
+            [],
+        )
+        .unwrap();
+    let view = layer.view().unwrap().unwrap();
+    let error = view.references(ReferenceQuery::default()).unwrap_err();
+    assert!(error.to_string().contains("at least two"), "{error}");
 }
 
 #[test]
@@ -1350,7 +1461,7 @@ fn an_unknown_stored_bound_or_kind_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("t");
-    let mut r = reference("a.py", 10, 11, kept("t", Bound::Work));
+    let mut r = reference("a.py", 10, 11, kept("t", KeptBound::Work));
     r.kind = Some(ReferenceKind::Plain);
     s.references_mut().push(r);
     publish(&mut layer, &s);
@@ -1773,7 +1884,7 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
             s.references_mut()[0].kind = Some(scippy_core::ReferenceKind::Member)
         }),
         ("reference limit", |s| {
-            s.references_mut()[0].outcome = kept("a", Bound::Work);
+            s.references_mut()[0].outcome = kept("a", KeptBound::Work);
         }),
         ("reference outcome", |s| {
             s.references_mut()[0].outcome = unresolved("no-path")
@@ -2086,7 +2197,7 @@ fn a_limited_search_is_not_refused() {
     let mut limited = snapshot("a");
     limited
         .references_mut()
-        .push(reference("a.py", 2, 3, kept("a", Bound::Work)));
+        .push(reference("a.py", 2, 3, kept("a", KeptBound::Work)));
     limited.references_mut().push(reference(
         "a.py",
         4,

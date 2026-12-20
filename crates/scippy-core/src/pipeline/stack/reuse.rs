@@ -35,7 +35,7 @@ use crate::bindings::RawBinding;
 use crate::cache::{decode_value, encode_value};
 use crate::extract::Facts;
 use crate::language::{Analysis, ExtraFile, LanguagePack, PreparedPack};
-use crate::loss::{InputLoss, LossScope};
+use crate::loss::{InputLoss, LossReason, LossScope};
 use crate::pipeline::Doc;
 use crate::pipeline::inputs::read_pack_inputs;
 use crate::pipeline::shard::{dependency_closure, shard_of};
@@ -405,7 +405,7 @@ impl Saved {
                     path: l.path.clone(),
                     pack: l.pack.clone(),
                     real_path: l.real_path.clone(),
-                    reason: l.reason.to_owned(),
+                    reason: l.reason.code().to_owned(),
                     sha256: l.sha256.clone(),
                 })
                 .collect(),
@@ -416,7 +416,7 @@ impl Saved {
                         LossScope::Path(path) => Some(path.clone()),
                         LossScope::Run => None,
                     },
-                    reason: l.reason.clone(),
+                    reason: l.reason.code().to_owned(),
                 })
                 .collect(),
             diagnostics: diagnostics
@@ -459,25 +459,31 @@ fn restore(cx: &ShardContext, group: &[usize], saved: Saved) -> Option<ShardOutp
     let report = IndexReport {
         files_skipped: usize::try_from(saved.files_skipped).ok()?,
         files_shadowed: usize::try_from(saved.files_shadowed).ok()?,
+        // A reason that this build does not know makes the saved form unusable: a miss.
         lost_files: saved
             .lost_files
             .into_iter()
-            .map(|l| LostFile {
-                path: l.path,
-                pack: l.pack,
-                real_path: l.real_path,
-                reason: intern(&l.reason),
-                sha256: l.sha256,
+            .map(|l| {
+                Some(LostFile {
+                    path: l.path,
+                    pack: l.pack,
+                    real_path: l.real_path,
+                    reason: LossReason::from_code(&l.reason)?,
+                    sha256: l.sha256,
+                })
             })
-            .collect(),
+            .collect::<Option<_>>()?,
         losses: saved
             .losses
             .into_iter()
-            .map(|l| match l.path {
-                Some(path) => InputLoss::at(path, &l.reason),
-                None => InputLoss::run(&l.reason),
+            .map(|l| {
+                let reason = LossReason::from_code(&l.reason)?;
+                Some(match l.path {
+                    Some(path) => InputLoss::at(path, reason),
+                    None => InputLoss::run(reason),
+                })
             })
-            .collect(),
+            .collect::<Option<_>>()?,
         diagnostics: saved
             .diagnostics
             .into_iter()

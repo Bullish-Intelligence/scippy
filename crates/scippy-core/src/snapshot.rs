@@ -7,10 +7,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::bindings::Bound;
+use crate::bindings::{Bound, KeptBound};
+use crate::candidates::Candidates;
 use crate::emit::SymbolInfo;
 use crate::language::{IdentityFamily, ReferenceKind, RootMode};
-use crate::loss::{InputLoss, UNCLASSIFIED_ERROR};
+use crate::loss::{InputLoss, LossReason};
 use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
 use crate::report::IndexReport;
 
@@ -217,15 +218,16 @@ impl AmbiguityKind {
 pub enum ReferenceOutcome {
     /// One target. `limit` is the bound that stopped the search: the result is the nearest
     /// binding, and other targets can exist. The text form of a bound is `work`,
-    /// `queue-length`, `arena-cells`, or `failed`.
+    /// `queue-length`, or `arena-cells`. A search that panicked has no result, so `failed` is not
+    /// a limit of a resolved reference.
     Resolved {
         target: String,
         #[serde(default)]
-        limit: Option<Bound>,
+        limit: Option<KeptBound>,
     },
     /// Several candidates, in a fixed order.
     Ambiguous {
-        candidates: Vec<String>,
+        candidates: Candidates<String>,
         kind: AmbiguityKind,
         /// The choice between the candidates needs the order of a class that has none, so the
         /// kind is `Competing` and the analysis is not exact. See [`crate::HierarchyFailure`].
@@ -261,7 +263,7 @@ impl AnalysisReference {
                 limit: r.resolution.limited,
             },
             BindingOutcome::Ambiguous(s) => ReferenceOutcome::Ambiguous {
-                candidates: s.iter().map(|s| s.as_str().to_owned()).collect(),
+                candidates: s.map(|s| s.as_str().to_owned()),
                 kind: if r.resolution.union {
                     AmbiguityKind::Union
                 } else {
@@ -381,19 +383,6 @@ pub struct AnalysisFile {
     pub sha256: Option<String>,
 }
 
-/// The status of a file that the run did not index, from the code that decided it.
-///
-/// - `shadowed`: another file shadows it, so no import reaches it. This is legal Python.
-/// - `failed`: Scippy accepted the file and an operation failed.
-/// - `skipped`: Scippy does not accept the file.
-pub fn file_status(reason: &str) -> &'static str {
-    match reason {
-        "shadowed-file" => "shadowed",
-        "unreadable-file" | "syntax-error" | "bind-error" => "failed",
-        _ => "skipped",
-    }
-}
-
 /// What the pipeline knows about a run, beyond the facts.
 pub(crate) struct RunContext {
     pub project_root: PathBuf,
@@ -424,13 +413,14 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 /// The losses of a run: one for each lost file that is not shadowed, the records of the
 /// producers, and the fallback for an error diagnostic that no record explains.
 ///
-/// A record explains a diagnostic when it has the code of the diagnostic as its reason and the
-/// path of the diagnostic as its path. A diagnostic with no path needs a `Run` record.
-pub(crate) fn lost_input(lost_files: &[AnalysisFile], report: &IndexReport) -> Vec<InputLoss> {
-    let mut losses: Vec<InputLoss> = lost_files
+/// A record explains a diagnostic when the code of its reason is the code of the diagnostic and
+/// its path is the path of the diagnostic. A diagnostic with no path needs a `Run` record.
+pub(crate) fn lost_input(report: &IndexReport) -> Vec<InputLoss> {
+    let mut losses: Vec<InputLoss> = report
+        .lost_files
         .iter()
-        .filter(|f| f.status != "shadowed")
-        .map(|f| InputLoss::at_text(&f.path, &f.reason))
+        .filter(|f| f.reason.file_status() != "shadowed")
+        .map(|f| InputLoss::at_text(&f.path, f.reason))
         .chain(report.losses.iter().cloned())
         .collect();
     let unexplained: Vec<InputLoss> = report
@@ -440,9 +430,9 @@ pub(crate) fn lost_input(lost_files: &[AnalysisFile], report: &IndexReport) -> V
         .filter(|d| {
             !losses
                 .iter()
-                .any(|l| l.reason == d.code && l.path() == d.file.as_deref())
+                .any(|l| l.reason.code() == d.code && l.path() == d.file.as_deref())
         })
-        .map(|_| InputLoss::run(UNCLASSIFIED_ERROR))
+        .map(|_| InputLoss::run(LossReason::UnclassifiedError))
         .collect();
     losses.extend(unexplained);
     losses.sort();
@@ -464,7 +454,7 @@ mod tests {
         }
     }
 
-    fn resolved(limit: Option<Bound>) -> ReferenceOutcome {
+    fn resolved(limit: Option<KeptBound>) -> ReferenceOutcome {
         ReferenceOutcome::Resolved {
             target: "s".into(),
             limit,
@@ -474,10 +464,10 @@ mod tests {
     #[test]
     fn a_bounded_search_makes_the_reference_inexact() {
         let bounded = reference(ReferenceOutcome::Bounded { bound: Bound::Work });
-        let kept = reference(resolved(Some(Bound::Work)));
+        let kept = reference(resolved(Some(KeptBound::Work)));
         let exact = reference(resolved(None));
         let union = reference(ReferenceOutcome::Ambiguous {
-            candidates: vec!["a".into(), "b".into()],
+            candidates: Candidates::new(vec!["a".into(), "b".into()]).unwrap(),
             kind: AmbiguityKind::Union,
             unordered: false,
         });
@@ -489,7 +479,7 @@ mod tests {
 
     #[test]
     fn the_enums_keep_their_stable_text_in_json() {
-        let mut r = reference(resolved(Some(Bound::QueueLength)));
+        let mut r = reference(resolved(Some(KeptBound::QueueLength)));
         r.kind = Some(ReferenceKind::Keyword);
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains(r#""limit":"queue-length""#), "{json}");
@@ -499,12 +489,40 @@ mod tests {
         let unknown = json.replace("queue-length", "no-such-bound");
         assert!(serde_json::from_str::<AnalysisReference>(&unknown).is_err());
         let union = reference(ReferenceOutcome::Ambiguous {
-            candidates: vec!["a".into()],
+            candidates: Candidates::new(vec!["a".into(), "b".into()]).unwrap(),
             kind: AmbiguityKind::Union,
             unordered: false,
         });
         let json = serde_json::to_string(&union).unwrap();
         assert!(json.contains(r#""kind":"union""#), "{json}");
+        assert!(json.contains(r#""candidates":["a","b"]"#), "{json}");
+    }
+
+    #[test]
+    fn a_snapshot_with_an_invalid_outcome_does_not_read() {
+        // A resolved reference never has the limit `failed`: a panic gives a bounded outcome.
+        let resolved = serde_json::to_string(&reference(resolved(Some(KeptBound::Work)))).unwrap();
+        let failed = resolved.replace(r#""limit":"work""#, r#""limit":"failed""#);
+        assert_ne!(failed, resolved);
+        assert!(serde_json::from_str::<AnalysisReference>(&failed).is_err());
+        // An ambiguous reference has two candidates or more.
+        let two = reference(ReferenceOutcome::Ambiguous {
+            candidates: Candidates::new(vec!["a".into(), "b".into()]).unwrap(),
+            kind: AmbiguityKind::Competing,
+            unordered: false,
+        });
+        let json = serde_json::to_string(&two).unwrap();
+        for bad in [r#""candidates":[]"#, r#""candidates":["a"]"#] {
+            let bad = json.replace(r#""candidates":["a","b"]"#, bad);
+            assert!(
+                serde_json::from_str::<AnalysisReference>(&bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<AnalysisReference>(&json).unwrap(),
+            two
+        );
     }
 
     #[test]

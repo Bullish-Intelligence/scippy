@@ -22,7 +22,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use scippy_core::{AnalysisResult, ScippyError};
 
-pub use scippy_core::{Bound, ReferenceKind};
+pub use scippy_core::{Bound, KeptBound, ReferenceKind};
 
 pub use identity::{
     AcceptAction, AcceptResult, Annotation, AnnotationEntry, AnnotationFilter, BindOutcome, Entity,

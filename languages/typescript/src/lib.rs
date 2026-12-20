@@ -130,9 +130,9 @@ use std::path::Path;
 
 use scippy_core::{
     Analysis, BindingRules, Builtins, DeclKind, Descriptor, Dialect, ExtractionSpec,
-    HierarchyFailure, Identity, InputProblem, LanguagePack, Manifest, Package, PrepareError,
-    PreparedPack, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, RootMode, Scope,
-    Severity, Stage, SupportFile, SymbolKind,
+    HierarchyFailure, Identity, InputProblem, LanguagePack, LossReason, Manifest, Package,
+    PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, RootMode,
+    Scope, Severity, Stage, SupportFile, SymbolKind,
 };
 use tree_sitter_stack_graphs::FileAnalyzer;
 use tree_sitter_stack_graphs_typescript as rules;
@@ -383,7 +383,7 @@ impl Analysis for TypeScriptPack {
         vec![InputProblem::at(
             Severity::Warning,
             Stage::Discover,
-            "support-file-error",
+            LossReason::SupportFileError,
             "tsconfig.json",
             message,
         )]

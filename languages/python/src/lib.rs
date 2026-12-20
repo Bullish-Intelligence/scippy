@@ -174,9 +174,9 @@ use std::path::Path;
 
 use scippy_core::{
     Analysis, BindingRules, DeclKind, Descriptor, ExternalIdentity, ExtractionSpec,
-    HeaderSupertype, HierarchyFailure, Identity, InputLoss, InputProblem, LanguagePack, Manifest,
-    Package, ProjectModel, ProjectRelativePath, Reach, Redeclaration, ReferenceKind, Scope,
-    Severity, Stage, SymbolKind,
+    HeaderSupertype, HierarchyFailure, Identity, InputLoss, InputProblem, LanguagePack, LossReason,
+    Manifest, Package, ProjectModel, ProjectRelativePath, Reach, Redeclaration, ReferenceKind,
+    Scope, Severity, Stage, SymbolKind,
 };
 
 mod manifest;
@@ -330,7 +330,7 @@ impl Analysis for PythonPack {
                 None => out.push(InputProblem::at(
                     Severity::Warning,
                     Stage::Discover,
-                    "manifest-error",
+                    LossReason::ManifestError,
                     &manifest_path(&manifest.folder),
                     "ignored: the manifest is not valid TOML".to_string(),
                 )),
@@ -346,10 +346,10 @@ impl Analysis for PythonPack {
                     out.push(InputProblem::new(
                         Severity::Warning,
                         Stage::Discover,
-                        "root-name-collision",
+                        LossReason::RootNameCollision,
                         // The links of the declaring root are lost. The project root has no
                         // path of its own: its loss lies in the run.
-                        InputLoss::at_text(&project.folder, "root-name-collision").scope,
+                        InputLoss::at_text(&project.folder, LossReason::RootNameCollision).scope,
                         Some(manifest_path(&project.folder)),
                         format!(
                             "the dependency {name} of {:?} names more than one root: {}. \

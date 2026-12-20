@@ -2,7 +2,7 @@
 
 use super::finish::{Finisher, is_method, mark_unions, order_by_mro, record_inheritance};
 use super::identities::{anonymous_scope, assign_identities, declare_external, identity_builder};
-use super::inputs::read_manifests;
+use super::inputs::{ManifestTexts, read_manifests};
 use super::load::load_file;
 use super::memory::{MemoryMeter, shard_estimate};
 use super::parallel::load_parallel;
@@ -20,7 +20,7 @@ use crate::inherit::Inheritance;
 use crate::language::{
     Analysis, DeclKind, DependencyAlias, ExtraFile, LanguagePack, ProjectModel, Scope,
 };
-use crate::loss::InputProblem;
+use crate::loss::{InputProblem, LossReason};
 use crate::project::{FoundFile, ProjectRelativePath};
 use crate::reconcile::{DeclarationIndex, Reconciled, Targeting, reconcile};
 use crate::report::{Diagnostic, IndexReport, Severity, Stage};
@@ -36,6 +36,7 @@ pub(super) fn index_pack(
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
     aliases: &[DependencyAlias],
+    manifests: &ManifestTexts,
     cache: &Arc<CacheGate>,
 ) -> Result<PackOutput, ScippyError> {
     let PackRun {
@@ -51,7 +52,7 @@ pub(super) fn index_pack(
     let paths: Vec<ProjectRelativePath> = files.iter().map(|f| f.path.clone()).collect();
     let (manifests, problems) = analysis
         .manifest_name()
-        .map(|name| read_manifests(root, name, shards, extra_files, aliases))
+        .map(|name| read_manifests(manifests, name, shards, aliases))
         .unwrap_or_default();
     for problem in problems
         .into_iter()
@@ -550,7 +551,7 @@ fn build_shard(
             report.lose(InputProblem::at(
                 Severity::Warning,
                 Stage::Bind,
-                "support-file-error",
+                LossReason::SupportFileError,
                 support.path.as_str(),
                 format!("ignored: {}", failure.message),
             ));

@@ -188,7 +188,7 @@ fn evaluate<'a>(
         .into_iter()
         .map(|l| ScopeLoss {
             path: l.path().map(str::to_owned),
-            reason: l.reason.clone(),
+            reason: l.reason.code().to_owned(),
         })
         .collect();
     inside.sort_by(|a, b| (&a.path, &a.reason).cmp(&(&b.path, &b.reason)));
@@ -270,13 +270,22 @@ pub fn check_view(scope: &Scope, view: &View<'_>) -> Result<ScopeResult, ScippyE
 
 #[cfg(test)]
 mod tests {
+    use scippy_core::LossReason;
+
     use super::*;
 
     #[test]
     fn a_prefix_matches_whole_segments() {
         let scope = Scope::new(&["1_Projects/", "./notes"]).unwrap();
-        let hit =
-            |path: &str| !evaluate(&scope, &[InputLoss::at_text(path, "x")], [], []).complete();
+        let hit = |path: &str| {
+            !evaluate(
+                &scope,
+                &[InputLoss::at_text(path, LossReason::FileTooLarge)],
+                [],
+                [],
+            )
+            .complete()
+        };
         assert!(hit("1_Projects/a.md"));
         assert!(hit("1_Projects"));
         assert!(hit("notes/x/y.md"));
@@ -291,7 +300,15 @@ mod tests {
         assert!(Scope::new(&["a/../b"]).is_err());
         assert!(Scope::new(&["a//b"]).is_err());
         let whole = Scope::new(&["."]).unwrap();
-        assert!(!evaluate(&whole, &[InputLoss::at_text("any/path", "x")], [], []).complete());
+        assert!(
+            !evaluate(
+                &whole,
+                &[InputLoss::at_text("any/path", LossReason::FileTooLarge)],
+                [],
+                []
+            )
+            .complete()
+        );
     }
 
     #[test]
@@ -300,10 +317,10 @@ mod tests {
         let result = evaluate(
             &scope,
             &[
-                InputLoss::run("non-utf8-path"),
-                InputLoss::at_text("b/pyproject.toml", "manifest-error"),
-                InputLoss::at_text("a/pyproject.toml", "manifest-error"),
-                InputLoss::at_text("b/x.py", "file-too-large"),
+                InputLoss::run(LossReason::NonUtf8Path),
+                InputLoss::at_text("b/pyproject.toml", LossReason::ManifestError),
+                InputLoss::at_text("a/pyproject.toml", LossReason::ManifestError),
+                InputLoss::at_text("b/x.py", LossReason::FileTooLarge),
             ],
             [("b/x.py", "skipped", "file-too-large")],
             [
@@ -329,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_selection_inside_a_lost_root_overlaps_it() {
-        let loss = [InputLoss::at_text("repo", "root-unavailable")];
+        let loss = [InputLoss::at_text("repo", LossReason::RootUnavailable)];
         for inside in ["repo", "repo/src", "repo/src/a.py"] {
             let scope = Scope::new(&[inside]).unwrap();
             assert!(!evaluate(&scope, &loss, [], []).complete(), "{inside}");

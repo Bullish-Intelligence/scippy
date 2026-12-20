@@ -2,12 +2,22 @@
 //!
 //! A record holds paths and symbol strings. It never holds a database id.
 
-use scippy_core::{AmbiguityKind, Bound, ReferenceKind, ScippyError};
+use scippy_core::{AmbiguityKind, Bound, Candidates, KeptBound, ReferenceKind, ScippyError};
 
 /// Reads a stored bound. An unknown text is a storage error.
 pub(crate) fn parse_bound(text: &str) -> Result<Bound, ScippyError> {
     Bound::from_code(text).ok_or_else(|| {
         ScippyError::Storage(format!("unknown Bound value {text:?} in the database"))
+    })
+}
+
+/// Reads the stored limit of a resolved reference. An unknown text is a storage error, and so is
+/// `failed`: a search that panicked has no result, so no resolved reference holds it.
+pub(crate) fn parse_kept_bound(text: &str) -> Result<KeptBound, ScippyError> {
+    KeptBound::from_code(text).ok_or_else(|| {
+        ScippyError::Storage(format!(
+            "unknown KeptBound value {text:?} in the database: it is no limit of a resolved reference"
+        ))
     })
 }
 
@@ -215,11 +225,11 @@ pub enum StoredOutcome {
     /// `limit` is the bound that stopped the search: the target is the nearest binding.
     Resolved {
         target: SymbolRef,
-        limit: Option<Bound>,
+        limit: Option<KeptBound>,
     },
-    /// The candidates, in the order of their symbol strings.
+    /// The candidates, in the order of their symbol strings. There are two or more.
     Ambiguous {
-        candidates: Vec<SymbolRef>,
+        candidates: Candidates<SymbolRef>,
         kind: AmbiguityKind,
         /// The choice needs the order of a class that has none. The analysis is not exact.
         unordered: bool,
@@ -312,7 +322,7 @@ pub struct SupportRecord {
     pub path: String,
     pub span: (u32, u32),
     pub kind: RelationKind,
-    pub limited: Option<Bound>,
+    pub limited: Option<KeptBound>,
 }
 
 /// The source text of a file, checked against the stored hash.

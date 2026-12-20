@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use scippy_core::{
-    AnalysisResult, IndexRequest, InputLoss, LossScope, PreparedWorkspace, RootMode, analyze,
+    AnalysisResult, IndexRequest, InputLoss, LossReason, LossScope, PreparedWorkspace, RootMode,
+    analyze,
 };
 use scippy_loci::LociPack;
 use scippy_metalayer::Metalayer;
@@ -68,7 +69,7 @@ fn snapshot(v: &Vault, mode: RootMode) -> AnalysisResult {
 fn losses(s: &AnalysisResult) -> Vec<(Option<&str>, &str)> {
     s.lost_input()
         .iter()
-        .map(|l| (l.path(), l.reason.as_str()))
+        .map(|l| (l.path(), l.reason.code()))
         .collect()
 }
 
@@ -152,7 +153,7 @@ fn links_only_keeps_the_link_targets_and_their_losses() {
 
 #[test]
 fn a_loss_is_a_record_of_its_scope() {
-    let loss = InputLoss::at_text("gone", "root-unavailable");
+    let loss = InputLoss::at_text("gone", LossReason::RootUnavailable);
     assert!(matches!(loss.scope, LossScope::Path(_)));
 }
 
@@ -205,7 +206,10 @@ fn a_strict_run_after_a_publication_keeps_the_previous_revision_and_scip_file() 
     assert_eq!(revision(&database), (2, false));
     let mut layer = Metalayer::open_read_only(&database).unwrap();
     let stored = layer.view().unwrap().unwrap().lost_input().unwrap();
-    assert_eq!(stored, [InputLoss::at_text("code", "root-unavailable")]);
+    assert_eq!(
+        stored,
+        [InputLoss::at_text("code", LossReason::RootUnavailable)]
+    );
 }
 
 #[test]
@@ -325,7 +329,7 @@ mod lister {
     fn assert_each_loss_is_reported(s: &AnalysisResult) {
         for loss in s.lost_input() {
             assert!(
-                s.diagnostics().iter().any(|d| d.code == loss.reason),
+                s.diagnostics().iter().any(|d| d.code == loss.reason.code()),
                 "no diagnostic for {loss:?}: {:?}",
                 s.diagnostics()
             );

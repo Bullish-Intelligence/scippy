@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use scippy_core::{InputLoss, InputProblem, ProjectRelativePath, Severity, Stage};
+use scippy_core::{InputLoss, InputProblem, LossReason, ProjectRelativePath, Severity, Stage};
 
 use crate::config::GlobSet;
 use crate::policy::{IdTemplate, expand_user, read_limited};
@@ -600,7 +600,7 @@ type Name = (String, Option<String>);
 
 /// A lister fault below a root folder: a folder that it cannot read, or a name that it cannot use.
 struct Fault {
-    code: &'static str,
+    reason: LossReason,
     /// The folder, below the root, where the fault lies. The root itself is `""`.
     folder: String,
     message: String,
@@ -670,7 +670,7 @@ fn walk_names(spec: &RootSpec, base: &Path) -> (Vec<Name>, Vec<Fault>) {
             Ok(entries) => entries,
             Err(e) => {
                 faults.push(Fault {
-                    code: "unreadable-directory",
+                    reason: LossReason::UnreadableDirectory,
                     folder: key,
                     message: e.to_string(),
                 });
@@ -684,7 +684,7 @@ fn walk_names(spec: &RootSpec, base: &Path) -> (Vec<Name>, Vec<Fault>) {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
                 if is_dir {
                     faults.push(Fault {
-                        code: "non-utf8-path",
+                        reason: LossReason::NonUtf8Path,
                         folder: key.clone(),
                         message: format!(
                             "skipped directory with a non-UTF-8 name: {:?}",
@@ -777,7 +777,7 @@ fn parent_of(rel: &str) -> &str {
 fn fault_problem(spec: &RootSpec, fault: Fault) -> InputProblem {
     let folder = vault_path_of(spec, &fault.folder);
     // A folder that cannot be read names itself. A name that cannot be used lies in its parent.
-    let file = (fault.code == "unreadable-directory").then(|| folder.clone());
+    let file = (fault.reason == LossReason::UnreadableDirectory).then(|| folder.clone());
     let severity = if file.is_some() {
         Severity::Error
     } else {
@@ -786,8 +786,8 @@ fn fault_problem(spec: &RootSpec, fault: Fault) -> InputProblem {
     InputProblem::new(
         severity,
         Stage::Discover,
-        fault.code,
-        InputLoss::at_text(&folder, fault.code).scope,
+        fault.reason,
+        InputLoss::at_text(&folder, fault.reason).scope,
         file,
         fault.message,
     )
@@ -798,7 +798,7 @@ fn unreadable_file(vault_path: &str, e: &std::io::Error) -> InputProblem {
     InputProblem::at(
         Severity::Warning,
         Stage::Discover,
-        "unreadable-file",
+        LossReason::UnreadableFile,
         vault_path,
         format!("skipped: {e}"),
     )
@@ -862,14 +862,14 @@ pub fn list_root(
             || ProjectRelativePath::new(&vault_path).is_err();
         if unusable {
             if tier_one {
-                let (code, folder, message) = match non_utf8_folder {
+                let (reason, folder, message) = match non_utf8_folder {
                     Some(folder) => (
-                        "non-utf8-path",
+                        LossReason::NonUtf8Path,
                         folder,
                         format!("skipped file with a non-UTF-8 name: {rel:?}"),
                     ),
                     None => (
-                        "invalid-path",
+                        LossReason::InvalidPath,
                         parent_of(&rel).to_string(),
                         format!("invalid document path {vault_path:?}"),
                     ),
@@ -877,7 +877,7 @@ pub fn list_root(
                 out.problems.push(fault_problem(
                     spec,
                     Fault {
-                        code,
+                        reason,
                         folder,
                         message,
                     },

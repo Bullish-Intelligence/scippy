@@ -50,7 +50,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::bindings::{Bound, Place, RawBinding, RawEnd};
+use crate::bindings::{Bound, KeptBound, Place, RawBinding, RawEnd};
+use crate::candidates::Candidates;
 use crate::extract::SourceAnchor;
 use crate::identity::SymbolId;
 use crate::language::{DeclKind, ProjectModel, ReferenceKind, Scope};
@@ -75,7 +76,8 @@ pub(crate) enum UnresolvedReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BindingOutcome {
     Resolved(SymbolId),
-    Ambiguous(Vec<SymbolId>),
+    /// Two or more distinct symbols, in a fixed order.
+    Ambiguous(Candidates<SymbolId>),
     Unresolved(UnresolvedReason),
     /// A work bound stopped the search. The set of ends is incomplete.
     Bounded(Bound),
@@ -235,7 +237,7 @@ pub(crate) struct Resolution {
     pub outcome: BindingOutcome,
     /// The bound that stopped the search of a resolved reference. The nearest-binding rule kept
     /// the result, but the search did not find every end. It is `None` for any other outcome.
-    pub limited: Option<Bound>,
+    pub limited: Option<KeptBound>,
     /// True when the outcome is `Ambiguous` and the candidates are a true union: members of
     /// classes with no inheritance relation. The finishing stage sets it, after it has read the
     /// classes of every document. The index then holds one occurrence for each candidate.
@@ -363,13 +365,20 @@ pub(crate) fn decide(
         BindingOutcome::Unresolved(UnresolvedReason::NoDeclaration)
     } else if usable.is_empty() {
         BindingOutcome::Unresolved(UnresolvedReason::NotAddressable)
-    } else if usable.len() == 1 && !foreign {
-        BindingOutcome::Resolved(usable.into_iter().next().expect("one symbol"))
     } else {
-        BindingOutcome::Ambiguous(usable.into_iter().collect())
+        // One symbol resolves, also when a document-local symbol of another document is a
+        // second end: rule 7 says that such a symbol is no target, so it makes no candidate.
+        match Candidates::new(usable.into_iter().collect()) {
+            Ok(candidates) => BindingOutcome::Ambiguous(candidates),
+            Err(mut one) => match one.pop() {
+                Some(symbol) => BindingOutcome::Resolved(symbol),
+                None => BindingOutcome::Unresolved(UnresolvedReason::NotAddressable),
+            },
+        }
     };
     let limited = match outcome {
-        BindingOutcome::Resolved(_) if own.is_none() => bound,
+        // `keeps_nearest` accepts no `Failed`, so a resolved outcome never holds one.
+        BindingOutcome::Resolved(_) if own.is_none() => bound.and_then(Bound::kept),
         _ => None,
     };
     Resolution {
@@ -634,6 +643,11 @@ mod tests {
             .unwrap()
     }
 
+    /// An ambiguous outcome with the given candidates.
+    fn ambiguous(symbols: Vec<SymbolId>) -> BindingOutcome {
+        BindingOutcome::Ambiguous(Candidates::new(symbols).expect("two candidates"))
+    }
+
     fn index() -> DeclarationIndex {
         let mut index = DeclarationIndex::default();
         index.insert(anchor("a.py", 0), sym(0));
@@ -694,7 +708,7 @@ mod tests {
         let ends = vec![end("a.py", 0, None), end("a.py", 10, None)];
         assert_eq!(
             outcome(vec![binding(reference, ends, None)]),
-            BindingOutcome::Ambiguous(vec![sym(0), sym(1)])
+            ambiguous(vec![sym(0), sym(1)])
         );
     }
 
@@ -725,10 +739,7 @@ mod tests {
             .outcome
         };
         // A plain reference sees two definitions of other symbols on each path.
-        assert_eq!(
-            run(&HashSet::new()),
-            BindingOutcome::Ambiguous(vec![sym(0), sym(2)])
-        );
+        assert_eq!(run(&HashSet::new()), ambiguous(vec![sym(0), sym(2)]));
         // A keyword name passes the callee. Only the default value is a value-flow end.
         assert_eq!(
             run(&HashSet::from([(50, 53)])),
@@ -906,7 +917,7 @@ mod tests {
         };
         let kept = run(Some(Bound::Work));
         assert_eq!(kept.resolution.outcome, BindingOutcome::Resolved(sym(0)));
-        assert_eq!(kept.resolution.limited, Some(Bound::Work));
+        assert_eq!(kept.resolution.limited, Some(KeptBound::Work));
         // An exact search has no mark.
         let exact = run(None);
         assert_eq!(exact.resolution.outcome, BindingOutcome::Resolved(sym(0)));
@@ -933,7 +944,7 @@ mod tests {
         for bound in [Bound::QueueLength, Bound::ArenaCells] {
             let kept = run(bound);
             assert_eq!(kept.resolution.outcome, BindingOutcome::Resolved(sym(0)));
-            assert_eq!(kept.resolution.limited, Some(bound));
+            assert_eq!(kept.resolution.limited, bound.kept());
         }
         // A panic gives no result.
         let failed = run(Bound::Failed);
@@ -983,6 +994,30 @@ mod tests {
         assert_eq!(
             outcome(vec![binding(own, vec![end("c.py", 5, None)], None)]),
             BindingOutcome::Resolved(sym(9))
+        );
+    }
+
+    #[test]
+    fn a_local_symbol_of_another_document_makes_no_candidate() {
+        // The end in `a.py` joins the global `sym(0)`. The end in `c.py` joins a local symbol
+        // of another document: it is no target, so one candidate is left and the reference
+        // resolves. An ambiguous outcome never has fewer than two candidates.
+        let reference = anchor("app.py", 50);
+        let ends = vec![end("a.py", 0, None), end("c.py", 5, None)];
+        assert_eq!(
+            outcome(vec![binding(reference, ends, None)]),
+            BindingOutcome::Resolved(sym(0))
+        );
+        // Two global ends and a foreign end stay ambiguous, with the two global candidates.
+        let reference = anchor("app.py", 50);
+        let ends = vec![
+            end("a.py", 0, None),
+            end("a.py", 10, None),
+            end("c.py", 5, None),
+        ];
+        assert_eq!(
+            outcome(vec![binding(reference, ends, None)]),
+            ambiguous(vec![sym(0), sym(1)])
         );
     }
 
@@ -1047,7 +1082,7 @@ mod tests {
         ];
         assert_eq!(
             outcome(vec![binding(reference, ends, None)]),
-            BindingOutcome::Ambiguous(vec![sym(0), sym(1)])
+            ambiguous(vec![sym(0), sym(1)])
         );
     }
 
@@ -1098,7 +1133,7 @@ mod tests {
         ];
         assert_eq!(
             outcome(vec![binding(reference, ends, None)]),
-            BindingOutcome::Ambiguous(vec![sym(0), sym(1)])
+            ambiguous(vec![sym(0), sym(1)])
         );
     }
 
@@ -1108,7 +1143,7 @@ mod tests {
         let ends = vec![end("a.py", 0, None), end("a.py", 10, None)];
         assert_eq!(
             outcome(vec![binding(reference, ends, None)]),
-            BindingOutcome::Ambiguous(vec![sym(0), sym(1)])
+            ambiguous(vec![sym(0), sym(1)])
         );
     }
 
@@ -1128,7 +1163,7 @@ mod tests {
             &members,
         );
         // The object is not an end, so no end is a value-flow end.
-        assert_eq!(reconciled, BindingOutcome::Ambiguous(vec![sym(0), sym(1)]));
+        assert_eq!(reconciled, ambiguous(vec![sym(0), sym(1)]));
         // The end of a path that passes another end is a value-flow end.
         let ends = vec![
             end_through("a.py", 0, &[object]),
@@ -1154,7 +1189,7 @@ mod tests {
         )];
         assert_eq!(
             outcome_with(&index, two, &HashSet::new()),
-            BindingOutcome::Ambiguous(vec![sym(5), sym(6)])
+            ambiguous(vec![sym(5), sym(6)])
         );
     }
 
@@ -1276,10 +1311,7 @@ mod tests {
         // A member reference is not refused. Both ends stay.
         let members = HashSet::from([(50, 53)]);
         let two = refusing_outcome(ends, &members);
-        assert_eq!(
-            two.resolution.outcome,
-            BindingOutcome::Ambiguous(vec![sym(0), sym(1)])
-        );
+        assert_eq!(two.resolution.outcome, ambiguous(vec![sym(0), sym(1)]));
         assert_eq!(two.resolution.refused, 0);
     }
 

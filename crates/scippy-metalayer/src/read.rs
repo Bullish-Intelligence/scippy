@@ -5,14 +5,14 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Row, Transaction, params};
-use scippy_core::ScippyError;
+use scippy_core::{Candidates, ScippyError};
 
 use crate::publish::sha256_hex;
 use crate::records::{
     DiagnosticRecord, EdgeKind, EdgeRecord, FileRecord, FileStatus, InputRecord, OccurrenceRecord,
     OccurrenceRole, OutcomeKind, ReferenceQuery, ReferenceRecord, RelationKind, RevisionInfo,
     RootSetInfo, SiteRecord, Source, StoredOutcome, SupportRecord, SymbolRef, parse_ambiguity,
-    parse_bound, parse_reference_kind,
+    parse_bound, parse_kept_bound, parse_reference_kind,
 };
 use crate::schema::storage;
 
@@ -335,14 +335,22 @@ impl<'a> View<'a> {
             let outcome = match OutcomeKind::parse(&outcome)? {
                 OutcomeKind::Resolved => StoredOutcome::Resolved {
                     target: target.ok_or_else(|| missing("a resolved target"))?,
-                    limit: limited.as_deref().map(parse_bound).transpose()?,
+                    limit: limited.as_deref().map(parse_kept_bound).transpose()?,
                 },
                 OutcomeKind::Ambiguous => StoredOutcome::Ambiguous {
-                    candidates: candidates
-                        .query_map([id], |r| symbol_at(r, 0))
-                        .map_err(storage)?
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(storage)?,
+                    candidates: Candidates::new(
+                        candidates
+                            .query_map([id], |r| symbol_at(r, 0))
+                            .map_err(storage)?
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(storage)?,
+                    )
+                    .map_err(|found| {
+                        ScippyError::Storage(format!(
+                            "an ambiguous reference has {} candidates in the database: it needs at least two",
+                            found.len()
+                        ))
+                    })?,
                     kind: ambiguity
                         .as_deref()
                         .map(parse_ambiguity)
@@ -437,7 +445,7 @@ impl<'a> View<'a> {
                 path: path.to_owned(),
                 span,
                 kind: RelationKind::parse(&kind)?,
-                limited: limited.as_deref().map(parse_bound).transpose()?,
+                limited: limited.as_deref().map(parse_kept_bound).transpose()?,
             });
         }
         Ok(out)

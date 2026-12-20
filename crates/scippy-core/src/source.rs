@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use crate::loss::LossReason;
 use crate::project::FoundFile;
 use crate::snapshot::sha256_hex;
 
@@ -36,7 +37,7 @@ pub(crate) struct Stored {
 }
 
 /// A diagnostic code and a message for a file that the run could not read.
-pub(crate) type ReadFailure = (&'static str, String);
+pub(crate) type ReadFailure = (LossReason, String);
 
 struct Entry {
     disk: PathBuf,
@@ -134,11 +135,11 @@ fn read_source(full: &Path, max: u64) -> Result<Stored, ReadFailure> {
         Ok(None) => {
             // The file grew after the walker measured it.
             return Err((
-                "file-too-large",
+                LossReason::FileTooLarge,
                 format!("skipped: the file exceeds the limit of {max} bytes"),
             ));
         }
-        Err(e) => return Err(("unreadable-file", format!("skipped: {e}"))),
+        Err(e) => return Err((LossReason::UnreadableFile, format!("skipped: {e}"))),
     };
     let sha256 = sha256_hex(&bytes);
     match std::str::from_utf8(&bytes) {
@@ -146,6 +147,9 @@ fn read_source(full: &Path, max: u64) -> Result<Stored, ReadFailure> {
             text: Arc::from(text),
             sha256,
         }),
-        Err(_) => Err(("invalid-utf8", "skipped: the file is not UTF-8".to_string())),
+        Err(_) => Err((
+            LossReason::InvalidUtf8,
+            "skipped: the file is not UTF-8".to_string(),
+        )),
     }
 }

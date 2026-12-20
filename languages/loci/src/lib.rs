@@ -97,7 +97,7 @@ use std::sync::{Mutex, OnceLock};
 
 use scippy_core::{
     DeclKind, Descriptor, Diagnostic, Engine, ExternalIdentity, ExtraFile, ExtraFiles, Identity,
-    IdentityFamily, InputLimits, InputLoss, InputProblem, LanguagePack, NativeAnalysis,
+    IdentityFamily, InputLimits, InputLoss, InputProblem, LanguagePack, LossReason, NativeAnalysis,
     NativeDeclaration, NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference,
     NativeTarget, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
     ProjectRelativePath, Reach, ReferenceRole, RootMode, Scope, Severity, Stage, SymbolKind,
@@ -213,17 +213,17 @@ impl PreparedPack for Prepared {
                 .collect(),
         );
         for (name, code) in &listing.diagnostics {
-            let code = if *code == "root_unavailable" {
-                "root-unavailable"
+            let reason = if *code == "root_unavailable" {
+                LossReason::RootUnavailable
             } else {
-                "root-list-failed"
+                LossReason::RootListFailed
             };
             // The files of the root are lost. A valid empty root has no diagnostic.
             extra.lose(InputProblem::new(
                 Severity::Warning,
                 Stage::Discover,
-                code,
-                InputLoss::at_text(name, code).scope,
+                reason,
+                InputLoss::at_text(name, reason).scope,
                 None,
                 format!("the root {name} lists no files"),
             ));
@@ -240,7 +240,7 @@ impl PreparedPack for Prepared {
             extra.lose(InputProblem::at(
                 Severity::Warning,
                 Stage::Discover,
-                "file-too-large",
+                LossReason::FileTooLarge,
                 path,
                 format!("skipped: {size} bytes exceed the limit of {cap} bytes"),
             ));
@@ -324,7 +324,7 @@ impl PreparedPack for Prepared {
                 output.lose(InputProblem::at(
                     Severity::Warning,
                     Stage::Discover,
-                    "file-too-large",
+                    LossReason::FileTooLarge,
                     path,
                     format!("skipped: {size} bytes exceed the limit of {cap} bytes"),
                 ));

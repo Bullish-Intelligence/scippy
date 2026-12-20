@@ -1727,6 +1727,59 @@ fn the_manifest_names_the_package_and_its_folder_sets_the_import_root() {
     assert_eq!(symbols, ["scippy python Demo 2.0 src/demo/ns/mod/f()."]);
 }
 
+/// Analyze a workspace. Return the hash of its `pyproject.toml` and the symbols of `mod.py`.
+fn manifest_view(workspace: &PreparedWorkspace) -> (Option<String>, Vec<String>) {
+    let result = analyze(workspace, None).unwrap();
+    let hash = result
+        .support_inputs()
+        .iter()
+        .find(|input| input.path == "pyproject.toml")
+        .and_then(|input| input.sha256.clone());
+    let symbols = result
+        .documents()
+        .iter()
+        .filter(|d| d.path == "mod.py")
+        .flat_map(|d| d.symbols.iter().map(|s| s.symbol.clone()))
+        .collect();
+    (hash, symbols)
+}
+
+/// The hash of the manifest in a project that holds only that manifest.
+fn manifest_hash(root: &Path, text: &str) -> Option<String> {
+    fs::create_dir_all(root).unwrap();
+    fs::write(root.join("pyproject.toml"), text).unwrap();
+    let request = IndexRequest::new(root, "");
+    let workspace = PreparedWorkspace::new(&request, &[&PythonPack]).unwrap();
+    manifest_view(&workspace).0
+}
+
+#[test]
+fn the_hashed_manifest_is_the_parsed_manifest() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("project");
+    fs::create_dir(&dir).unwrap();
+    let manifest = |name: &str| format!("[project]\nname = \"{name}\"\nversion = \"1.0\"\n");
+    fs::write(dir.join("pyproject.toml"), manifest("Before")).unwrap();
+    fs::write(dir.join("mod.py"), "def f():\n    return 1\n").unwrap();
+    let request = IndexRequest::new(&dir, "");
+    let workspace = PreparedWorkspace::new(&request, &[&PythonPack]).unwrap();
+    // The manifest changes after the run hashed it and before the packs parse it.
+    fs::write(dir.join("pyproject.toml"), manifest("After")).unwrap();
+    let (hash, symbols) = manifest_view(&workspace);
+    // The symbols name the package that the hashed bytes name.
+    assert!(!symbols.is_empty());
+    assert!(
+        symbols.iter().all(|s| s.contains(" Before 1.0 ")),
+        "{symbols:?}"
+    );
+    // The hash is the hash of the old bytes, not of the bytes on disk now.
+    let before = manifest_hash(&scratch.path().join("before"), &manifest("Before"));
+    let after = manifest_hash(&scratch.path().join("after"), &manifest("After"));
+    assert!(hash.is_some() && after.is_some());
+    assert_eq!(hash, before);
+    assert_ne!(hash, after);
+}
+
 #[test]
 fn a_package_shadows_a_module_of_the_same_name() {
     let indexed = index("collision");

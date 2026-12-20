@@ -14,7 +14,7 @@ use std::path::Path;
 
 use protobuf::Message;
 use scip::types::{Occurrence, SymbolRole};
-use scippy_core::{IndexRequest, InputLimits, Severity};
+use scippy_core::{IndexRequest, InputLimits, PreparedWorkspace, Severity, analyze};
 use scippy_typescript::TypeScriptPack;
 
 #[path = "../../../test-support/copy_tree.rs"]
@@ -393,6 +393,66 @@ fn an_implementing_method_gets_a_relationship_to_the_interface_method() {
     );
     // The classes themselves have none.
     assert!(relationships(&sym("shapes.ts", "Square#")).is_empty());
+}
+
+/// The analysis of a fixture.
+fn analysis_of(name: &str) -> scippy_core::AnalysisResult {
+    let request = IndexRequest::new(fixture(name), "");
+    PreparedWorkspace::new(&request, &[&TypeScriptPack])
+        .and_then(|workspace| analyze(&workspace, None))
+        .unwrap()
+}
+
+/// `Z extends X implements Y` where `Y extends X`: the header names `X` before its subtype `Y`,
+/// so the hierarchy has no consistent linear order. This pins the output of the TypeScript pack
+/// for such a class. The pack keeps the depth-first order, gives no diagnostic, and keeps the
+/// analysis exact. `this.m()` in `Z` is a union of `X.m` and `Y.m` with one occurrence for each.
+/// The Python pack reports the failed order instead (`hierarchy-inconsistent`).
+#[test]
+fn an_inconsistent_hierarchy_keeps_the_depth_first_order_with_no_diagnostic() {
+    use scippy_core::{AmbiguityKind, ReferenceOutcome};
+    let indexed = shared("inconsistent_hierarchy");
+    let z = "class Z extends X implements Y {\n  run(): number {\n    return this.m";
+    assert_eq!(
+        indexed.symbols_of("classes.ts", z, "m"),
+        [sym("classes.ts", "X#m()."), sym("classes.ts", "Y#m().")]
+    );
+    // The consistent class `Fine` resolves to the one method.
+    let fine = "class Fine extends X {\n  run(): number {\n    return this.m";
+    assert_eq!(
+        indexed.symbols_of("classes.ts", fine, "m"),
+        [sym("classes.ts", "X#m().")]
+    );
+    let result = analysis_of("inconsistent_hierarchy");
+    assert!(
+        !result
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "hierarchy-inconsistent")
+    );
+    assert!(result.analysis_exact());
+    assert_eq!(result.bounded_references(), 0);
+    // The one ambiguous reference is a union of two candidates, and no order is missing.
+    let ambiguous: Vec<_> = result
+        .references()
+        .iter()
+        .filter_map(|r| match &r.outcome {
+            ReferenceOutcome::Ambiguous {
+                candidates,
+                kind,
+                unordered,
+            } => Some((candidates.to_vec(), *kind, *unordered)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ambiguous,
+        [(
+            vec![sym("classes.ts", "X#m()."), sym("classes.ts", "Y#m().")],
+            AmbiguityKind::Union,
+            false
+        )]
+    );
 }
 
 // ---- TSX ----
