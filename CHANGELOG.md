@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
+This release has a break of the library API. It raises the facts storage format version from 15 to 17 and the identity store version from 1 to 2. The next `scippy index` rebuilds an older facts database and migrates the identity store, with a `.bak-v1` copy.
+
 ### Changed
 
 - `scippy metalayer export` and `scippy metalayer explain` add `unordered` to each reference: `true` or `false` for an `ambiguous` reference, `null` for every other outcome. `true` means that the choice needs the order of a class that has none. This is an additive change: `format_version` stays 1. The text form of `explain` adds ` unordered` for a `true` value. The schemas `export.value.json` and `explain.value.json` now list `ambiguity` and `unordered`.
