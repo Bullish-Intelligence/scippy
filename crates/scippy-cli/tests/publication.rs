@@ -78,19 +78,19 @@ fn exists(path: &Path) -> bool {
 #[test]
 fn one_publication_encodes_once_with_a_database_and_without() {
     let p = project();
-    let before = encode_calls();
+    let before = encode_calls(&p.root);
     p.run(&p.request(), &Strictness::Off, true).unwrap();
-    assert_eq!(encode_calls() - before, 1, "with a database");
+    assert_eq!(encode_calls(&p.root) - before, 1, "with a database");
     let first = fs::read(&p.output).unwrap();
     // An unchanged rerun skips the facts, and it still encodes once and writes the same file.
-    let before = encode_calls();
+    let before = encode_calls(&p.root);
     let again = p.run(&p.request(), &Strictness::Off, true).unwrap();
     assert!(again.publication.unwrap().skipped);
-    assert_eq!(encode_calls() - before, 1, "an unchanged rerun");
+    assert_eq!(encode_calls(&p.root) - before, 1, "an unchanged rerun");
     assert_eq!(fs::read(&p.output).unwrap(), first);
-    let before = encode_calls();
+    let before = encode_calls(&p.root);
     p.run(&p.request(), &Strictness::Off, false).unwrap();
-    assert_eq!(encode_calls() - before, 1, "without a database");
+    assert_eq!(encode_calls(&p.root) - before, 1, "without a database");
     assert_eq!(fs::read(&p.output).unwrap(), first);
 }
 
@@ -109,7 +109,7 @@ fn the_revision_records_the_size_of_the_file_that_the_run_wrote() {
 fn a_strict_refusal_encodes_nothing_and_opens_no_writer() {
     let p = project();
     p.lose_input();
-    let before = encode_calls();
+    let before = encode_calls(&p.root);
     for strictness in [
         Strictness::Run,
         Strictness::from_flags(false, &["bad.py".to_string()]).unwrap(),
@@ -124,7 +124,7 @@ fn a_strict_refusal_encodes_nothing_and_opens_no_writer() {
         ));
         assert!(!failure.diagnostics.is_empty());
     }
-    assert_eq!(encode_calls(), before, "a refusal encodes nothing");
+    assert_eq!(encode_calls(&p.root), before, "a refusal encodes nothing");
     assert!(!exists(&p.database), "a refusal creates no database");
     assert!(!exists(&p.output), "a refusal writes no SCIP file");
 }

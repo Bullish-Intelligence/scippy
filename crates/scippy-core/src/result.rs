@@ -285,21 +285,18 @@ impl AnalysisResult {
     /// A trace file is output. A caller that checks strictness calls this after the check
     /// passes, so a refused run does not create or overwrite the file.
     pub fn write_trace(&self) -> Result<(), ScippyError> {
-        use std::io::Write;
         let Some((path, lines)) = &self.trace else {
             return Ok(());
         };
         let mut lines = lines.clone();
         lines.sort();
-        let io = |source| ScippyError::Io {
-            path: path.clone(),
-            source,
-        };
-        let mut file = std::fs::File::create(path).map_err(io)?;
+        let mut text = String::new();
         for line in lines {
-            writeln!(file, "{line}").map_err(io)?;
+            text.push_str(&line);
+            text.push('\n');
         }
-        Ok(())
+        // The trace file is output, so it gets the atomic write of the index file.
+        crate::emit::write_atomic(path, text.as_bytes())
     }
 
     /// The counters and the timings of the run. They are not part of the result.
@@ -355,7 +352,7 @@ impl AnalysisResult {
     /// publication: the publisher and the file writer share the bytes.
     pub fn encode_scip(&self) -> Result<Vec<u8>, ScippyError> {
         #[cfg(any(test, feature = "test-support"))]
-        support::count_encode();
+        support::count_encode(&self.project_root);
         emit::encode_result(self)
     }
 
@@ -477,19 +474,33 @@ fn symbol_input(s: &AnalysisSymbol) -> Result<SymbolInfo, ScippyError> {
 #[cfg(any(test, feature = "test-support"))]
 mod support {
     use super::*;
-    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::{Mutex, PoisonError};
 
-    thread_local! {
-        static ENCODES: Cell<usize> = const { Cell::new(0) };
+    /// The encoder calls, counted for each project root. A call from any thread counts. A test
+    /// reads the count of its own project, so tests that run at once do not disturb each other.
+    static ENCODES: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+
+    pub(super) fn count_encode(root: &Path) {
+        let mut encodes = ENCODES.lock().unwrap_or_else(PoisonError::into_inner);
+        *encodes
+            .get_or_insert_with(HashMap::new)
+            .entry(root.to_path_buf())
+            .or_default() += 1;
     }
 
-    pub(super) fn count_encode() {
-        ENCODES.with(|n| n.set(n.get() + 1));
-    }
-
-    /// The number of SCIP encoder calls that the current thread made.
-    pub fn encode_calls() -> usize {
-        ENCODES.with(Cell::get)
+    /// The number of SCIP encoder calls for the project at `root`, from any thread.
+    pub fn encode_calls(root: &Path) -> usize {
+        // A result holds the canonical root. Fall back to the path as given for a root that does
+        // not exist.
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let encodes = ENCODES.lock().unwrap_or_else(PoisonError::into_inner);
+        encodes
+            .as_ref()
+            .and_then(|counts| counts.get(&root))
+            .copied()
+            .unwrap_or(0)
     }
 
     impl AnalysisResult {
@@ -558,3 +569,64 @@ mod support {
 
 #[cfg(any(test, feature = "test-support"))]
 pub use support::encode_calls;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn the_encode_count_includes_a_call_on_another_thread() {
+        let root = "/scippy-encode-count-thread";
+        let mut result = AnalysisResult::synthetic();
+        result.set_project_root(root);
+        assert_eq!(encode_calls(Path::new(root)), 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| result.encode_scip().unwrap());
+        });
+        assert_eq!(encode_calls(Path::new(root)), 1);
+        result.encode_scip().unwrap();
+        assert_eq!(encode_calls(Path::new(root)), 2);
+        // Another project root has its own count.
+        assert_eq!(encode_calls(Path::new("/scippy-encode-count-other")), 0);
+    }
+
+    fn with_trace(path: &Path) -> AnalysisResult {
+        let mut result = AnalysisResult::synthetic();
+        result.keep_trace(Some(path.to_path_buf()), vec!["b".into(), "a".into()]);
+        result
+    }
+
+    #[test]
+    fn the_trace_file_is_replaced_whole_and_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let trace = dir.path().join("trace.tsv");
+        std::fs::write(&trace, "old\n").unwrap();
+        with_trace(&trace).write_trace().unwrap();
+        assert_eq!(std::fs::read_to_string(&trace).unwrap(), "a\nb\n");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["trace.tsv"]);
+    }
+
+    #[test]
+    fn a_trace_that_cannot_be_written_names_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let Err(ScippyError::Io { path, .. }) =
+            with_trace(&dir.path().join("none/trace.tsv")).write_trace()
+        else {
+            panic!("a missing folder must fail");
+        };
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with(".scippy-tmp-"), "{name}");
+        // A failed write keeps the old trace file.
+        let trace = dir.path().join("trace.tsv");
+        std::fs::create_dir(&trace).unwrap();
+        std::fs::write(trace.join("keep"), "old").unwrap();
+        assert!(with_trace(&trace).write_trace().is_err());
+        assert_eq!(std::fs::read(trace.join("keep")).unwrap(), b"old");
+    }
+}
