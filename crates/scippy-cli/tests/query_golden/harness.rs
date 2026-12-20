@@ -489,7 +489,7 @@ pub fn identity_path(name: &str) -> PathBuf {
 /// - `0xe6` function `gone`: orphaned, one veto (annotation `0xa5`).
 /// - `0xe7` function `dup` and `0xe8` variable `dup`: matched, same path and name.
 /// - `0xf1` note `notes/index.md`, `0xf2` heading `Intro/Setup` (annotation `0xa7`), `0xf3`
-///   block `^b1`.
+///   block `^b1`. The heading locator is a version 2 key: `h2:<n>:<len>:<ancestor><len>:<text>#<ordinal>`.
 pub fn identity_store(name: &str) -> PathBuf {
     let path = identity_path(name);
     let _ = fs::remove_file(&path);
@@ -734,7 +734,7 @@ pub fn identity_store(name: &str) -> PathBuf {
     locator(
         0xf2,
         0,
-        "0xf1/Intro/Setup#0",
+        "0xf1/h2:1:5:Intro5:Setup#0",
         "notes/index.md",
         "Heading",
         "Setup",

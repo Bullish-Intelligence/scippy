@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
 
 use rusqlite::Connection;
 
@@ -12,6 +13,7 @@ use crate::identity::{
     IdentityOptions, IdentityStore, MIGRATIONS, Migration, backup_path, split_container,
 };
 use crate::rebind::heading_suffix;
+use crate::{AcceptAction, BindOutcome};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -151,6 +153,7 @@ fn the_migration_rewrites_each_heading_locator_and_keeps_the_rest() {
     for (note, key, name, container) in rows {
         let (_, ordinal) = key.rsplit_once('#').unwrap();
         let ancestors = split_container(&container);
+        let ancestors: Vec<&str> = ancestors.iter().map(AsRef::as_ref).collect();
         assert_eq!(
             key,
             v2_key(&note, &ancestors, &name, ordinal.parse().unwrap())
@@ -514,4 +517,199 @@ fn reject_of_a_migrated_ambiguous_entity_writes_version_2_vetoes() {
     rows.sort();
     assert_eq!(rows, expected);
     let _ = second;
+}
+
+/// The three rules that the migration holds as its own copy. The text is the rule of version 2
+/// as it was released. A change of the live rule must not change this step.
+#[test]
+fn the_migration_writes_the_frozen_version_2_keys() {
+    let (_dir, path) = v1_copy();
+    let slash = heading(&path, "C", "A/B");
+    let plain = heading(&path, "Delta", "Alpha");
+    let note = parent_of(&path, &slash);
+    let _ = open(&path);
+    assert_eq!(key_of(&path, &slash), format!("{note}/h2:1:3:A/B1:C#0"));
+    assert_eq!(
+        key_of(&path, &plain),
+        format!("{}/h2:1:5:Alpha5:Delta#0", parent_of(&path, &plain))
+    );
+}
+
+/// A version 1 container is a plain join by U+001F, also when a name holds the live escape.
+#[test]
+fn the_migration_reads_a_version_1_container_without_the_live_escape() {
+    let (_dir, path) = v1_copy();
+    let id = heading(&path, "Delta", "Alpha");
+    let note = parent_of(&path, &id);
+    // Version 1 wrote the name `x<U+001E>y` as it was. Its key joined the names with `/`.
+    execute(
+        &path,
+        &format!(
+            "UPDATE locator SET container = 'x\u{1e}y', key = '{note}/x\u{1e}y/Delta#0'
+             WHERE entity_id = '{id}'"
+        ),
+    );
+    let _ = open(&path);
+    let want = format!("{note}/h2:1:3:x\u{1e}y5:Delta#0");
+    assert_eq!(key_of(&path, &id), want);
+}
+
+fn outcome_of(path: &Path, id: &str) -> Vec<String> {
+    query(
+        path,
+        &format!(
+            "SELECT outcome || ' ' || ifnull(tier, '-') || ' ' || ifnull(candidates, '-')
+             FROM outcome WHERE entity_id = '{id}'"
+        ),
+    )
+}
+
+/// Four entities with a veto that the migration cannot split: more than 12 `/` in the key.
+#[test]
+fn a_veto_with_too_many_slashes_stays_and_its_flag_is_not_dropped() {
+    let (_dir, path) = v1_copy();
+    let ids: Vec<String> = query(
+        &path,
+        "SELECT id FROM entity WHERE kind = 'heading' ORDER BY id LIMIT 4",
+    );
+    let [orphan, ambiguous, moved, none] = [&ids[0], &ids[1], &ids[2], &ids[3]];
+    let long = "n/a/b/c/d/e/f/g/h/i/j/k/l/m/n#0";
+    assert_eq!(long.matches('/').count(), 14);
+    let mut sql = String::new();
+    for id in [orphan, ambiguous, moved, none] {
+        sql += &format!("INSERT INTO veto VALUES ('{id}', '{long}');");
+    }
+    sql += &format!(
+        "INSERT INTO outcome VALUES ('{orphan}', 'orphaned', NULL, NULL, 'old');
+         INSERT INTO outcome VALUES ('{ambiguous}', 'ambiguous', 'M5', '[\"k1\",\"k2\"]', 'old');
+         INSERT INTO outcome VALUES ('{moved}', 'moved', 'T3', NULL, 'old');"
+    );
+    execute(&path, &sql);
+    let _ = open(&path);
+    // Each veto stays as it was: no later step can match it.
+    let vetoes: Vec<String> = query(&path, "SELECT key FROM veto");
+    assert_eq!(vetoes, [long; 4]);
+    // An orphan and an entity with no outcome now show the flag. An ambiguous entity keeps its
+    // candidates, and a moved entity keeps its tier.
+    assert_eq!(outcome_of(&path, orphan), ["ambiguous - -"]);
+    assert_eq!(outcome_of(&path, none), ["ambiguous - -"]);
+    assert!(outcome_of(&path, ambiguous)[0].starts_with("ambiguous M5 "));
+    assert_eq!(outcome_of(&path, moved), ["moved T3 -"]);
+}
+
+#[test]
+fn a_veto_with_the_most_slashes_gets_each_split() {
+    let (_dir, path) = v1_copy();
+    let other = heading(&path, "Delta", "Alpha");
+    // The part after the note id has 12 `/`: the limit.
+    let old = "n/a/b/c/d/e/f/g/h/i/j/k/l/m#0";
+    assert_eq!(old.matches('/').count(), 13);
+    execute(
+        &path,
+        &format!("INSERT INTO veto VALUES ('{other}', '{old}')"),
+    );
+    let _ = open(&path);
+    // Each choice of boundaries among the 12 `/` that has at least one boundary.
+    let vetoes: Vec<String> = query(&path, "SELECT key FROM veto");
+    assert_eq!(vetoes.len(), (1 << 12) - 1);
+    assert!(outcome_of(&path, &other).is_empty());
+}
+
+/// An untranslated key leaves an `ambiguous` entity with no candidate. `accept` ends the review.
+#[test]
+fn accept_clears_the_flag_of_an_unparseable_row() {
+    let (_dir, path) = v1_copy();
+    let id = heading(&path, "Delta", "Alpha");
+    execute(
+        &path,
+        &format!("UPDATE locator SET key = 'not a locator' WHERE entity_id = '{id}'"),
+    );
+    let mut store = open(&path);
+    assert_eq!(outcome_of(&path, &id), ["ambiguous - -"]);
+    let error = store.accept(&id, Some("k")).unwrap_err();
+    assert_eq!(error.kind(), "bad-argument");
+    let done = store.accept(&id, None).unwrap();
+    assert_eq!(done.action, AcceptAction::Cleared);
+    drop(store);
+    assert!(outcome_of(&path, &id).is_empty());
+    assert_eq!(key_of(&path, &id), "not a locator");
+}
+
+#[test]
+fn reject_of_the_flag_of_an_unparseable_row_orphans_the_entity() {
+    let (_dir, path) = v1_copy();
+    let id = heading(&path, "Delta", "Alpha");
+    execute(
+        &path,
+        &format!("UPDATE locator SET key = 'not a locator' WHERE entity_id = '{id}'"),
+    );
+    let mut store = open(&path);
+    assert_eq!(store.reject(&id).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        store.get_outcome(&id).unwrap().unwrap().outcome,
+        BindOutcome::Orphaned
+    );
+}
+
+/// Opens that race on a version 1 store: each one can see version 1 before the first one takes
+/// the lock. No open may replace the backup with a migrated copy.
+#[test]
+fn concurrent_opens_keep_the_version_1_backup() {
+    for _ in 0..4 {
+        let (_dir, path) = v1_copy();
+        let before = dump(&path);
+        let start = Arc::new(Barrier::new(6));
+        let opens: Vec<_> = (0..6)
+            .map(|_| {
+                let (path, start) = (path.clone(), Arc::clone(&start));
+                std::thread::spawn(move || {
+                    start.wait();
+                    IdentityStore::open(&path, &IdentityOptions::default()).map(drop)
+                })
+            })
+            .collect();
+        for open in opens {
+            open.join().unwrap().unwrap();
+        }
+        assert_eq!(dump(&backup_path(&path, 1)), before);
+        assert!(dump(&path).contains(&"user_version 2".to_owned()));
+    }
+}
+
+/// A store that is migrated already has nothing to back up. An open of it leaves the backup.
+#[test]
+fn an_open_of_a_migrated_store_leaves_the_backup_alone() {
+    let (_dir, path) = v1_copy();
+    let _ = open(&path);
+    std::fs::write(backup_path(&path, 1), b"the only backup").unwrap();
+    let _ = open(&path);
+    assert_eq!(
+        std::fs::read(backup_path(&path, 1)).unwrap(),
+        b"the only backup"
+    );
+}
+
+/// The backup is written under the lock: an open that waits for the lock does not copy a file
+/// before it has the lock. A writer that holds the lock changes the version, and the open then
+/// makes no backup at all.
+#[test]
+fn an_open_that_waits_for_the_lock_backs_up_the_state_after_the_wait() {
+    let (_dir, path) = v1_copy();
+    // In WAL mode, the open reads the header before it takes the lock.
+    execute(&path, "PRAGMA journal_mode=WAL");
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let waiting = {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            IdentityStore::open(&path, &IdentityOptions::default()).map(drop)
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // While the open waits, the holder marks the store as already migrated.
+    holder
+        .execute_batch("PRAGMA user_version = 2; COMMIT")
+        .unwrap();
+    waiting.join().unwrap().unwrap();
+    assert!(!backup_path(&path, 1).exists());
 }

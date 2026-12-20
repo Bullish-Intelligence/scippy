@@ -1,21 +1,56 @@
 //! The migration from identity store version 1 to version 2: heading locators of concept 10.3.
 //!
 //! Version 1 joined the ancestors and the text of a heading with `/`, so `A/B > C` and
-//! `A > B > C` had one key. Version 2 gives each component its length (`heading_suffix`).
+//! `A > B > C` had one key. Version 2 gives each component its length.
 //! The migration rewrites the key of each heading locator. It never changes an entity id, and it
 //! never moves or copies an annotation. It runs in the transaction of the open.
+//!
+//! The migration holds its own copy of each rule that it reads or writes: the version 2 key of a
+//! heading, and the version 1 split of a container. A later change of the live rules must not
+//! change what this step writes into a version 1 store.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use rusqlite::{Transaction, params};
 use scippy_core::ScippyError;
 
-use super::split_container;
-use crate::rebind::{child_key, heading_suffix};
 use crate::schema::storage;
 
-/// The most `/` characters in the part of a veto key that the migration splits. A key with more
-/// stays as it is, and its entity gets an `ambiguous` outcome. Each `/` doubles the splits.
+/// The version 2 key of a child: the entity id of its parent, `/`, and the child part. This is
+/// the rule of version 2 as it was frozen. The live rule is `rebind::child_key`.
+fn child_key(parent_id: &str, name: &str) -> String {
+    format!("{parent_id}/{name}")
+}
+
+/// The version 2 part of a heading key below the key of its note: the count of the ancestors,
+/// then the byte length and the text of each ancestor and of the heading, then `#` and the
+/// ordinal. Concept 10.2. This is the rule of version 2 as it was frozen. The live rule is
+/// `rebind::heading_suffix`.
+fn heading_suffix(ancestors: &[String], text: &str, ordinal: u32) -> String {
+    let mut out = format!("h2:{}:", ancestors.len());
+    for part in ancestors.iter().map(String::as_str).chain([text]) {
+        let _ = write!(out, "{}:{part}", part.len());
+    }
+    let _ = write!(out, "#{ordinal}");
+    out
+}
+
+/// The display names of a container as version 1 wrote it: names joined by U+001F, and an empty
+/// text for no name. This is the rule of version 1 as it was frozen. The live rule is
+/// `split_container`, and it reads an escape that version 1 did not write.
+fn split_container_v1(container: &str) -> Vec<&str> {
+    if container.is_empty() {
+        Vec::new()
+    } else {
+        container.split('\u{1f}').collect()
+    }
+}
+
+/// The most `/` characters in the part of a veto key that the migration splits. Each `/` doubles
+/// the splits, so a key with more stays as it is, and no later step can match it: the veto is
+/// dead, and it no longer blocks a binding. The migration flags the entity of such a veto (see
+/// `flag_ambiguous`), so that a review sees it.
 const MAX_VETO_SLASHES: usize = 12;
 
 /// One heading locator row of a version 1 store.
@@ -43,7 +78,7 @@ fn ordinal_of(key: &str) -> Option<(&str, u32)> {
 fn new_key(row: &Row) -> Option<String> {
     let parent = row.parent_id.as_deref()?;
     let (_, ordinal) = ordinal_of(&row.key)?;
-    let ancestors: Vec<String> = split_container(&row.container)
+    let ancestors: Vec<String> = split_container_v1(&row.container)
         .into_iter()
         .map(str::to_owned)
         .collect();
@@ -82,11 +117,20 @@ fn split_keys(old: &str) -> Option<Vec<String>> {
     Some(keys)
 }
 
-/// Record an `ambiguous` outcome for review. An entity that has an outcome keeps it.
+/// Record an `ambiguous` outcome with no candidates, so that the entity shows in the review list.
+///
+/// The entity has a key that the migration could not translate. An `ambiguous` or a `moved`
+/// outcome stays as it is: the entity is in the review list already, and its row holds more than
+/// this flag. An `orphaned` outcome becomes `ambiguous`, because an orphan with an untranslated
+/// veto or key can bind again, and the review list must tell that. `accept` clears the flag.
 fn flag_ambiguous(tx: &Transaction<'_>, entity_id: &str, since: &str) -> Result<(), ScippyError> {
     tx.execute(
         "INSERT INTO outcome (entity_id, outcome, tier, candidates, since_digest)
-         VALUES (?1, 'ambiguous', NULL, NULL, ?2) ON CONFLICT(entity_id) DO NOTHING",
+         VALUES (?1, 'ambiguous', NULL, NULL, ?2)
+         ON CONFLICT(entity_id) DO UPDATE SET
+           outcome = 'ambiguous', tier = NULL, candidates = NULL,
+           since_digest = excluded.since_digest
+         WHERE outcome = 'orphaned'",
         params![entity_id, since],
     )
     .map_err(storage)?;

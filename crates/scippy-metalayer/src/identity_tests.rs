@@ -380,6 +380,47 @@ fn container_join_and_split() {
         split_container(&join_container(&["a", "b", "c"])),
         ["a", "b", "c"]
     );
+    // A name with no special character joins as plain text.
+    assert_eq!(join_container(&["a", "b"]), "a\u{1f}b");
+}
+
+/// Different lists of names give different container texts, and the split undoes the join.
+#[test]
+fn the_container_join_is_injective() {
+    let atoms = [
+        "",
+        "a",
+        "\u{1f}",
+        "\u{1e}",
+        "a\u{1f}b",
+        "\u{1e}\u{1f}",
+        "\\",
+        "/",
+    ];
+    let mut lists: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut frontier = lists.clone();
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for list in &frontier {
+            for atom in atoms {
+                let mut longer = list.clone();
+                longer.push(atom);
+                next.push(longer);
+            }
+        }
+        lists.extend(next.iter().cloned());
+        frontier = next;
+    }
+    let mut seen: std::collections::HashMap<String, Vec<&str>> = Default::default();
+    for list in &lists {
+        let text = join_container(list);
+        let back: Vec<String> = split_container(&text).into_iter().map(Into::into).collect();
+        assert_eq!(&back, list, "round trip of {list:?} through {text:?}");
+        if let Some(other) = seen.insert(text.clone(), list.clone()) {
+            panic!("{other:?} and {list:?} share the text {text:?}");
+        }
+    }
+    assert!(seen.len() > 4000);
 }
 
 #[test]

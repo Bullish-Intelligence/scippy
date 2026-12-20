@@ -5,6 +5,7 @@
 //! open rules, the record types, and the low-level helpers. The rebinding engine and the
 //! annotation API (`identity/ops.rs`) call the helpers.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +26,9 @@ pub const IDENTITY_VERSION: i32 = 2;
 pub(crate) const LOCATOR_HISTORY: usize = 16;
 /// The separator of the display names in `Locator::container`.
 pub(crate) const CONTAINER_SEPARATOR: char = '\u{1f}';
+/// The escape of the display names in `Locator::container`. It comes before a separator or an
+/// escape inside a name. It also stands alone for the one empty name.
+pub(crate) const CONTAINER_ESCAPE: char = '\u{1e}';
 
 /// The tables. The design is in `METALAYER_IDENTITY.md`, section 4.
 pub(crate) const IDENTITY_DDL: &str = "
@@ -360,7 +364,7 @@ pub struct Locator {
     pub path: String,
     pub kind: String,
     pub name: String,
-    /// The display names of the containers, outer to inner, joined by [`CONTAINER_SEPARATOR`].
+    /// The display names of the containers, outer to inner, joined by `join_container`.
     pub container: String,
     pub sig_digest: Option<String>,
     pub body_digest: Option<String>,
@@ -371,30 +375,64 @@ pub struct Locator {
 
 impl Locator {
     /// The display names of the containers, outer to inner.
-    pub fn containers(&self) -> Vec<&str> {
+    pub fn containers(&self) -> Vec<Cow<'_, str>> {
         split_container(&self.container)
     }
 }
 
-/// Join display names with [`CONTAINER_SEPARATOR`].
+/// Join display names into one text. Different lists of names give different texts.
+///
+/// The separator is [`CONTAINER_SEPARATOR`]. A separator or an escape inside a name gets
+/// [`CONTAINER_ESCAPE`] before it. The list of one empty name is the escape alone: no list of
+/// names has this text otherwise, and the empty text means no names. A name with neither
+/// character, the usual case, joins as plain text.
 pub(crate) fn join_container<S: AsRef<str>>(names: &[S]) -> String {
+    if let [only] = names
+        && only.as_ref().is_empty()
+    {
+        return CONTAINER_ESCAPE.to_string();
+    }
     let mut out = String::new();
     for (i, name) in names.iter().enumerate() {
         if i > 0 {
             out.push(CONTAINER_SEPARATOR);
         }
-        out.push_str(name.as_ref());
+        for c in name.as_ref().chars() {
+            if c == CONTAINER_SEPARATOR || c == CONTAINER_ESCAPE {
+                out.push(CONTAINER_ESCAPE);
+            }
+            out.push(c);
+        }
     }
     out
 }
 
-/// Split a container text into display names. An empty text gives no names.
-pub(crate) fn split_container(container: &str) -> Vec<&str> {
+/// Split a container text into display names. The inverse of [`join_container`]. An empty text
+/// gives no names.
+pub(crate) fn split_container(container: &str) -> Vec<Cow<'_, str>> {
     if container.is_empty() {
-        Vec::new()
-    } else {
-        container.split(CONTAINER_SEPARATOR).collect()
+        return Vec::new();
     }
+    if container == "\u{1e}" {
+        return vec![Cow::Borrowed("")];
+    }
+    if !container.contains(CONTAINER_ESCAPE) {
+        return container
+            .split(CONTAINER_SEPARATOR)
+            .map(Cow::Borrowed)
+            .collect();
+    }
+    let mut names = vec![String::new()];
+    let mut chars = container.chars();
+    while let Some(c) = chars.next() {
+        let last = names.last_mut().expect("one name at least");
+        match c {
+            CONTAINER_SEPARATOR => names.push(String::new()),
+            CONTAINER_ESCAPE => last.extend(chars.next()),
+            _ => last.push(c),
+        }
+    }
+    names.into_iter().map(Cow::Owned).collect()
 }
 
 /// The stored state of an entity that is not `matched`.
@@ -532,11 +570,63 @@ pub(crate) fn backup_path(path: &Path, version: i32) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Copy the store to its backup path. The caller holds the write lock, and has written nothing
+/// yet, so no other connection changes the file during the copy, and a reader sees the state that
+/// the migration starts from. A second, read-only connection makes the copy with the SQLite
+/// backup API: the connection of the lock cannot copy its own database. The copy goes to a
+/// temporary file first and replaces the old backup in one step, so a stop never leaves half a
+/// backup.
+fn write_backup(path: &Path, version: i32) -> Result<(), ScippyError> {
+    let backup = backup_path(path, version);
+    let mut partial = backup.clone().into_os_string();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let io = |source| ScippyError::Io {
+        path: backup.clone(),
+        source,
+    };
+    // Remove what an earlier stop left, with the files of the WAL mode.
+    for suffix in ["", "-wal", "-shm"] {
+        let mut stale = partial.clone().into_os_string();
+        stale.push(suffix);
+        match std::fs::remove_file(&stale) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+            _ => {}
+        }
+    }
+    {
+        let from =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
+        from.busy_timeout(Duration::from_secs(30))
+            .map_err(storage)?;
+        let mut copy = Connection::open(&partial).map_err(storage)?;
+        let run = rusqlite::backup::Backup::new(&from, &mut copy).map_err(storage)?;
+        // A busy or locked step can repeat. Wait a little, and give up after about 30 seconds.
+        let mut waits = 0;
+        loop {
+            match run.step(256).map_err(storage)? {
+                rusqlite::backup::StepResult::Done => break,
+                rusqlite::backup::StepResult::More => {}
+                _ => {
+                    waits += 1;
+                    if waits > 3000 {
+                        return Err(ScippyError::Storage(
+                            "the backup of the identity store stayed busy".into(),
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+    std::fs::rename(&partial, &backup).map_err(io)
+}
+
 impl IdentityStore {
     /// Open or create the identity store.
     ///
     /// A new file gets the tables. A newer version is refused. An older version is copied to
-    /// `<name>.bak-v<N>`, then migrated forward in one transaction. The function never drops a
+    /// `<name>.bak-v<N>` under the write lock, then migrated forward in one transaction. The function never drops a
     /// table. A store that belongs to another root set is refused, unless
     /// `options.replace_root_set` is set. Then the store binds to the new root set and keeps its data.
     pub fn open(path: impl AsRef<Path>, options: &IdentityOptions) -> Result<Self, ScippyError> {
@@ -583,18 +673,6 @@ impl IdentityStore {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=OFF;")
             .map_err(storage)?;
 
-        // Back up before the write lock: copy a complete file.
-        let seen = header(&db)?;
-        if seen.application_id == IDENTITY_APPLICATION_ID && seen.version < target {
-            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-                .map_err(storage)?;
-            let backup = backup_path(path, seen.version);
-            std::fs::copy(path, &backup).map_err(|source| ScippyError::Io {
-                path: backup,
-                source,
-            })?;
-        }
-
         // An immediate transaction makes concurrent first opens take turns.
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -603,6 +681,12 @@ impl IdentityStore {
         let mut version = found.version;
         // The file can change between the first check and the lock. Check again.
         refuse_foreign(&found)?;
+        // Back up under the lock, after the version check. Another open that held the lock first
+        // has migrated the file by now, and then this open has nothing to back up and must not
+        // replace the backup of that open.
+        if found.application_id == IDENTITY_APPLICATION_ID && found.version < target {
+            write_backup(path, found.version)?;
+        }
         if found.application_id == 0 && found.version == 0 {
             tx.execute_batch(IDENTITY_DDL).map_err(storage)?;
             tx.execute_batch(&format!(

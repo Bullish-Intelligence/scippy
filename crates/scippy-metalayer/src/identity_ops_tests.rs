@@ -490,3 +490,59 @@ fn probe_and_read_only_open() {
     let ids = FixedIds::default();
     assert_eq!(kind_of(ro.add(&ids, "f1", "x", None, None)), "storage");
 }
+
+#[test]
+fn accept_clears_an_ambiguous_entity_that_has_no_candidate() {
+    let (_dir, mut s) = store();
+    declare(&mut s, "f1", EntityKind::Function, "pkg/a.py", &[], "a");
+    flag(&mut s, "f1", BindOutcome::Ambiguous, None, &[]);
+    assert_eq!(kind_of(s.accept("f1", Some("k"))), "bad-argument");
+    let done = s.accept("f1", None).unwrap();
+    assert_eq!(done.action, AcceptAction::Cleared);
+    assert_eq!(s.get_outcome("f1").unwrap(), None);
+}
+
+/// `A/B > C` and `A > B > C` have different locators. Their displays must differ too, and each
+/// display must name its own heading.
+#[test]
+fn the_display_of_r05_headings_differs_and_each_display_resolves() {
+    let (_dir, mut s) = store();
+    declare(&mut s, "h1", EntityKind::Heading, "n.md", &["A/B"], "C");
+    declare(&mut s, "h2", EntityKind::Heading, "n.md", &["A", "B"], "C");
+    let show = |s: &IdentityStore, id: &str| {
+        s.current_locator(id)
+            .unwrap()
+            .unwrap()
+            .display(EntityKind::Heading)
+    };
+    assert_eq!(show(&s, "h1"), "n.md#A\\/B/C");
+    assert_eq!(show(&s, "h2"), "n.md#A/B/C");
+    assert_eq!(s.resolve("n.md#A\\/B/C").unwrap().id, "h1");
+    assert_eq!(s.resolve("n.md#A/B/C").unwrap().id, "h2");
+}
+
+/// The old display joined the names with a plain `/`. It still names a heading that no other
+/// heading shares.
+#[test]
+fn a_plain_heading_locator_still_names_a_heading_with_a_slash() {
+    let (_dir, mut s) = store();
+    declare(&mut s, "h1", EntityKind::Heading, "n.md", &["Intro"], "I/O");
+    declare(
+        &mut s,
+        "h2",
+        EntityKind::Heading,
+        "n.md",
+        &["Intro"],
+        "Back\\slash",
+    );
+    assert_eq!(s.resolve("n.md#Intro/I/O").unwrap().id, "h1");
+    assert_eq!(s.resolve("n.md#Intro/I\\/O").unwrap().id, "h1");
+    let shown = s
+        .current_locator("h2")
+        .unwrap()
+        .unwrap()
+        .display(EntityKind::Heading);
+    assert_eq!(shown, "n.md#Intro/Back\\\\slash");
+    assert_eq!(s.resolve(&shown).unwrap().id, "h2");
+    assert_eq!(kind_of(s.resolve("n.md#Intro/Nope")), "no-entity");
+}

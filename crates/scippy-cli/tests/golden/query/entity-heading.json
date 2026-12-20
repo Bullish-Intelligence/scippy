@@ -24,8 +24,8 @@
       "since_digest": null
     },
     "locator": {
-      "key": "0xf1/Intro/Setup#0",
-      "symbol": "scippy python demo 0.1.0 0xf1/Intro/Setup#0",
+      "key": "0xf1/h2:1:5:Intro5:Setup#0",
+      "symbol": "scippy python demo 0.1.0 0xf1/h2:1:5:Intro5:Setup#0",
       "path": "notes/index.md",
       "kind": "Heading",
       "name": "Setup",
@@ -40,8 +40,8 @@
     },
     "locators": [
       {
-        "key": "0xf1/Intro/Setup#0",
-        "symbol": "scippy python demo 0.1.0 0xf1/Intro/Setup#0",
+        "key": "0xf1/h2:1:5:Intro5:Setup#0",
+        "symbol": "scippy python demo 0.1.0 0xf1/h2:1:5:Intro5:Setup#0",
         "path": "notes/index.md",
         "kind": "Heading",
         "name": "Setup",

@@ -3,6 +3,7 @@
 //!
 //! Every method reads the identity store only. None reads the facts store.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -199,18 +200,22 @@ impl Locator {
     /// The locator text of an entity of `kind` at this locator, in the form that
     /// [`IdentityStore::resolve`] accepts: `path::Outer.Inner`, `note.md#H1/H2`, `note.md^id`.
     /// A module shows as `path::`.
+    ///
+    /// A heading shows its ancestors and its text with `/` between them. A `/` or a `\` inside
+    /// one of them has a `\` before it, so `A/B > C` shows as `note.md#A\/B/C` and
+    /// `A > B > C` shows as `note.md#A/B/C`.
     pub fn display(&self, kind: EntityKind) -> String {
         let mut names = self.containers();
         match kind {
             EntityKind::Note => self.path.clone(),
             EntityKind::Module => format!("{}::", self.path),
             EntityKind::Heading => {
-                names.push(&self.name);
-                format!("{}#{}", self.path, names.join("/"))
+                names.push(Cow::Borrowed(&self.name));
+                format!("{}#{}", self.path, join_heading(&names))
             }
             EntityKind::Block => format!("{}^{}", self.path, block_id(&self.name)),
             _ => {
-                names.push(&self.name);
+                names.push(Cow::Borrowed(&self.name));
                 format!("{}::{}", self.path, names.join("."))
             }
         }
@@ -232,6 +237,24 @@ impl Locator {
             "input_digest": self.input_digest,
         })
     }
+}
+
+/// The heading path of a display: the names joined by `/`, with `\` before each `/` and `\` that
+/// a name holds. Different lists of names give different texts.
+fn join_heading(names: &[Cow<'_, str>]) -> String {
+    let mut out = String::new();
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        for c in name.chars() {
+            if c == '/' || c == '\\' {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The text of a block id without the `^`.
@@ -291,6 +314,10 @@ impl IdentityStore {
     /// `path::Outer.Inner` (`path::` names the module of the file); `note.md` (a note, or the
     /// module of a code file); `note.md#H1/H2` (a heading, with its ancestors); `note.md^id`
     /// (a block). The first form that matches decides.
+    ///
+    /// In a heading, a `\` before a `/` or a `\` makes it part of a name: `note.md#A\/B/C` is the
+    /// heading `C` under `A/B`. A heading text with a plain `/` that no escaped text matches is
+    /// read as before, with each `/` between names.
     ///
     /// The match reads the current locator of each entity. An orphaned entity matches with its
     /// last locator, but only when no other entity matches. Several matches give
@@ -377,7 +404,7 @@ impl IdentityStore {
                     entity.kind == EntityKind::Module
                 } else {
                     let mut names = locator.containers();
-                    names.push(&locator.name);
+                    names.push(Cow::Borrowed(&locator.name));
                     !matches!(
                         entity.kind,
                         EntityKind::Module
@@ -399,13 +426,19 @@ impl IdentityStore {
             None => (text, None),
         };
         let mut out = Vec::new();
+        // A heading that the escaped text names beats a heading that only the old text names: the
+        // old text joined the names with a plain `/`, so it cannot tell `A/B > C` from `A > B > C`.
+        let mut plain = Vec::new();
         for (entity, locator) in self.at_path(path)? {
             let hit = match (tail, entity.kind) {
                 (None, EntityKind::Note | EntityKind::Module) => true,
                 (Some(("#", rest)), EntityKind::Heading) => {
                     let mut names = locator.containers();
-                    names.push(&locator.name);
-                    names.join("/") == rest
+                    names.push(Cow::Borrowed(&locator.name));
+                    if names.join("/") == rest && join_heading(&names) != rest {
+                        plain.push(entity.clone());
+                    }
+                    join_heading(&names) == rest
                 }
                 (Some(("^", rest)), EntityKind::Block) => block_id(&locator.name) == rest,
                 _ => false,
@@ -414,7 +447,7 @@ impl IdentityStore {
                 out.push(entity);
             }
         }
-        Ok(out)
+        Ok(if out.is_empty() { plain } else { out })
     }
 
     // ---- Read ----
@@ -574,8 +607,10 @@ impl IdentityStore {
 
     /// Accept the state of one entity.
     ///
-    /// A `moved` entity loses its flag. An `ambiguous` entity needs `candidate`, one of its
-    /// candidate keys: it takes the locator of the declaration with that key. The id minted for
+    /// A `moved` entity loses its flag. An `ambiguous` entity with no candidate loses its flag too:
+    /// the identity migration makes such an entity for a key that it could not translate. Any
+    /// other `ambiguous` entity needs `candidate`, one of its candidate keys: it takes the locator
+    /// of the declaration with that key. The id minted for
     /// that declaration is deleted, with the ids of its children. If one of them has an
     /// annotation, the call fails with [`IdentityError::CandidateAnnotated`] and changes nothing.
     /// A `matched` or `orphaned` entity has nothing to accept.
@@ -592,6 +627,18 @@ impl IdentityStore {
             BindOutcome::Moved => {
                 if candidate.is_some() {
                     return Err(bad("--candidate applies to an ambiguous entity only"));
+                }
+                self.clear_outcome(&entity.id)?;
+                AcceptAction::Cleared
+            }
+            BindOutcome::Ambiguous if row.candidates.is_empty() => {
+                // The migration flags a key that it could not translate, and names no candidate.
+                // Nothing can bind, so the review ends with the flag.
+                if candidate.is_some() {
+                    return Err(bad(format!(
+                        "{} is ambiguous with no candidate: accept it without --candidate",
+                        entity.id
+                    )));
                 }
                 self.clear_outcome(&entity.id)?;
                 AcceptAction::Cleared
