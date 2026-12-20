@@ -86,12 +86,17 @@
   "$defs": {
     "reference": {
       "type": "object",
-      "required": ["kind", "outcome", "reason", "limited", "candidates"],
+      "required": ["kind", "outcome", "reason", "limited", "ambiguity", "unordered", "candidates"],
       "properties": {
         "kind": {"type": ["string", "null"], "examples": ["plain", "member", "keyword"]},
         "outcome": {"type": "string", "examples": ["resolved", "ambiguous", "unresolved", "bounded"]},
         "reason": {"type": ["string", "null"]},
         "limited": {"type": ["string", "null"], "examples": ["work", "queue-length", "arena-cells", "failed"]},
+        "ambiguity": {"type": ["string", "null"], "examples": ["competing", "union"]},
+        "unordered": {
+          "type": ["boolean", "null"],
+          "description": "For an ambiguous reference: true when the choice needs the order of a class that has none, and false otherwise. It is null for every other outcome."
+        },
         "candidates": {
           "type": "array",
           "items": {"$ref": "../metalayer-v1.schema.json#/$defs/symbol"}

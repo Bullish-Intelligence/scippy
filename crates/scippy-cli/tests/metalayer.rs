@@ -120,11 +120,7 @@ fn supports(layer: &mut Metalayer, path: &str, part: &str) -> Option<u32> {
 
 fn publish(layer: &mut Metalayer, snapshot: &AnalysisResult) -> i64 {
     layer
-        .publish(
-            snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(snapshot, &PublishOptions::default())
         .unwrap()
         .revision
 }

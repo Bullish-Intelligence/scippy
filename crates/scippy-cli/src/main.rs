@@ -123,17 +123,21 @@ struct IndexArgs {
     metalayer: Option<PathBuf>,
     /// Fail when the run lost input, with or without `--metalayer`. Lost input means a file that
     /// the run skipped or could not parse, or an error diagnostic. A failed run writes no SCIP
-    /// file and opens no database. Both stay as they were.
-    #[arg(long)]
+    /// file and opens no database. Both stay as they were. The flag excludes `--strict-scope`:
+    /// use `--strict-scope .` or `--strict` alone.
+    #[arg(long, conflicts_with = "strict_scope")]
     strict: bool,
     /// Fail only when the run lost input inside this path prefix. Repeat the flag for more
     /// than one prefix. A lost file (status `skipped` or `failed`) lies inside when its path
-    /// does. A diagnostic that makes the run incomplete applies when its path lies inside. A
-    /// diagnostic with no path applies to every prefix. A prefix matches whole path segments:
-    /// `1_Projects` does not match `1_Projects2`. The flag implies `--strict` and narrows it.
-    /// The failure names the lost files inside. The flag `input_complete` still tells the whole
-    /// run, and a passed run with lost input elsewhere still exits with code 3. The revision
-    /// records `strict` as false, because it does not store the prefixes.
+    /// does. A loss lies inside when its path and a prefix contain one another. A loss with no
+    /// path applies to every prefix. A prefix matches whole path segments: `1_Projects` does not
+    /// match `1_Projects2`. The flag is a strict run that is narrowed to the selection, so it
+    /// excludes `--strict`. The failure names the lost files, the diagnostics, and the losses
+    /// inside. With `--json`, the error envelope holds them in `error.strict_scope`. The flag
+    /// `input_complete` still tells the whole run, and a passed run with lost input elsewhere
+    /// still exits with code 3. The revision records `strict` as false, because it does not
+    /// store the prefixes. The prefix `.` selects the whole project: it refuses as `--strict`
+    /// does, and the revision records `strict` as true.
     #[arg(long = "strict-scope", value_name = "PATH_PREFIX")]
     strict_scope: Vec<String>,
     /// Index the project root only. Ignore every extra root: the `[[root]]` tables and the
@@ -336,8 +340,10 @@ fn main() -> ExitCode {
                 max_arena_cells,
             } = *args;
             // The clap rules keep the two root flags apart.
-            let root_mode =
-                RootMode::from_flags(project_root_only, roots_links_only).unwrap_or_default();
+            let Some(root_mode) = RootMode::from_flags(project_root_only, roots_links_only) else {
+                eprintln!("scippy: --project-root-only and --roots-links-only exclude each other");
+                return ExitCode::from(2);
+            };
             let mut request = IndexRequest::new(project_root, output);
             request.root_mode = root_mode;
             // A pack that is active for the project can suggest limits. A flag wins over it. The
@@ -433,7 +439,10 @@ fn main() -> ExitCode {
                         }
                     }
                     if json {
-                        println!("{}", index_output::error_envelope(error));
+                        println!(
+                            "{}",
+                            index_output::error_envelope(error, strict_scope.as_deref())
+                        );
                     } else {
                         eprintln!("scippy: {error}");
                     }

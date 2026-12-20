@@ -9,7 +9,9 @@
 //! outside the equality of two results and outside the publish key.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use crate::emit::{self, Document, Occurrence, Role, ScipInput, SymbolInfo, SymbolKind};
 use crate::error::ScippyError;
@@ -62,6 +64,22 @@ pub struct AnalysisResult {
     /// The trace file and its lines, when the request names a trace file. The result keeps them
     /// until [`AnalysisResult::write_trace`] writes them. They are not part of the result.
     trace: Option<(PathBuf, Vec<String>)>,
+    /// The SCIP encoding of the result, made on first use. It is not part of the result: it is
+    /// a function of the other fields. Each change of a field in a test drops it.
+    scip: EncodedScip,
+}
+
+/// The SCIP bytes of one result. [`AnalysisResult::scip_bytes`] makes them once.
+#[derive(Clone, Default)]
+struct EncodedScip(OnceLock<Vec<u8>>);
+
+impl fmt::Debug for EncodedScip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.get() {
+            Some(bytes) => write!(f, "EncodedScip({} bytes)", bytes.len()),
+            None => f.write_str("EncodedScip(not encoded)"),
+        }
+    }
 }
 
 /// Every field of an [`AnalysisResult`] that a publication depends on, with the flags that the
@@ -192,6 +210,7 @@ impl AnalysisResult {
             support_inputs: context.support_inputs,
             report,
             trace: None,
+            scip: EncodedScip::default(),
         }
     }
 
@@ -327,6 +346,7 @@ impl AnalysisResult {
             support_inputs,
             report: _,
             trace: _,
+            scip: _,
         } = self;
         AnalysisParts {
             documents,
@@ -348,8 +368,20 @@ impl AnalysisResult {
         }
     }
 
-    /// Encode the SCIP index of the result. Check the strictness first, and encode once for each
-    /// publication: the publisher and the file writer share the bytes.
+    /// The SCIP index of the result. The first call encodes it, and each later call returns the
+    /// same bytes. Check the strictness first. A publication takes its bytes from here only, so
+    /// the publisher and the file writer share one encoding, and the bytes always belong to
+    /// the result.
+    pub fn scip_bytes(&self) -> Result<&[u8], ScippyError> {
+        if let Some(bytes) = self.scip.0.get() {
+            return Ok(bytes);
+        }
+        let bytes = self.encode_scip()?;
+        Ok(self.scip.0.get_or_init(|| bytes))
+    }
+
+    /// Encode the SCIP index of the result again, and return a new copy. A publication calls
+    /// [`scip_bytes`](Self::scip_bytes) instead, which encodes once.
     pub fn encode_scip(&self) -> Result<Vec<u8>, ScippyError> {
         #[cfg(any(test, feature = "test-support"))]
         support::count_encode(&self.project_root);
@@ -396,6 +428,7 @@ impl PartialEq for AnalysisResult {
             support_inputs,
             report: _,
             trace: _,
+            scip: _,
         } = self;
         *documents == other.documents
             && *lost_files == other.lost_files
@@ -522,46 +555,67 @@ mod support {
                 support_inputs: Vec::new(),
                 report: IndexReport::default(),
                 trace: None,
+                scip: EncodedScip::default(),
             }
         }
 
+        /// Fix the SCIP bytes of the result. A synthetic result has a thin encoding, and a test
+        /// that checks the publish key needs bytes that it controls. A later change of a field
+        /// drops the bytes again.
+        pub fn set_scip(&mut self, bytes: &[u8]) {
+            self.scip = EncodedScip(OnceLock::from(bytes.to_vec()));
+        }
+
         pub fn documents_mut(&mut self) -> &mut Vec<AnalysisDocument> {
+            self.scip = EncodedScip::default();
             &mut self.documents
         }
         pub fn lost_files_mut(&mut self) -> &mut Vec<AnalysisFile> {
+            self.scip = EncodedScip::default();
             &mut self.lost_files
         }
         pub fn references_mut(&mut self) -> &mut Vec<AnalysisReference> {
+            self.scip = EncodedScip::default();
             &mut self.references
         }
         pub fn edges_mut(&mut self) -> &mut Vec<AnalysisEdge> {
+            self.scip = EncodedScip::default();
             &mut self.edges
         }
         pub fn external_symbols_mut(&mut self) -> &mut Vec<AnalysisSymbol> {
+            self.scip = EncodedScip::default();
             &mut self.external_symbols
         }
         pub fn diagnostics_mut(&mut self) -> &mut Vec<AnalysisDiagnostic> {
+            self.scip = EncodedScip::default();
             &mut self.diagnostics
         }
         pub fn lost_input_mut(&mut self) -> &mut Vec<InputLoss> {
+            self.scip = EncodedScip::default();
             &mut self.lost_input
         }
         pub fn shards_mut(&mut self) -> &mut Vec<String> {
+            self.scip = EncodedScip::default();
             &mut self.shards
         }
         pub fn options_mut(&mut self) -> &mut String {
+            self.scip = EncodedScip::default();
             &mut self.options
         }
         pub fn support_inputs_mut(&mut self) -> &mut Vec<AnalysisInput> {
+            self.scip = EncodedScip::default();
             &mut self.support_inputs
         }
         pub fn set_project_root(&mut self, root: &str) {
+            self.scip = EncodedScip::default();
             self.project_root = PathBuf::from(root);
         }
         pub fn set_tool_version(&mut self, version: &str) {
+            self.scip = EncodedScip::default();
             self.tool_version = version.to_owned();
         }
         pub fn set_root_mode(&mut self, mode: RootMode) {
+            self.scip = EncodedScip::default();
             self.root_mode = mode;
         }
     }

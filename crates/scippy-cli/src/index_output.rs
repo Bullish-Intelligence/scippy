@@ -210,7 +210,13 @@ fn diagnostic(d: &Diagnostic) -> Value {
     })
 }
 
-/// The error envelope of a failed run.
-pub fn error_envelope(error: ScippyError) -> Value {
-    crate::metalayer::error_envelope("index", &CliError::from(error))
+/// The error envelope of a failed run. A run that `--strict-scope` refused adds the check of the
+/// selection as `error.strict_scope`: it has the shape of `value.strict_scope` of a passed run,
+/// with the lost files, the diagnostics, and the losses inside the selection.
+pub fn error_envelope(error: ScippyError, strict_scope: Option<&ScopeResult>) -> Value {
+    let mut envelope = crate::metalayer::error_envelope("index", &CliError::from(error));
+    if let (Some(scope), Some(error)) = (strict_scope, envelope.get_mut("error")) {
+        error["strict_scope"] = scope.to_json();
+    }
+    envelope
 }

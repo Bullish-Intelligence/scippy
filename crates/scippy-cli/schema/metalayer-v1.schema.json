@@ -59,7 +59,11 @@
                 "export-module"
               ]
             },
-            "message": {"type": "string"}
+            "message": {"type": "string"},
+            "strict_scope": {
+              "type": "object",
+              "description": "The lost input inside the selection, when `scippy index --strict-scope` refused the run. It has the shape of `value.strict_scope` of a passed run."
+            }
           }
         }
       }

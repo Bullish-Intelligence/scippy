@@ -281,8 +281,9 @@ rebuilds it.
 - `Metalayer::view` starts one read transaction. Its methods read one revision. Integer ids
   stay inside the database. `Metalayer::open_read_only` never writes, creates, or rebuilds.
 - A database with an older format version is dropped and rebuilt. A database with a newer
-  version is refused.
-- `analyze` returns the structured analysis result to a Rust caller: `AnalysisResult` replaces the old snapshot and the old SCIP input. The caller checks the strictness with `Strictness::check`, encodes the SCIP index once with `AnalysisResult::encode_scip`, and passes the same bytes to `Metalayer::publish` and to `write_scip`.
+  version is refused. Before `scippy index` drops an older database, it checks the root set of the
+  database and the identity store. A refusal leaves the database as it was.
+- `analyze` returns the structured analysis result to a Rust caller: `AnalysisResult` replaces the old snapshot and the old SCIP input. The caller checks the strictness with `Strictness::check`, takes the SCIP bytes from `AnalysisResult::scip_bytes`, which encodes them once, and writes the same bytes with `write_scip`. `Metalayer::publish` takes no bytes: it reads them from the result, and it refuses a result with lost input when `record_strict` is set.
 - A publish rewrites only the files that changed. Each `file` row holds a digest: a SHA-256 over all
   that the snapshot says about the file (its file row with the content hash, its document, its
   references with their resolved targets, and its edges). The publish compares the new digests
@@ -344,7 +345,7 @@ error diagnostic already makes `input_complete` false. A failed run writes no SC
 no database, and `ScippyError::Incomplete` is the error. The CLI prints the diagnostics first.
 The revision records `strict`.
 
-`--strict-scope PATH_PREFIX` (repeatable) narrows `--strict` to a selection. It implies `--strict`.
+`--strict-scope PATH_PREFIX` (repeatable) is a strict run that is narrowed to a selection. It excludes `--strict`: the two flags together are a usage error (exit code 2). The prefix `.` selects the whole project, so it refuses as `--strict` does.
 The run fails only when it lost input inside the selection. Each loss has a scope: a path (a
 file or a folder prefix) or the whole run. One function decides the overlap. A loss at a path
 overlaps the selection when either path is a prefix of the other, by whole segments. So a loss
@@ -362,11 +363,13 @@ This is the safe choice: a silent pass could hide a loss inside the selection. A
 whole path segments: `1_Projects` matches `1_Projects/a.md` and not `1_Projects2/a.md`. A prefix
 is relative to the project root, with no `..` and no leading `/`. In a vault, a file of a root
 starts with the root name, so `--strict-scope templateer` selects that root. The failure names
-every loss that overlaps the selection and exits with code 1. It writes no file and
-opens no database, as `--strict` does. A run that passes still reports the whole run: the flag
+every loss that overlaps the selection and exits with code 1. With `--json`, the error envelope
+holds the lost files, the diagnostics, and the losses in `error.strict_scope`. A diagnostic with
+no path is listed only for a loss of the whole run: it cannot say which folder it belongs to.
+The run writes no file and opens no database, as `--strict` does. A run that passes still reports the whole run: the flag
 `input_complete` stays false when the run lost input elsewhere, and the exit code is then 3. The
 result is in `index --json` as `value.strict_scope` (`prefixes`, `complete`, `lost_files`, `diagnostics`, and `losses`), and the text report has one line. The revision records `strict` as false for such
-a run, because it does not store the prefixes. `scippy metalayer check --db DB --strict-scope
+a run, because it does not store the prefixes. The prefix `.` is the exception: the revision records `strict` as true. `scippy metalayer check --db DB --strict-scope
 PREFIX` runs the same check on a stored revision. It prints the lost input inside the selection
 and exits with code 3 when there is any.
 
@@ -460,7 +463,9 @@ one revision in one read transaction. It reads no identity store and prints no s
   reference whose search ended without a bound, and for every other outcome. `ambiguity` is
   `competing` or `union` for an `ambiguous` reference, and `null` for every other outcome. A
   `union` reference has candidates that the language supports at once, such as `A | B`.
-  `metalayer explain` shows the same `limited` and `ambiguity` on its references. A target can be
+  `unordered` is `true` for an `ambiguous` reference that needs the order of a class that has
+  none, `false` for any other `ambiguous` reference, and `null` for every other outcome.
+  `metalayer explain` shows the same `limited`, `ambiguity`, and `unordered` on its references. A target can be
   a `local` symbol.
 - `edges`: every edge, in the order and the shape of `metalayer edges`.
 

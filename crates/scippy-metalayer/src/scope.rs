@@ -57,6 +57,12 @@ impl Scope {
     pub fn prefixes(&self) -> &[String] {
         &self.prefixes
     }
+
+    /// True when a prefix selects the whole project. Such a selection refuses exactly when the
+    /// run lost any input, as `--strict` does.
+    pub fn selects_whole_project(&self) -> bool {
+        self.prefixes.iter().any(String::is_empty)
+    }
 }
 
 /// A loss that overlaps the selection.
@@ -131,7 +137,7 @@ impl ScopeResult {
                 || self
                     .diagnostics
                     .iter()
-                    .any(|d| explains(&l.path, &l.reason, d.path.as_deref().or(None), &d.code));
+                    .any(|d| explains(&l.path, &l.reason, d.path.as_deref(), &d.code));
             if !explained {
                 out.push(match &l.path {
                     Some(path) => format!("lost input at {path} ({})", l.reason),
@@ -164,9 +170,12 @@ impl ScopeResult {
 }
 
 /// A file row or a diagnostic explains a loss when it has the reason of the loss as its code, and
-/// its path is the path of the loss. A diagnostic with no path explains a loss at any path.
+/// its path is the path of the loss. A diagnostic with no path explains a loss of the whole run
+/// only. It cannot say which folder it belongs to, so it never explains a loss at a path: the
+/// output would list the diagnostic of another folder, and the loss line with its real path
+/// would stay hidden.
 fn explains(loss_path: &Option<String>, loss_reason: &str, path: Option<&str>, code: &str) -> bool {
-    loss_reason == code && (path.is_none() || path == loss_path.as_deref())
+    loss_reason == code && path == loss_path.as_deref()
 }
 
 /// One diagnostic as the check reads it.
@@ -294,6 +303,18 @@ mod tests {
     }
 
     #[test]
+    fn a_dot_selects_the_whole_project() {
+        for whole in [".", "./", ""] {
+            assert!(
+                Scope::new(&[whole]).unwrap().selects_whole_project(),
+                "{whole}"
+            );
+        }
+        assert!(Scope::new(&["a", "."]).unwrap().selects_whole_project());
+        assert!(!Scope::new(&["a"]).unwrap().selects_whole_project());
+    }
+
+    #[test]
     fn a_bad_prefix_is_refused() {
         assert!(Scope::new::<&str>(&[]).is_err());
         assert!(Scope::new(&["/abs"]).is_err());
@@ -342,6 +363,34 @@ mod tests {
         assert_eq!(result.losses.len(), 2);
         assert_eq!(result.pathless(), 1);
         assert!(!result.complete());
+    }
+
+    #[test]
+    fn a_pathless_diagnostic_does_not_explain_a_loss_at_a_path() {
+        // Two folders each lose a name that is not UTF-8. The diagnostics carry no path, so
+        // the output cannot say which diagnostic belongs to which folder.
+        let losses = [
+            InputLoss::at_text("a", LossReason::NonUtf8Path),
+            InputLoss::at_text("c", LossReason::NonUtf8Path),
+        ];
+        let pathless = || Diag {
+            code: "non-utf8-path",
+            path: None,
+            message: "m",
+        };
+        let scope = Scope::new(&["a"]).unwrap();
+        let result = evaluate(&scope, &losses, [], [pathless(), pathless()]);
+        // The decision does not change: the loss at `a` refuses the selection `a`.
+        assert!(!result.complete());
+        assert_eq!(result.losses.len(), 1);
+        // The output lists no pathless diagnostic, and it names the loss with its real path.
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.lines(), ["lost input at a (non-utf8-path)"]);
+        // The selection `b` has no loss: it passes, and it lists nothing.
+        let other = Scope::new(&["b"]).unwrap();
+        let result = evaluate(&other, &losses, [], [pathless()]);
+        assert!(result.complete());
+        assert!(result.diagnostics.is_empty());
     }
 
     #[test]

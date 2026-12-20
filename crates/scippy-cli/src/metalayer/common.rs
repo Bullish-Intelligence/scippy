@@ -189,10 +189,16 @@ fn read(
         }
         Probe::Version(version) if version == SCHEMA_VERSION => {}
         Probe::Version(version) => {
+            // A rebuild cannot help with a database that a newer scippy wrote: `index` refuses it.
+            let advice = if version > SCHEMA_VERSION {
+                "use a newer scippy, or delete the database"
+            } else {
+                "run `scippy index` to rebuild it"
+            };
             return Err(CliError::new(
                 "schema-mismatch",
                 format!(
-                    "the metalayer database has format version {version}, but this build reads version {SCHEMA_VERSION}; run `scippy index` to rebuild it"
+                    "the metalayer database has format version {version}, but this build reads version {SCHEMA_VERSION}; {advice}"
                 ),
             ));
         }

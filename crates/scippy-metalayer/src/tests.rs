@@ -130,7 +130,8 @@ pub(crate) fn layer(dir: &Path) -> Metalayer {
     Metalayer::open(dir.join("layer.sqlite")).unwrap()
 }
 
-/// The SCIP bytes of a test. A synthetic result has no encoding, so the tests publish these.
+/// The SCIP bytes that `publish` gives a result. A synthetic result has a thin encoding, so the
+/// test seam `set_scip` fixes the bytes, and a test can change them on their own.
 pub(crate) const SCIP: &[u8] = b"scip";
 
 pub(crate) fn publish(layer: &mut Metalayer, s: &AnalysisResult) -> i64 {
@@ -138,8 +139,10 @@ pub(crate) fn publish(layer: &mut Metalayer, s: &AnalysisResult) -> i64 {
 }
 
 pub(crate) fn publish_with(layer: &mut Metalayer, s: &AnalysisResult, scip: &[u8]) -> i64 {
+    let mut s = s.clone();
+    s.set_scip(scip);
     layer
-        .publish(s, scip, &PublishOptions::default())
+        .publish(&s, &PublishOptions::default())
         .unwrap()
         .revision
 }
@@ -661,7 +664,7 @@ fn a_failed_publication_keeps_the_previous_revision_and_relations() {
         .unwrap();
     assert!(
         layer
-            .publish(&snapshot("second"), SCIP, &PublishOptions::default())
+            .publish(&snapshot("second"), &PublishOptions::default())
             .is_err()
     );
     let view = layer.view().unwrap().unwrap();
@@ -687,7 +690,6 @@ fn a_revision_follows_the_highest_id_and_older_revisions_go() {
     let published = layer
         .publish(
             &snapshot("b"),
-            SCIP,
             &PublishOptions {
                 record_strict: true,
                 replace_root_set: false,
@@ -700,7 +702,10 @@ fn a_revision_follows_the_highest_id_and_older_revisions_go() {
     let info = view.revision();
     assert_eq!(info.id, 2);
     assert!(info.strict && info.input_complete && info.analysis_exact);
-    assert_eq!(info.scip_sha256, sha256_hex(b"scip"));
+    assert_eq!(
+        info.scip_sha256,
+        sha256_hex(snapshot("b").scip_bytes().unwrap())
+    );
     assert_eq!(info.scip_sha256, published.scip_sha256);
     assert_eq!(info.tool_version, "test");
     assert_eq!(info.input_digest.len(), 64);
@@ -737,7 +742,7 @@ fn a_second_root_set_is_refused_and_the_flag_replaces_it() {
     publish(&mut layer, &snapshot("a"));
     let mut other = snapshot("b");
     other.set_project_root("/other");
-    match layer.publish(&other, SCIP, &PublishOptions::default()) {
+    match layer.publish(&other, &PublishOptions::default()) {
         Err(ScippyError::RootSetMismatch { stored, requested }) => {
             assert_eq!(
                 (stored.as_str(), requested.as_str()),
@@ -750,7 +755,6 @@ fn a_second_root_set_is_refused_and_the_flag_replaces_it() {
     let replaced = layer
         .publish(
             &other,
-            SCIP,
             &PublishOptions {
                 record_strict: false,
                 replace_root_set: true,
@@ -798,7 +802,7 @@ fn eight_concurrent_publishers_all_succeed_with_distinct_revisions() {
                 let s = snapshot(&format!("t{i}"));
                 barrier.wait();
                 layer
-                    .publish(&s, SCIP, &PublishOptions::default())
+                    .publish(&s, &PublishOptions::default())
                     .map(|p| p.revision)
             })
         })
@@ -820,11 +824,7 @@ fn a_reader_sees_one_revision_while_a_writer_publishes() {
     let handle = std::thread::spawn(move || {
         for i in 0..100 {
             writer
-                .publish(
-                    &snapshot(&format!("t{i}")),
-                    SCIP,
-                    &PublishOptions::default(),
-                )
+                .publish(&snapshot(&format!("t{i}")), &PublishOptions::default())
                 .unwrap();
         }
     });
@@ -968,7 +968,7 @@ fn a_read_only_open_never_writes_or_rebuilds() {
     assert_eq!(reader.view().unwrap().unwrap().revision().id, 1);
     assert!(
         reader
-            .publish(&snapshot("b"), SCIP, &PublishOptions::default())
+            .publish(&snapshot("b"), &PublishOptions::default())
             .is_err()
     );
     drop(reader);
@@ -1021,7 +1021,7 @@ fn a_reference_in_an_unknown_file_fails_the_publish() {
     let mut s = snapshot("t");
     s.references_mut()
         .push(reference("missing.py", 0, 1, resolved("t")));
-    assert!(layer.publish(&s, SCIP, &PublishOptions::default()).is_err());
+    assert!(layer.publish(&s, &PublishOptions::default()).is_err());
     assert!(layer.view().unwrap().is_none());
 }
 
@@ -1275,7 +1275,7 @@ fn an_edge_that_names_no_reference_fails_the_publish() {
     let mut layer = layer(dir.path());
     let mut s = snapshot("t");
     *s.edges_mut() = vec![edge("inheritance", "a.py", (7, 8))];
-    assert!(layer.publish(&s, SCIP, &PublishOptions::default()).is_err());
+    assert!(layer.publish(&s, &PublishOptions::default()).is_err());
     assert!(layer.view().unwrap().is_none());
 }
 
@@ -1773,7 +1773,6 @@ fn publish_strict(layer: &mut Metalayer, s: &AnalysisResult, strict: bool) -> Pu
     layer
         .publish(
             s,
-            SCIP,
             &PublishOptions {
                 record_strict: strict,
                 replace_root_set: false,
@@ -1822,7 +1821,7 @@ fn a_skipped_publish_still_checks_the_root_set() {
     publish(&mut layer, &snapshot("a"));
     let mut other = snapshot("a");
     other.set_project_root("/other");
-    let refused = layer.publish(&other, SCIP, &PublishOptions::default());
+    let refused = layer.publish(&other, &PublishOptions::default());
     assert!(matches!(refused, Err(ScippyError::RootSetMismatch { .. })));
 }
 
@@ -2084,12 +2083,12 @@ fn a_skipped_publish_keeps_the_identity_binding_of_an_equal_digest() {
     let s = rich();
     let options = PublishOptions::default();
     let first = layer
-        .publish_with_identity_ids(&s, SCIP, &options, &identity, &ids)
+        .publish_with_identity_ids(&s, &options, &identity, &ids)
         .unwrap();
     assert!(!first.skipped);
     assert!(!first.rebind.as_ref().unwrap().skipped);
     let again = layer
-        .publish_with_identity_ids(&s, SCIP, &options, &identity, &ids)
+        .publish_with_identity_ids(&s, &options, &identity, &ids)
         .unwrap();
     assert!(again.skipped);
     assert_eq!(again.revision, first.revision);
@@ -2129,11 +2128,7 @@ fn a_publish_keeps_every_index_and_a_failed_publish_rolls_the_indexes_back() {
     let mut bad = rich();
     bad.references_mut()
         .push(reference("none.py", 0, 1, resolved("g f().")));
-    assert!(
-        layer
-            .publish(&bad, SCIP, &PublishOptions::default())
-            .is_err()
-    );
+    assert!(layer.publish(&bad, &PublishOptions::default()).is_err());
     assert_eq!(index_names(&layer), fresh);
     assert_eq!(count(&layer, "revision"), 1);
 }
@@ -2226,4 +2221,214 @@ fn a_scope_refuses_lost_input_inside_the_selection_only() {
     assert!(Strictness::Run.recorded());
     assert!(!outside.recorded());
     assert!(!Strictness::Off.recorded());
+}
+
+// ---- Review fixes: the root-set guard, the strict backstop, the SCIP bytes ----
+
+/// The stored state of a database file: the version, and the count of revisions and files.
+fn stored_state(path: &Path) -> (i32, i64, i64) {
+    let db = Connection::open(path).unwrap();
+    let version = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    let count = |table: &str| -> i64 {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    (version, count("revision"), count("file"))
+}
+
+/// A database of the previous format that holds one revision of the project `/project`.
+fn previous_format_database(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("old.sqlite");
+    publish(&mut Metalayer::open(&path).unwrap(), &snapshot("a"));
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("PRAGMA user_version={};", SCHEMA_VERSION - 1))
+        .unwrap();
+    path
+}
+
+fn guard<'a>(
+    key: &'a str,
+    root: &'a str,
+    replace: bool,
+    refuse: &'a dyn Fn() -> Result<(), ScippyError>,
+) -> crate::schema::RebuildGuard<'a> {
+    crate::schema::RebuildGuard {
+        root_key: key,
+        project_root: root,
+        replace_root_set: replace,
+        refuse_first: refuse,
+    }
+}
+
+#[test]
+fn a_rebuild_checks_the_root_set_before_it_drops_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = previous_format_database(dir.path());
+    let before = stored_state(&path);
+    assert_eq!(before, (SCHEMA_VERSION - 1, 1, 1));
+    let ok = || Ok(());
+    let other = sha256_hex(b"/other");
+    let refused = Metalayer::open_guarded(&path, &guard(&other, "/other", false, &ok));
+    match refused {
+        Err(ScippyError::RootSetMismatch { stored, requested }) => {
+            assert_eq!(
+                (stored.as_str(), requested.as_str()),
+                ("/project", "/other")
+            );
+        }
+        Err(other) => panic!("expected a root set mismatch, got {other}"),
+        Ok(_) => panic!("the open must refuse another root set"),
+    }
+    // The refusal left the old database as it was: same version, same rows.
+    assert_eq!(stored_state(&path), before);
+    // The same root set rebuilds.
+    let same = sha256_hex(b"/project");
+    drop(Metalayer::open_guarded(&path, &guard(&same, "/project", false, &ok)).unwrap());
+    assert_eq!(stored_state(&path), (SCHEMA_VERSION, 0, 0));
+}
+
+#[test]
+fn a_rebuild_may_replace_the_root_set_when_the_run_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = previous_format_database(dir.path());
+    let ok = || Ok(());
+    let other = sha256_hex(b"/other");
+    drop(Metalayer::open_guarded(&path, &guard(&other, "/other", true, &ok)).unwrap());
+    assert_eq!(stored_state(&path), (SCHEMA_VERSION, 0, 0));
+}
+
+#[test]
+fn a_rebuild_runs_every_other_refusal_before_it_drops_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = previous_format_database(dir.path());
+    let before = stored_state(&path);
+    let refuse = || Err(ScippyError::Storage("the identity store refuses".into()));
+    let key = sha256_hex(b"/project");
+    let refused = Metalayer::open_guarded(&path, &guard(&key, "/project", false, &refuse));
+    assert!(matches!(refused, Err(ScippyError::Storage(m)) if m.contains("identity store")));
+    assert_eq!(stored_state(&path), before);
+}
+
+#[test]
+fn a_rebuild_with_an_unreadable_root_set_is_not_refused() {
+    // A database of an old format may lack the table of the root set. Nothing can mismatch.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ancient.sqlite");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=2;
+             CREATE TABLE snapshot (id INTEGER PRIMARY KEY);"
+        ))
+        .unwrap();
+    let ok = || Ok(());
+    let key = sha256_hex(b"/project");
+    drop(Metalayer::open_guarded(&path, &guard(&key, "/project", false, &ok)).unwrap());
+    assert_eq!(stored_state(&path), (SCHEMA_VERSION, 0, 0));
+}
+
+#[test]
+fn a_read_only_open_of_a_newer_database_says_to_use_a_newer_scippy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layer.sqlite");
+    publish(&mut Metalayer::open(&path).unwrap(), &snapshot("a"));
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("PRAGMA user_version={};", SCHEMA_VERSION + 1))
+        .unwrap();
+    let message = match Metalayer::open_read_only(&path) {
+        Err(ScippyError::Storage(message)) => message,
+        Err(other) => panic!("expected a storage error, got {other}"),
+        Ok(_) => panic!("the open must fail"),
+    };
+    assert!(message.contains("use a newer scippy"), "{message}");
+    assert!(!message.contains("rebuild"), "{message}");
+    // The advice of a write open is the same.
+    assert_eq!(open_error(&path), message);
+    // An older database still gets the rebuild advice.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("PRAGMA user_version={};", SCHEMA_VERSION - 1))
+        .unwrap();
+    let older = match Metalayer::open_read_only(&path) {
+        Err(ScippyError::Storage(message)) => message,
+        _ => panic!("an older database must fail"),
+    };
+    assert!(
+        older.contains("run `scippy index` to rebuild it"),
+        "{older}"
+    );
+}
+
+#[test]
+fn a_publish_refuses_strict_with_lost_input_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let mut s = snapshot("t");
+    s.lost_files_mut().push(lost("b.py", "file-too-large"));
+    derive_losses(&mut s);
+    assert!(!s.input_complete());
+    let options = PublishOptions {
+        record_strict: true,
+        replace_root_set: false,
+    };
+    assert!(matches!(
+        layer.publish(&s, &options),
+        Err(ScippyError::Incomplete)
+    ));
+    assert!(
+        layer.view().unwrap().is_none(),
+        "the refusal stored nothing"
+    );
+    // Without `record_strict`, the same result publishes, and it records the lost input.
+    publish_strict(&mut layer, &s, false);
+    let view = layer.view().unwrap().unwrap();
+    assert!(!view.revision().input_complete && !view.revision().strict);
+}
+
+#[test]
+fn the_database_refuses_a_strict_revision_with_lost_input() {
+    // The backstop for a writer that skips the check of the publish.
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    publish(&mut layer, &snapshot("t"));
+    let insert = |strict: i64, complete: i64| {
+        layer.db.execute(
+            "INSERT INTO revision (id, input_digest, publish_key, tool_version, position_encoding,
+                                   input_complete, analysis_exact, strict, project_root_only,
+                                   roots_links_only, scip_sha256, scip_size)
+             VALUES (9, 'd', 'k', 't', 'utf8-byte', ?1, 1, ?2, 0, 0, 's', 0)",
+            rusqlite::params![complete, strict],
+        )
+    };
+    assert!(insert(1, 0).is_err(), "strict=1 with input_complete=0");
+    assert!(insert(1, 1).is_ok());
+}
+
+#[test]
+fn a_publish_takes_its_scip_bytes_from_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layer = layer(dir.path());
+    let s = snapshot("t");
+    let bytes = s.scip_bytes().unwrap().to_vec();
+    assert!(!bytes.is_empty());
+    layer.publish(&s, &PublishOptions::default()).unwrap();
+    {
+        let view = layer.view().unwrap().unwrap();
+        assert_eq!(view.revision().scip_sha256, sha256_hex(&bytes));
+        assert_eq!(view.revision().scip_size, bytes.len() as u64);
+    }
+    // Another result has other bytes, and the publish follows them.
+    let mut other = snapshot("t");
+    other.documents_mut()[0]
+        .occurrences
+        .push(occurrence(0, 1, "g p.a.", "reference"));
+    let other_bytes = other.scip_bytes().unwrap().to_vec();
+    assert_ne!(other_bytes, bytes);
+    layer.publish(&other, &PublishOptions::default()).unwrap();
+    let view = layer.view().unwrap().unwrap();
+    assert_eq!(view.revision().scip_sha256, sha256_hex(&other_bytes));
 }

@@ -66,6 +66,7 @@
           "reason": null,
           "limited": null,
           "ambiguity": null,
+          "unordered": null,
           "candidates": []
         }
       }
@@ -84,6 +85,7 @@
           "reason": null,
           "limited": null,
           "ambiguity": "competing",
+          "unordered": false,
           "candidates": [
             {
               "symbol": "scippy python demo . pkg/left/pick().",

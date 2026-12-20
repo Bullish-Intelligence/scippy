@@ -19,8 +19,9 @@ pub enum Strictness {
     /// The run refuses when it lost any input: the result has `input_complete` false.
     Run,
     /// The run refuses only when it lost input inside the selection. Lost input outside it
-    /// does not matter. The database then records `strict` as false, because the revision does
-    /// not hold the selection.
+    /// does not matter. The database records `strict` as false, because the revision does not
+    /// hold the selection. A selection of the whole project (`.`) refuses exactly as
+    /// [`Strictness::Run`] does, so it records `strict` as true.
     Scope(Scope),
 }
 
@@ -40,9 +41,16 @@ impl Refusal {
 }
 
 impl Strictness {
-    /// The strictness of the flags `--strict` and `--strict-scope`. A selection implies a
-    /// strict run, and it narrows the check.
+    /// The strictness of the flags `--strict` and `--strict-scope`. A selection is a strict run
+    /// that is narrowed to the selection. The two flags exclude each other: `--strict` with a
+    /// selection would narrow the check that `--strict` asks for. Use `--strict-scope .` for
+    /// the whole project.
     pub fn from_flags(strict: bool, scope: &[String]) -> Result<Self, String> {
+        if strict && !scope.is_empty() {
+            return Err(
+                "--strict and --strict-scope exclude each other: --strict-scope narrows the check, so use --strict alone for the whole run".into(),
+            );
+        }
         if !scope.is_empty() {
             return Ok(Self::Scope(Scope::new(scope)?));
         }
@@ -77,8 +85,41 @@ impl Strictness {
         }
     }
 
-    /// The `strict` flag that the revision records: true for [`Strictness::Run`] only.
+    /// The `strict` flag that the revision records: true for [`Strictness::Run`], and for a
+    /// selection of the whole project. Both refuse any lost input, so the revision is complete.
     pub fn recorded(&self) -> bool {
-        matches!(self, Self::Run)
+        match self {
+            Self::Off => false,
+            Self::Run => true,
+            Self::Scope(scope) => scope.selects_whole_project(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flags(strict: bool, scope: &[&str]) -> Result<Strictness, String> {
+        let scope: Vec<String> = scope.iter().map(|s| (*s).to_owned()).collect();
+        Strictness::from_flags(strict, &scope)
+    }
+
+    #[test]
+    fn strict_and_a_selection_exclude_each_other() {
+        assert!(flags(true, &["a"]).is_err());
+        assert!(flags(true, &["."]).is_err());
+        assert!(matches!(flags(true, &[]), Ok(Strictness::Run)));
+        assert!(matches!(flags(false, &["a"]), Ok(Strictness::Scope(_))));
+        assert!(matches!(flags(false, &[]), Ok(Strictness::Off)));
+    }
+
+    #[test]
+    fn the_whole_project_selection_records_strict() {
+        assert!(!flags(false, &[]).unwrap().recorded());
+        assert!(flags(true, &[]).unwrap().recorded());
+        assert!(flags(false, &["."]).unwrap().recorded());
+        assert!(flags(false, &["a", "./"]).unwrap().recorded());
+        assert!(!flags(false, &["a"]).unwrap().recorded());
     }
 }

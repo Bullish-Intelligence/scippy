@@ -167,3 +167,100 @@ fn a_limited_search_is_not_refused_by_a_strict_run() {
     );
     assert_eq!(p.revision(), (1, true, false));
 }
+
+// ---- A schema bump: every refusal comes before the drop ----
+
+/// The version, the revision count, and the file count of a database file.
+fn stored_state(path: &Path) -> (i64, i64, i64) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let version = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    let count = |table: &str| -> i64 {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    (version, count("revision"), count("file"))
+}
+
+/// Make the facts database look like the previous format: the next open rebuilds it.
+fn downgrade(path: &Path) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA user_version={};",
+            scippy_metalayer::SCHEMA_VERSION - 1
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_schema_bump_refuses_another_root_set_and_keeps_the_facts() {
+    let p = project();
+    p.run(&p.request(), &Strictness::Off, true).unwrap();
+    downgrade(&p.database);
+    let before = stored_state(&p.database);
+    assert_eq!(before.1, 1);
+    // Another project root indexes into the same database.
+    let other = project();
+    let request = IndexRequest::new(&other.root, &p.output);
+    let refused = match p.run(&request, &Strictness::Off, true) {
+        Err(failure) => failure.error,
+        Ok(_) => panic!("another root set must be refused"),
+    };
+    assert!(
+        matches!(refused, scippy_core::ScippyError::RootSetMismatch { .. }),
+        "{refused}"
+    );
+    // The refusal came before the rebuild: the old database is as it was.
+    assert_eq!(stored_state(&p.database), before);
+    // With `replace_root_set`, the run rebuilds and publishes.
+    let target = PublishTarget {
+        replace_root_set: true,
+        ..p.target()
+    };
+    let packs: [&dyn LanguagePack; 1] = [&PythonPack];
+    index_and_publish(&request, &packs, &Strictness::Off, Some(&target)).unwrap();
+    let after = stored_state(&p.database);
+    assert_eq!(after.0, i64::from(scippy_metalayer::SCHEMA_VERSION));
+    assert_eq!(after.1, 1);
+}
+
+#[test]
+fn an_identity_refusal_after_a_schema_bump_keeps_the_facts() {
+    let p = project();
+    let identity = p.output.with_file_name("layer.identity.db");
+    let target = PublishTarget {
+        identity: Some(identity.clone()),
+        ..p.target()
+    };
+    let packs: [&dyn LanguagePack; 1] = [&PythonPack];
+    index_and_publish(&p.request(), &packs, &Strictness::Off, Some(&target)).unwrap();
+    downgrade(&p.database);
+    // A newer identity store is a refusal that only the identity store can make.
+    rusqlite::Connection::open(&identity)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=99;")
+        .unwrap();
+    let before = stored_state(&p.database);
+    assert_eq!(before.1, 1);
+    let refused = index_and_publish(&p.request(), &packs, &Strictness::Off, Some(&target));
+    assert!(refused.is_err(), "a newer identity store must be refused");
+    assert_eq!(
+        stored_state(&p.database),
+        before,
+        "the refusal left the facts database wiped"
+    );
+}
+
+#[test]
+fn a_selection_of_the_whole_project_records_strict_in_the_revision() {
+    for (scope, strict) in [(".", true), ("good.py", false)] {
+        let p = project();
+        let strictness = Strictness::from_flags(false, &[scope.to_string()]).unwrap();
+        p.run(&p.request(), &strictness, true).unwrap();
+        let mut layer = Metalayer::open_read_only(&p.database).unwrap();
+        let view = layer.view().unwrap().unwrap();
+        assert_eq!(view.revision().strict, strict, "{scope}");
+    }
+}

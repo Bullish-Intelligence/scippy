@@ -501,3 +501,145 @@ fn the_strict_scope_json_keeps_lost_files_and_diagnostics_and_adds_losses() {
     assert_eq!(scope["losses"][0]["path"], "5_Archive/bad.py");
     assert_eq!(scope["losses"][0]["reason"], "syntax-error");
 }
+
+// ---- Review fixes: the flags, the refusal envelope, the recorded flag ----
+
+#[test]
+fn strict_and_strict_scope_are_a_usage_error() {
+    let (dir, root) = lossy_project();
+    let scip = dir.path().join("a.scip");
+    let output = scippy_index(&[
+        root.to_str().unwrap(),
+        "--strict",
+        "--strict-scope",
+        "1_Projects",
+        "-o",
+        scip.to_str().unwrap(),
+    ]);
+    // `--strict` alone would refuse this project. A selection must not weaken it silently.
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!scip.exists(), "a usage error writes no file");
+}
+
+#[test]
+fn the_two_root_flags_are_a_usage_error() {
+    let (dir, root) = lossy_project();
+    let output = scippy_index(&[
+        root.to_str().unwrap(),
+        "--project-root-only",
+        "--roots-links-only",
+        "-o",
+        dir.path().join("a.scip").to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn a_refused_selection_json_error_carries_the_losses() {
+    let (dir, root) = lossy_project();
+    let db = dir.path().join("layer.sqlite");
+    let (output, value) = json_run(&root, &db, &["5_Archive"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let value = value.expect("a refused --json run prints an envelope");
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["kind"], "incomplete");
+    let scope = &value["error"]["strict_scope"];
+    assert_eq!(scope["complete"], false, "{value}");
+    assert_eq!(scope["prefixes"][0], "5_Archive");
+    assert_eq!(scope["lost_files"][0]["path"], "5_Archive/bad.py");
+    assert_eq!(scope["losses"][0]["path"], "5_Archive/bad.py");
+    assert_eq!(scope["losses"][0]["reason"], "syntax-error");
+    assert!(!db.exists(), "a refusal opens no database");
+    // A refusal of plain `--strict` has no selection, so the envelope has no such key.
+    let scip = dir.path().join("b.scip");
+    let output = scippy_index(&[
+        root.to_str().unwrap(),
+        "--strict",
+        "--json",
+        "-o",
+        scip.to_str().unwrap(),
+    ]);
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "incomplete");
+    assert!(value["error"].get("strict_scope").is_none(), "{value}");
+}
+
+/// The `strict` flag that the revision of a run records.
+fn recorded_strict(db: &Path) -> bool {
+    let output = common::scippy()
+        .args(["metalayer", "show", "--json", "--db"])
+        .arg(db)
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    value["value"]["strict"].as_bool().unwrap()
+}
+
+#[test]
+fn a_selection_of_the_whole_project_records_strict() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    write(&root, "a/ok.py", "def f():\n    return 1\n");
+    for (scope, strict) in [(".", true), ("./", true), ("a", false)] {
+        let db = dir.path().join(format!("layer-{}.sqlite", scope.len()));
+        let (output, _) = json_run(&root, &db, &[scope]);
+        assert_eq!(output.status.code(), Some(0), "{scope}: {output:?}");
+        assert_eq!(recorded_strict(&db), strict, "{scope}");
+    }
+}
+
+#[test]
+fn a_selection_of_the_whole_project_refuses_as_strict_does() {
+    let (dir, root) = lossy_project();
+    let db = dir.path().join("layer.sqlite");
+    let (output, _) = json_run(&root, &db, &["."]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(!db.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_selection_does_not_list_the_pathless_diagnostic_of_another_folder() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    for (folder, name) in [("a", &b"bad\xff.py"[..]), ("c", &b"bad\xfe.py"[..])] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+        fs::write(root.join(folder).join(OsStr::from_bytes(name)), "x = 1\n").unwrap();
+    }
+    write(&root, "b/ok.py", "def f():\n    return 1\n");
+    let scip = dir.path().join("a.scip");
+    let run = |scope: &str| {
+        let output = scippy_index(&[
+            root.to_str().unwrap(),
+            "--strict-scope",
+            scope,
+            "--json",
+            "-o",
+            scip.to_str().unwrap(),
+        ]);
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, value)
+    };
+    // The folder `a` lost a name: the run refuses, as before.
+    let (output, value) = run("a");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("lost input at a (non-utf8-path)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("lost input at c"), "{stderr}");
+    assert!(!stderr.contains("applies to every selection"), "{stderr}");
+    let scope = &value["error"]["strict_scope"];
+    assert_eq!(scope["diagnostics"].as_array().unwrap().len(), 0, "{value}");
+    assert_eq!(scope["losses"].as_array().unwrap().len(), 1, "{value}");
+    assert_eq!(scope["losses"][0]["path"], "a");
+    // The folder `b` lost nothing: the run passes, and it lists nothing.
+    let (output, value) = run("b");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let scope = &value["value"]["strict_scope"];
+    assert_eq!(scope["complete"], true, "{value}");
+    assert_eq!(scope["diagnostics"].as_array().unwrap().len(), 0, "{value}");
+}

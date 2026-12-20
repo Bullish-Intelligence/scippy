@@ -1101,11 +1101,7 @@ fn published(root: &Path) -> (tempfile::TempDir, Metalayer) {
         .unwrap();
     let mut layer = Metalayer::open(scratch.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     (scratch, layer)
 }

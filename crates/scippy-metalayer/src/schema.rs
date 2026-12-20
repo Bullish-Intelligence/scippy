@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use scippy_core::ScippyError;
 
 /// Marks a database file as a Scippy read model. The bytes spell "SCPY".
@@ -57,7 +57,7 @@ pub(crate) const DDL_HISTORY: &[(i32, &str)] = &[
     ),
     (
         17,
-        "3d627ebfba62d4428b4c48e7ce8f27466b1d0e2ade8a018e7d27286379505f28",
+        "ae6f156540b4b9ed6706191b555b85858f86326ba8867e58a9dde40eec7d3831",
     ),
 ];
 
@@ -85,7 +85,10 @@ CREATE TABLE revision (
   project_root_only INTEGER NOT NULL CHECK (project_root_only IN (0,1)),
   roots_links_only INTEGER NOT NULL CHECK (roots_links_only IN (0,1)),
   scip_sha256 TEXT NOT NULL, scip_size INTEGER NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  -- A strict revision lost no input. `Strictness::check` decides this before the publish. The
+  -- constraint is the backstop for a caller that skips the check.
+  CHECK (strict = 0 OR input_complete = 1)
 );
 
 -- A support file that the run read, such as `pyproject.toml`. It is not a source file.
@@ -292,8 +295,55 @@ fn refuse_foreign(found: &Header) -> Result<(), ScippyError> {
     Ok(())
 }
 
+/// The refusals that a run needs before it may drop an older database.
+///
+/// The drop is the one step that a later refusal cannot undo. So `open` runs the root-set check
+/// and then `refuse_first` before it drops anything.
+pub(crate) struct RebuildGuard<'a> {
+    /// The root set key of the run.
+    pub(crate) root_key: &'a str,
+    /// The project root of the run. A refusal names it.
+    pub(crate) project_root: &'a str,
+    /// The run may replace the root set of the database.
+    pub(crate) replace_root_set: bool,
+    /// Every other refusal of the run, such as the checks of the identity store. `open` calls it
+    /// after the root-set check and before the drop.
+    pub(crate) refuse_first: &'a dyn Fn() -> Result<(), ScippyError>,
+}
+
+/// Refuse an older database that holds another root set. A root set that the old format cannot
+/// give is not readable: it gives no refusal, and the run publishes a new one.
+fn guard_stored_root_set(
+    tx: &Transaction<'_>,
+    guard: &RebuildGuard<'_>,
+) -> Result<(), ScippyError> {
+    let stored: Option<(String, String)> = tx
+        .query_row(
+            "SELECT key, project_root FROM root_set WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .unwrap_or(None);
+    match stored {
+        Some((key, stored)) if key != guard.root_key && !guard.replace_root_set => {
+            Err(ScippyError::RootSetMismatch {
+                stored,
+                requested: guard.project_root.to_owned(),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Open the database for writing. Create the tables, or rebuild a database with an older version.
-pub(crate) fn open(path: &Path) -> Result<Connection, ScippyError> {
+///
+/// With a `guard`, a rebuild first checks the stored root set, and then runs the other refusals
+/// of the guard. A refusal leaves the database as it was.
+pub(crate) fn open(
+    path: &Path,
+    guard: Option<&RebuildGuard<'_>>,
+) -> Result<Connection, ScippyError> {
     let mut db = Connection::open(path).map_err(storage)?;
     db.busy_timeout(Duration::from_secs(30)).map_err(storage)?;
     // Check the application id first. The WAL pragma writes the header of the file.
@@ -312,11 +362,12 @@ pub(crate) fn open(path: &Path) -> Result<Connection, ScippyError> {
     if found.application_id == 0 && found.version == 0 {
         // A new file.
     } else if found.version > SCHEMA_VERSION {
-        return Err(ScippyError::Storage(format!(
-            "the metalayer database has format version {}, but this build reads version {SCHEMA_VERSION}; use a newer scippy, or delete the database",
-            found.version
-        )));
+        return Err(ScippyError::Storage(newer_message(found.version)));
     } else if found.version < SCHEMA_VERSION {
+        if let Some(guard) = guard {
+            guard_stored_root_set(&tx, guard)?;
+            (guard.refuse_first)()?;
+        }
         drop_all(&tx)?;
         rebuilt = Some(found.version);
     }
@@ -338,6 +389,14 @@ pub(crate) fn open(path: &Path) -> Result<Connection, ScippyError> {
     Ok(db)
 }
 
+/// The message for a database that a newer scippy wrote. A rebuild cannot help: it would lose
+/// the facts of the newer format, and this build refuses to drop them.
+pub(crate) fn newer_message(version: i32) -> String {
+    format!(
+        "the metalayer database has format version {version}, but this build reads version {SCHEMA_VERSION}; use a newer scippy, or delete the database"
+    )
+}
+
 /// Open the database for reading. Never write, create, or rebuild it.
 pub(crate) fn open_read_only(path: &Path) -> Result<Connection, ScippyError> {
     let db =
@@ -348,6 +407,9 @@ pub(crate) fn open_read_only(path: &Path) -> Result<Connection, ScippyError> {
         return Err(ScippyError::Storage(
             "the file is not a Scippy metalayer database; run `scippy index` to create one".into(),
         ));
+    }
+    if found.version > SCHEMA_VERSION {
+        return Err(ScippyError::Storage(newer_message(found.version)));
     }
     if found.version != SCHEMA_VERSION {
         return Err(ScippyError::Storage(format!(

@@ -251,6 +251,9 @@ fn reference_text(reference: &Value) -> String {
     if let Some(ambiguity) = reference["ambiguity"].as_str() {
         let _ = write!(text, " ambiguity={ambiguity}");
     }
+    if reference["unordered"].as_bool() == Some(true) {
+        text.push_str(" unordered");
+    }
     if let Some(reason) = reference["reason"].as_str() {
         let _ = write!(text, " {reason}");
     }

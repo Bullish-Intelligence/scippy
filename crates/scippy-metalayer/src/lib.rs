@@ -63,7 +63,20 @@ impl Metalayer {
     /// line to the standard error stream. A database with a newer version is refused.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ScippyError> {
         Ok(Self {
-            db: schema::open(path.as_ref())?,
+            db: schema::open(path.as_ref(), None)?,
+            read_only: false,
+        })
+    }
+
+    /// [`Metalayer::open`] for a run that knows its root set. A rebuild of an older database
+    /// checks the stored root set and the other refusals of `guard` first. A refusal leaves the
+    /// database as it was.
+    pub(crate) fn open_guarded(
+        path: &Path,
+        guard: &schema::RebuildGuard<'_>,
+    ) -> Result<Self, ScippyError> {
+        Ok(Self {
+            db: schema::open(path, Some(guard))?,
             read_only: false,
         })
     }
@@ -76,12 +89,15 @@ impl Metalayer {
         })
     }
 
-    /// Replace all facts with the facts of `result`, and commit one revision. `scip` is the
-    /// SCIP encoding of `result`: the caller encodes it once and also writes it to the file.
+    /// Replace all facts with the facts of `result`, and commit one revision. The SCIP bytes
+    /// of the revision come from `result` only: [`AnalysisResult::scip_bytes`] encodes them once,
+    /// and the caller writes the same bytes to the file.
+    ///
+    /// The function refuses a result with lost input when `options.record_strict` is set. It
+    /// returns [`ScippyError::Incomplete`] and writes nothing.
     pub fn publish(
         &mut self,
         result: &AnalysisResult,
-        scip: &[u8],
         options: &PublishOptions,
     ) -> Result<Published, ScippyError> {
         if self.read_only {
@@ -89,7 +105,7 @@ impl Metalayer {
                 "the metalayer database is open for reading".into(),
             ));
         }
-        publish::publish(&mut self.db, result, scip, options, None)
+        publish::publish(&mut self.db, result, options, None)
     }
 
     /// [`Metalayer::publish`], and rebind the identity store at `identity` to the new facts.
@@ -101,18 +117,16 @@ impl Metalayer {
     pub fn publish_with_identity(
         &mut self,
         result: &AnalysisResult,
-        scip: &[u8],
         options: &PublishOptions,
         identity: &Path,
     ) -> Result<Published, ScippyError> {
-        self.publish_with_identity_ids(result, scip, options, identity, &SystemIds)
+        self.publish_with_identity_ids(result, options, identity, &SystemIds)
     }
 
     /// [`Metalayer::publish_with_identity`] with a chosen id source. Tests use a fixed source.
     pub fn publish_with_identity_ids(
         &mut self,
         result: &AnalysisResult,
-        scip: &[u8],
         options: &PublishOptions,
         identity: &Path,
         ids: &dyn IdSource,
@@ -122,7 +136,7 @@ impl Metalayer {
                 "the metalayer database is open for reading".into(),
             ));
         }
-        publish::publish(&mut self.db, result, scip, options, Some((identity, ids)))
+        publish::publish(&mut self.db, result, options, Some((identity, ids)))
     }
 
     /// Start one read transaction. The result is `None` when nothing is published.

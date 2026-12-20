@@ -38,9 +38,9 @@ pub struct Args {
     #[arg(long)]
     discover: bool,
     /// Also check that the revision lost no input inside this path prefix. Repeat the flag for
-    /// more prefixes. The rules are the rules of `scippy index --strict-scope`: a lost file
-    /// inside, or an incomplete-input diagnostic with a path inside or with no path, fails the
-    /// check with exit code 3. The output lists them.
+    /// more prefixes. The rules are the rules of `scippy index --strict-scope`: a loss inside
+    /// the selection, or a loss of the whole run, fails the check with exit code 3. The output
+    /// lists the lost files, the diagnostics, and the losses.
     #[arg(long = "strict-scope", value_name = "PATH_PREFIX")]
     strict_scope: Vec<String>,
 }

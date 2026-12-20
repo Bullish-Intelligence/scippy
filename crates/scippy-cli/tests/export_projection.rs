@@ -228,11 +228,7 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
     let db = dir.path().join("table.sqlite");
     Metalayer::open(&db)
         .unwrap()
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     let value = export_value(&db);
     let mut seen = 0;
@@ -306,4 +302,74 @@ fn competing_imports_export_ambiguity_competing() {
     );
     let value = export_value(&db);
     assert_eq!(ambiguities_of(&value), [(Value::from("competing"), 2)]);
+}
+
+/// The `unordered` value of every reference of an export, by outcome.
+fn unordered_of(value: &Value) -> Vec<(String, Value)> {
+    value["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            assert!(r.get("unordered").is_some(), "no unordered field: {r}");
+            (
+                r["outcome"].as_str().unwrap().to_owned(),
+                r["unordered"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn unordered_is_false_for_a_competing_reference_and_null_for_every_other_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = index(
+        dir.path(),
+        "competing-unordered",
+        &[
+            ("a.py", "def f():\n    return 1\n"),
+            ("b.py", "def f():\n    return 2\n"),
+            (
+                "ambiguous.py",
+                "import sys\nif sys.argv:\n    from a import f\nelse:\n    from b import f\nvalue = f()\n",
+            ),
+        ],
+        &[],
+    );
+    let kinds = unordered_of(&export_value(&db));
+    assert!(
+        kinds
+            .iter()
+            .any(|(o, u)| o == "ambiguous" && *u == Value::Bool(false)),
+        "{kinds:?}"
+    );
+    for (outcome, unordered) in &kinds {
+        if outcome != "ambiguous" {
+            assert!(unordered.is_null(), "{outcome}: {unordered}");
+        }
+    }
+}
+
+#[test]
+fn unordered_is_true_for_a_reference_that_needs_the_order_of_a_failed_hierarchy() {
+    let dir = tempfile::tempdir().unwrap();
+    // `Z(X, Y)` has no C3 order: `X` comes before its subclass `Y`.
+    let source = "class X:\n    def m(self):\n        return 1\n\n\nclass Y(X):\n    def m(self):\n        return 2\n\n\nclass Z(X, Y):\n    def run(self):\n        return self.m()\n";
+    let db = index(dir.path(), "unordered", &[("m.py", source)], &[]);
+    let value = export_value(&db);
+    let kinds = unordered_of(&value);
+    let unordered: Vec<_> = kinds
+        .iter()
+        .filter(|(_, u)| *u == Value::Bool(true))
+        .collect();
+    assert_eq!(unordered.len(), 1, "{kinds:?}");
+    assert_eq!(unordered[0].0, "ambiguous");
+    // The reference is competing: the order is missing, so no candidate wins.
+    let reference = value["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["unordered"] == Value::Bool(true))
+        .unwrap();
+    assert_eq!(reference["ambiguity"], "competing");
 }

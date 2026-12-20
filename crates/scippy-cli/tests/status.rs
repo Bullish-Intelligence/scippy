@@ -88,11 +88,7 @@ fn every_loss_has_a_file_row_and_the_counts_agree() {
     // The database holds the same rows, and the input is incomplete.
     let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     let view = layer.view().unwrap().unwrap();
     assert!(!view.revision().input_complete);
@@ -121,11 +117,7 @@ fn a_shadowed_file_leaves_the_input_complete() {
     assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
     let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     assert!(layer.view().unwrap().unwrap().revision().input_complete);
 }
@@ -372,11 +364,7 @@ fn two_roots_with_one_name_publish_an_incomplete_run() {
     // The run still publishes, and the revision says the input is incomplete.
     let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     assert!(!layer.view().unwrap().unwrap().revision().input_complete);
 }
@@ -463,11 +451,7 @@ fn a_note_over_the_note_limit_is_skipped_and_its_link_is_a_skipped_target() {
     // The run publishes, and the metalayer holds the skipped status and the new values.
     let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     let view = layer.view().unwrap().unwrap();
     assert!(!view.revision().input_complete);

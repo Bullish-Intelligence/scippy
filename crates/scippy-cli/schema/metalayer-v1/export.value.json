@@ -95,7 +95,7 @@
       "description": "Every reference, sorted by file and span.",
       "items": {
         "type": "object",
-        "required": ["file", "span", "kind", "outcome", "target", "candidates", "reason", "limited"],
+        "required": ["file", "span", "kind", "outcome", "target", "candidates", "ambiguity", "unordered", "reason", "limited"],
         "properties": {
           "file": {"type": "string"},
           "span": {"$ref": "#/$defs/span"},
@@ -115,6 +115,15 @@
             "type": "array",
             "items": {"type": "string"},
             "description": "The candidate symbols of an ambiguous reference."
+          },
+          "ambiguity": {
+            "type": ["string", "null"],
+            "examples": ["competing", "union"],
+            "description": "The kind of an ambiguous reference. It is null for every other outcome."
+          },
+          "unordered": {
+            "type": ["boolean", "null"],
+            "description": "For an ambiguous reference: true when the choice needs the order of a class that has none, and false otherwise. It is null for every other outcome."
           },
           "reason": {
             "type": ["string", "null"],

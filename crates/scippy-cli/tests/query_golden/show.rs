@@ -36,6 +36,17 @@ fn database_has_another_format_version() {
 }
 
 #[test]
+fn database_has_a_newer_format_version() {
+    // A rebuild cannot help: `scippy index` refuses a newer database too.
+    let db = scratch_db("newer-version");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("PRAGMA application_id = 1396920409; PRAGMA user_version = 99;")
+        .unwrap();
+    drop(conn);
+    golden_db("schema-mismatch-newer", &db, &["show"], 1);
+}
+
+#[test]
 fn file_is_not_a_database() {
     let db = scratch_db("not-a-database");
     std::fs::write(&db, "just text\n").unwrap();

@@ -26,8 +26,10 @@ const DIGEST_VERSION: u32 = 2;
 /// What the caller asks for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PublishOptions {
-    /// The run asked for `--strict`. The revision records it. The publish does not check it:
-    /// [`Strictness::check`](crate::Strictness::check) decides before any writer opens.
+    /// The run was strict. The revision records it. [`Strictness::check`](crate::Strictness::check)
+    /// decides about input loss before any writer opens. The publish refuses only a request that
+    /// no check passed: it returns [`ScippyError::Incomplete`] and writes nothing when this is
+    /// set and the result lost input. A revision never holds `strict` with lost input.
     pub record_strict: bool,
     /// Replace the root set of the database when it differs from this run.
     pub replace_root_set: bool,
@@ -45,6 +47,11 @@ pub struct Published {
     /// The publish found that the stored revision holds the same facts. It wrote no new
     /// revision. `revision` is then the id of the revision that it kept.
     pub skipped: bool,
+}
+
+/// The root set key of a run: the digest of its project root.
+pub(crate) fn root_key(s: &AnalysisResult) -> String {
+    sha256_hex(s.project_root().as_bytes())
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -184,10 +191,15 @@ pub(crate) type Located = HashMap<Location, (i64, Option<i64>)>;
 pub(crate) fn publish(
     db: &mut Connection,
     s: &AnalysisResult,
-    scip: &[u8],
     o: &PublishOptions,
     identity: Option<(&Path, &dyn IdSource)>,
 ) -> Result<Published, ScippyError> {
+    // A revision never holds `strict` with lost input. No caller passed a check that allows it.
+    if o.record_strict && !s.input_complete() {
+        return Err(ScippyError::Incomplete);
+    }
+    // The bytes belong to the result. The result encodes them once for every reader.
+    let scip = s.scip_bytes()?;
     db.execute_batch("PRAGMA foreign_keys=OFF;")
         .map_err(storage)?;
     // The transaction of `publish_facts` ends before this line, with a commit or a rollback.
@@ -268,7 +280,7 @@ fn publish_facts(
 ) -> Result<Published, ScippyError> {
     let mut stages = scippy_core::StageLog::new();
     let mark = stages.start();
-    let key = sha256_hex(s.project_root().as_bytes());
+    let key = root_key(s);
     // The key work needs no database, so it runs before the write lock.
     let mut documents: Vec<&AnalysisDocument> = s.documents().iter().collect();
     documents.sort_by(|a, b| a.path.cmp(&b.path));

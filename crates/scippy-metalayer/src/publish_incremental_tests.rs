@@ -820,7 +820,7 @@ fn a_failed_incremental_publish_keeps_the_previous_revision() {
     });
     assert!(
         layer
-            .publish(&bad, &bad.scip, &PublishOptions::default())
+            .publish(&bad.result, &PublishOptions::default())
             .is_err()
     );
     assert_eq!(canonical(&layer), before);

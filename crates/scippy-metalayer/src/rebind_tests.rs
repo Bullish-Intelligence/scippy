@@ -8,7 +8,6 @@ use scippy_core::{AnalysisDocument, AnalysisResult, AnalysisSymbol, DeclRecord};
 use crate::identity::{IdentityOptions, IdentityStore};
 use crate::publish::sha256_hex;
 use crate::rebind::{MIN_BODY_TOKENS, RebindInput, min_body_tokens, rebind, symbol_key};
-use crate::tests::SCIP;
 use crate::*;
 
 /// One declaration of a test file.
@@ -220,13 +219,7 @@ impl World {
         let snapshot = self.snapshot(files);
         let identity = self.identity_path();
         self.layer
-            .publish_with_identity_ids(
-                &snapshot,
-                SCIP,
-                &PublishOptions::default(),
-                &identity,
-                &self.ids,
-            )
+            .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &self.ids)
             .unwrap()
             .rebind
             .expect("a rebind report")
@@ -1181,8 +1174,7 @@ fn the_identity_store_has_its_own_root_set_guard() {
     let mut s = w.snapshot(&[file("a.py", vec![func("a/f().", "f")])]);
     s.set_project_root("/elsewhere");
     let path = w.identity_path();
-    let refused =
-        other.publish_with_identity_ids(&s, SCIP, &PublishOptions::default(), &path, &w.ids);
+    let refused = other.publish_with_identity_ids(&s, &PublishOptions::default(), &path, &w.ids);
     assert!(matches!(
         refused,
         Err(scippy_core::ScippyError::RootSetMismatch { .. })
@@ -1192,7 +1184,7 @@ fn the_identity_store_has_its_own_root_set_guard() {
         ..PublishOptions::default()
     };
     let report = other
-        .publish_with_identity_ids(&s, SCIP, &options, &path, &w.ids)
+        .publish_with_identity_ids(&s, &options, &path, &w.ids)
         .unwrap()
         .rebind
         .unwrap();
@@ -1204,10 +1196,7 @@ fn the_identity_store_has_its_own_root_set_guard() {
 fn a_publish_without_an_identity_store_makes_none() {
     let mut w = World::new();
     let s = w.snapshot(&[file("a.py", vec![func("a/f().", "f")])]);
-    let published = w
-        .layer
-        .publish(&s, SCIP, &PublishOptions::default())
-        .unwrap();
+    let published = w.layer.publish(&s, &PublishOptions::default()).unwrap();
     assert!(published.rebind.is_none());
     assert!(!w.identity_path().exists());
 }

@@ -12,7 +12,7 @@
     "roots_links_only": {"type": "boolean", "description": "The run kept the extra roots as link targets (`--roots-links-only`) and parsed no file of a root."},
     "strict_scope": {
       "type": "object",
-      "description": "The result of `--strict-scope`. The key exists only when the flag is set. `complete` is true when the run lost no input inside the selection. A diagnostic with no path (`path` null) applies to every selection.",
+      "description": "The result of `--strict-scope`. The key exists only when the flag is set. `complete` is true when the run lost no input inside the selection. A diagnostic with no path (`path` null) explains a loss of the whole run, which applies to every selection. It is never listed for a loss at a path: that loss shows in `losses` with its path.",
       "required": ["prefixes", "complete", "lost_files", "diagnostics"],
       "properties": {
         "prefixes": {"type": "array", "items": {"type": "string"}},

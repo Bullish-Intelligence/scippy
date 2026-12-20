@@ -25,11 +25,7 @@ fn publish(root: &Path, database: &Path) -> (AnalysisResult, Metalayer) {
         .unwrap();
     let mut layer = Metalayer::open(database).unwrap();
     layer
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     (snapshot, layer)
 }

@@ -120,11 +120,7 @@ fn a_dependency_file_of_several_roots_is_read_once_and_a_change_after_the_read_i
     // The metalayer store keeps the file as indexed and stale.
     let mut layer = Metalayer::open(scratch.path().join("layer.sqlite")).unwrap();
     layer
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     let view = layer.view().unwrap().unwrap();
     assert!(view.revision().input_complete);

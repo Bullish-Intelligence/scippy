@@ -88,7 +88,7 @@ fn reference_item(r: &ReferenceRecord) -> Value {
         item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
     }
     item.insert("target".into(), json!(target));
-    for key in ["candidates", "ambiguity", "reason", "limited"] {
+    for key in ["candidates", "ambiguity", "unordered", "reason", "limited"] {
         item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
     }
     Value::Object(item)

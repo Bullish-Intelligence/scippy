@@ -10,7 +10,6 @@ use scippy_core::{
 };
 
 use crate::publish::sha256_hex;
-use crate::tests::SCIP;
 use crate::*;
 
 /// One note of a test run.
@@ -200,13 +199,7 @@ impl World {
         let snapshot = synthetic(notes.iter().map(document).collect());
         let identity = self.dir.path().join("layer.identity.db");
         self.layer
-            .publish_with_identity_ids(
-                &snapshot,
-                SCIP,
-                &PublishOptions::default(),
-                &identity,
-                &self.ids,
-            )
+            .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &self.ids)
             .unwrap()
             .rebind
             .expect("a rebind report")
@@ -711,13 +704,7 @@ fn code_and_notes_publish_together() {
     let snapshot = synthetic(vec![document(&note("a.md", "# A\n"))]);
     let identity = w.dir.path().join("layer.identity.db");
     w.layer
-        .publish_with_identity_ids(
-            &snapshot,
-            SCIP,
-            &PublishOptions::default(),
-            &identity,
-            &w.ids,
-        )
+        .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &w.ids)
         .unwrap();
     let db = Connection::open(identity).unwrap();
     let code: i64 = db

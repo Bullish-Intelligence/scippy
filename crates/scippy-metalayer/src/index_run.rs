@@ -10,6 +10,9 @@ use scippy_core::{
     ScippyError, analyze, write_scip,
 };
 
+use crate::identity::{IdentityOptions, IdentityStore};
+use crate::publish::root_key;
+use crate::schema::RebuildGuard;
 use crate::scope::ScopeResult;
 use crate::strictness::Strictness;
 use crate::{Metalayer, PublishOptions, RebindReport};
@@ -111,18 +114,18 @@ pub fn index_and_publish(
     stages.add("strict_check", mark);
     // The trace file is output. It comes after the check, so a refusal never writes it.
     result.write_trace()?;
-    // Encode once. The publisher and the file writer share the bytes.
+    // Encode once. The result keeps the bytes: the publisher and the file writer share them.
     let mark = stages.start();
-    let scip = result.encode_scip()?;
+    let scip = result.scip_bytes()?;
     stages.add("encode_scip", mark);
     let mark = stages.start();
     let publication = match target {
-        Some(target) => Some(publish(&result, &scip, strictness.recorded(), target)?),
+        Some(target) => Some(publish(&result, strictness.recorded(), target)?),
         None => None,
     };
     stages.add("publish", mark);
     let mark = stages.start();
-    let written = write_scip(&request.output, &scip);
+    let written = write_scip(&request.output, scip);
     stages.add("write_scip", mark);
     stages.print("index");
     written.map_err(|e| match &publication {
@@ -148,7 +151,6 @@ pub fn index_and_publish(
 
 fn publish(
     result: &scippy_core::AnalysisResult,
-    scip: &[u8],
     strict: bool,
     target: &PublishTarget,
 ) -> Result<Publication, ScippyError> {
@@ -158,12 +160,32 @@ fn publish(
     };
     let mut stages = scippy_core::StageLog::new();
     let mark = stages.start();
-    let mut layer = Metalayer::open(&target.database)?;
+    // A rebuild of an older database drops every fact, so every refusal of the run comes first:
+    // the root set of the database, and then the identity store.
+    let key = root_key(result);
+    let project_root = result.project_root();
+    let identity_options = IdentityOptions {
+        root_key: Some(key.clone()),
+        replace_root_set: target.replace_root_set,
+    };
+    let refuse_first = || -> Result<(), ScippyError> {
+        if let Some(store) = &target.identity {
+            IdentityStore::open(store, &identity_options)?;
+        }
+        Ok(())
+    };
+    let guard = RebuildGuard {
+        root_key: &key,
+        project_root: &project_root,
+        replace_root_set: target.replace_root_set,
+        refuse_first: &refuse_first,
+    };
+    let mut layer = Metalayer::open_guarded(&target.database, &guard)?;
     stages.add("open", mark);
     stages.print("publish");
     let published = match &target.identity {
-        Some(store) => layer.publish_with_identity(result, scip, &options, Path::new(store))?,
-        None => layer.publish(result, scip, &options)?,
+        Some(store) => layer.publish_with_identity(result, &options, Path::new(store))?,
+        None => layer.publish(result, &options)?,
     };
     Ok(Publication {
         database: target.database.clone(),

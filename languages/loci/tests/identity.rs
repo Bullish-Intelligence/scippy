@@ -65,13 +65,7 @@ impl Vault {
         let snapshot = self.snapshot();
         let path = self.identity_path();
         self.layer
-            .publish_with_identity_ids(
-                &snapshot,
-                &snapshot.encode_scip().unwrap(),
-                &PublishOptions::default(),
-                &path,
-                &self.ids,
-            )
+            .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &path, &self.ids)
             .unwrap()
             .rebind
             .unwrap()

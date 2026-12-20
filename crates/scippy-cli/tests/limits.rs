@@ -66,11 +66,7 @@ fn a_tiny_work_limit_bounds_the_references_and_the_snapshot_still_publishes() {
     let scratch = tempfile::tempdir().unwrap();
     let mut layer = Metalayer::open(scratch.path().join("meta.sqlite")).unwrap();
     let published = layer
-        .publish(
-            &snapshot,
-            &snapshot.encode_scip().unwrap(),
-            &PublishOptions::default(),
-        )
+        .publish(&snapshot, &PublishOptions::default())
         .unwrap();
     assert_eq!(published.revision, 1);
     let view = layer.view().unwrap().unwrap();
