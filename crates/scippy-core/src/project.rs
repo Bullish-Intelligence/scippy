@@ -37,6 +37,25 @@ pub struct InputLimits {
     pub max_total_bytes: u64,
 }
 
+/// Input limits that the caller fixes. Each field left `None` takes the limit that a prepared
+/// pack suggests, and the default when no pack suggests one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LimitOverrides {
+    pub max_file_bytes: Option<u64>,
+    pub max_total_bytes: Option<u64>,
+}
+
+impl LimitOverrides {
+    /// The limits of a run: the overrides, then `suggested`, then the default.
+    pub fn resolve(self, suggested: Option<InputLimits>) -> InputLimits {
+        let suggested = suggested.unwrap_or_default();
+        InputLimits {
+            max_file_bytes: self.max_file_bytes.unwrap_or(suggested.max_file_bytes),
+            max_total_bytes: self.max_total_bytes.unwrap_or(suggested.max_total_bytes),
+        }
+    }
+}
+
 impl InputLimits {
     /// One MiB for a file. Hand-written source is far smaller. The largest mypy file is 413 KB.
     pub const DEFAULT_MAX_FILE_BYTES: u64 = 1024 * 1024;

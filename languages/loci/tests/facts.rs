@@ -386,3 +386,28 @@ fn refused_reset_and_update_leave_the_index_unchanged() {
         2
     );
 }
+
+#[test]
+fn parser_accepts_a_nul_in_an_anchor_name() {
+    // `index` accepts a NUL in a heading, a footnote id, and an HTML id. The parser must too:
+    // one refused note refuses the whole reset.
+    let text = "# a\0b\n\ntext[^f\0]\n\n[^f\0]: x\n\n<a id=\"x\0\">y</a>\n";
+    let facts = source("A.md", text);
+    let note = facts.note.as_ref().unwrap();
+    assert!(note.anchors.iter().any(|a| a.text.contains('\0')));
+    assert!(NoteSource::parse(facts.clone()).is_ok());
+    let index = NotesIndex::new(
+        profile(),
+        Policy::default(),
+        vec![facts, source("B.md", "[[A]]\n")],
+        vec![],
+    );
+    assert!(index.is_ok());
+}
+
+#[test]
+fn parser_still_refuses_a_heading_level_out_of_range() {
+    let mut s = source("A.md", "# Head\n");
+    s.note.as_mut().unwrap().anchors[0].level = 7;
+    assert!(refused(s));
+}

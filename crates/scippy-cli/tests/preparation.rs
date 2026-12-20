@@ -102,16 +102,36 @@ fn a_failed_preparation_keeps_the_old_scip_file_and_the_old_revision() {
 }
 
 #[test]
-fn a_disabled_pack_does_not_read_its_settings() {
-    // The Loci pack is enabled only when `.loci/vault.toml` is a file. Here it is a folder, so
-    // the pack is off and nothing reads it. A read would fail.
+fn a_pack_with_no_vault_is_off_and_reads_nothing() {
+    // Without `.loci/vault.toml` the Loci pack takes no part. Here `.loci` is a file, so the
+    // manifest path cannot exist, and the run indexes the Python file.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("project");
     write(&root, "app.py", "x = 1\n");
-    fs::create_dir_all(root.join(".loci/vault.toml")).unwrap();
+    write(&root, ".loci", "not a folder\n");
     let output = dir.path().join("index.scip");
     let run = index(&root, &output, &dir.path().join("layer.sqlite"));
     assert_eq!(run.status.code(), Some(0), "{run:?}");
+}
+
+#[test]
+fn a_folder_at_the_manifest_path_fails_preparation_and_writes_nothing() {
+    // A folder at `.loci/vault.toml` is a broken vault. It must not turn the pack off: a silent
+    // skip would drop every note of the project and still report success.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("project");
+    write(&root, "app.py", "x = 1\n");
+    write(&root, "n.md", "# N\n");
+    fs::create_dir_all(root.join(".loci/vault.toml")).unwrap();
+    let output = dir.path().join("index.scip");
+    let database = dir.path().join("layer.sqlite");
+    let run = index(&root, &output, &database);
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("vault-manifest-invalid"), "{stderr}");
+    assert!(stderr.contains("vault.toml is not a file"), "{stderr}");
+    assert!(!output.exists());
+    assert!(!database.exists());
 }
 
 /// The fixture `r02_invalid_config` is the case of the defect: an invalid manifest and one

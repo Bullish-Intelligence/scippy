@@ -240,6 +240,15 @@ pub trait ProjectModel: Send + Sync {
         siblings: &[Scope],
     ) -> Identity;
 
+    /// Say whether [`ProjectModel::identity`] reads `siblings`.
+    ///
+    /// The core builds the list of siblings for each declaration, and a document with many
+    /// declarations in one container makes that list quadratic. A language that ignores
+    /// `siblings` returns `false`, and `identity` then gets an empty list. The default is `true`.
+    fn reads_siblings(&self) -> bool {
+        true
+    }
+
     /// Say whether a reference can name a declaration.
     ///
     /// The reconciler asks for each candidate end that joins a declaration.

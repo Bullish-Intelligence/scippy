@@ -219,10 +219,9 @@ fn check_note(text: &str, hash: &SourceHash, note: &Note) -> Result<(), String> 
     }
     for anchor in &note.anchors {
         span(text, anchor.span)?;
-        if (anchor.kind == crate::AnchorKind::Heading && !(1..=6).contains(&anchor.level))
-            || anchor.text.contains('\0')
-        {
-            return Err("An anchor has an invalid name or heading level.".into());
+        // A NUL in an anchor name is legal: `index` accepts it, and so does loci-core.
+        if anchor.kind == crate::AnchorKind::Heading && !(1..=6).contains(&anchor.level) {
+            return Err("An anchor has an invalid heading level.".into());
         }
     }
     for reference in &note.relations {

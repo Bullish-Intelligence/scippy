@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use scippy_core::{IndexRequest, InputLimits, RootMode};
+use scippy_core::{IndexRequest, LimitOverrides, RootMode};
 use scippy_metalayer::{
     IndexFailure, IndexRun, PublishTarget, Strictness, default_identity_path, index_and_publish,
 };
@@ -335,23 +335,17 @@ fn main() -> ExitCode {
                 max_queue_len,
                 max_arena_cells,
             } = *args;
-            // A pack that is active for the project can suggest limits. A flag wins over it.
             // The clap rules keep the two root flags apart.
             let root_mode =
                 RootMode::from_flags(project_root_only, roots_links_only).unwrap_or_default();
-            // A pack that cannot prepare gives no limits here. The run reports its error.
-            let suggested = registry()
-                .iter()
-                .filter(|p| p.enabled(&project_root))
-                .filter_map(|p| p.prepare(&project_root, root_mode).ok())
-                .find_map(|prepared| prepared.input_limits())
-                .unwrap_or_default();
             let mut request = IndexRequest::new(project_root, output);
             request.root_mode = root_mode;
-            request.limits = InputLimits {
-                max_file_bytes: max_file_bytes.unwrap_or(suggested.max_file_bytes),
-                max_total_bytes: max_total_bytes.unwrap_or(suggested.max_total_bytes),
-            };
+            // A pack that is active for the project can suggest limits. A flag wins over it. The
+            // run prepares each pack once and applies the limits itself.
+            request.limit_overrides = Some(LimitOverrides {
+                max_file_bytes,
+                max_total_bytes,
+            });
             request.package_name = package_name;
             request.package_version = package_version;
             request.trace = trace;

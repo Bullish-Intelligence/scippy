@@ -90,21 +90,43 @@ pub(super) fn sites(declared: &[Declared]) -> Vec<AnalysisSite> {
             d.symbol.as_str().to_owned(),
         )
     });
-    let holds = |outer: &Declared, inner: &Declared| {
-        let (o, i) = (outer.fact.summary, inner.fact.summary);
-        o.0 <= i.0
-            && i.1 <= o.1
-            && (o != i
-                || (outer.fact.kind == DeclKind::Module && inner.fact.kind != DeclKind::Module))
-    };
-    let can_hold = |d: &Declared| {
-        d.fact.kind.is_container() || matches!(d.fact.kind, DeclKind::Module | DeclKind::Section)
-    };
+    let containers = containers_by_sweep(&kept).unwrap_or_else(|| containers_by_scan(&kept));
+    kept.iter()
+        .zip(containers)
+        .map(|(d, container)| AnalysisSite {
+            symbol: d.symbol.as_str().to_owned(),
+            kind: d.fact.kind.code().to_owned(),
+            name: d.display_name.clone(),
+            anchor: (d.fact.anchor.start_byte, d.fact.anchor.end_byte),
+            extent: d.fact.summary,
+            body: d.fact.body,
+            container,
+        })
+        .collect()
+}
+
+/// Whether the site `outer` holds the site `inner`. Equal extents hold only when the outer site
+/// is the module.
+fn holds(outer: &Declared, inner: &Declared) -> bool {
+    let (o, i) = (outer.fact.summary, inner.fact.summary);
+    o.0 <= i.0
+        && i.1 <= o.1
+        && (o != i || (outer.fact.kind == DeclKind::Module && inner.fact.kind != DeclKind::Module))
+}
+
+/// Whether a site can hold other sites.
+fn can_hold(d: &Declared) -> bool {
+    d.fact.kind.is_container() || matches!(d.fact.kind, DeclKind::Module | DeclKind::Section)
+}
+
+/// The container of each site, found by a scan of all sites for each site. This is quadratic. It
+/// defines the rule: the holder with the shortest extent, a site that is not a module first, then
+/// the first in the order of `kept`.
+fn containers_by_scan(kept: &[&Declared]) -> Vec<Option<u32>> {
     kept.iter()
         .enumerate()
         .map(|(i, d)| {
-            let container = kept
-                .iter()
+            kept.iter()
                 .enumerate()
                 .filter(|&(j, c)| j != i && can_hold(c) && holds(c, d))
                 .min_by_key(|(_, c)| {
@@ -113,18 +135,60 @@ pub(super) fn sites(declared: &[Declared]) -> Vec<AnalysisSite> {
                         c.fact.kind == DeclKind::Module,
                     )
                 })
-                .map(|(j, _)| j as u32);
-            AnalysisSite {
-                symbol: d.symbol.as_str().to_owned(),
-                kind: d.fact.kind.code().to_owned(),
-                name: d.display_name.clone(),
-                anchor: (d.fact.anchor.start_byte, d.fact.anchor.end_byte),
-                extent: d.fact.summary,
-                body: d.fact.body,
-                container,
-            }
+                .map(|(j, _)| j as u32)
         })
         .collect()
+}
+
+/// The result of [`containers_by_scan`], found in one pass over the sorted sites.
+///
+/// The pass keeps the stack of the open holders: each holds the one above it. It returns `None`
+/// when the extents are not nested, because then the stack cannot give the rule: a site that
+/// crosses an open holder, or a site with an empty extent, which a holder can hold at its end.
+fn containers_by_sweep(kept: &[&Declared]) -> Option<Vec<Option<u32>>> {
+    if kept.iter().any(|d| d.fact.summary.0 >= d.fact.summary.1) {
+        return None;
+    }
+    let mut stack: Vec<usize> = Vec::new();
+    let mut containers = Vec::with_capacity(kept.len());
+    for (i, d) in kept.iter().enumerate() {
+        let (start, end) = d.fact.summary;
+        // `kept` is sorted by start, so each open holder starts at or before this site. A holder
+        // that ends at or before the start holds no later site, because no extent is empty.
+        while let Some(&top) = stack.last() {
+            let outer_end = kept[top].fact.summary.1;
+            if end <= outer_end {
+                break;
+            }
+            if outer_end > start {
+                return None;
+            }
+            stack.pop();
+        }
+        // Each open holder holds the extent of the site. The holders of one extent lie together
+        // at the top, and the innermost extent has the shortest length. A group that has no
+        // holder under the rule of equal extents gives way to the group below it.
+        let mut group_end = stack.len();
+        let mut container = None;
+        while group_end > 0 && container.is_none() {
+            let extent = kept[stack[group_end - 1]].fact.summary;
+            let mut group_start = group_end - 1;
+            while group_start > 0 && kept[stack[group_start - 1]].fact.summary == extent {
+                group_start -= 1;
+            }
+            container = stack[group_start..group_end]
+                .iter()
+                .copied()
+                .filter(|&j| holds(kept[j], d))
+                .min_by_key(|&j| kept[j].fact.kind == DeclKind::Module);
+            group_end = group_start;
+        }
+        containers.push(container.map(|j| j as u32));
+        if can_hold(d) {
+            stack.push(i);
+        }
+    }
+    Some(containers)
 }
 
 /// The innermost class that holds declaration `i`, when there is one.
@@ -234,14 +298,18 @@ pub(super) fn assign_identities(
         } else {
             holders[i]
         };
-        let siblings: Vec<Scope> = held
-            .get(&holder)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
-            .iter()
-            .filter(|s| **s != declaration)
-            .cloned()
-            .collect();
+        // The list is as long as the container. A pack that ignores it gets none.
+        let siblings: Vec<Scope> = if model.reads_siblings() {
+            held.get(&holder)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .filter(|s| **s != declaration)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let identity = model.identity(&doc.path, &scopes, &declaration, &siblings);
         let symbol = match identity.reach {
             Reach::Global => builder.define(&identity.descriptors, fact.anchor.clone())?,
@@ -395,6 +463,273 @@ pub(super) fn declare_asset(
             Err(error) => report
                 .diagnostics
                 .push(warn("external-symbol-invalid", error.to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::emit::SymbolKind;
+
+    fn declared(n: usize, kind: DeclKind, extent: (u32, u32)) -> Declared {
+        let anchor = SourceAnchor {
+            path: ProjectRelativePath::new("a.md").unwrap(),
+            start_byte: extent.0,
+            end_byte: extent.0 + 1,
+        };
+        Declared {
+            fact: DeclarationFact {
+                anchor,
+                name: format!("d{n}"),
+                kind,
+                extent,
+                summary: extent,
+                body: None,
+                extra_anchors: Vec::new(),
+                digests: None,
+            },
+            symbol: SymbolId::from_text(&format!("scippy . . . a.md/d{n}.")),
+            kind: SymbolKind::Unspecified,
+            display_name: format!("d{n}"),
+            scopes: Vec::new(),
+            declaration: Scope {
+                kind,
+                name: format!("d{n}"),
+            },
+            decl: None,
+        }
+    }
+
+    /// The sites in the order that [`sites`] sorts them, as `containers_by_scan` sees them.
+    fn sorted(declared: &[Declared]) -> Vec<&Declared> {
+        let mut kept: Vec<&Declared> = declared.iter().collect();
+        kept.sort_by_key(|d| {
+            (
+                d.fact.summary.0,
+                std::cmp::Reverse(d.fact.summary.1),
+                d.fact.kind != DeclKind::Module,
+                d.fact.anchor.start_byte,
+                d.fact.anchor.end_byte,
+                d.fact.kind,
+                d.symbol.as_str().to_owned(),
+            )
+        });
+        kept
+    }
+
+    /// A model that records how many siblings each declaration gets.
+    struct Counting {
+        reads: bool,
+        seen: std::sync::Mutex<Vec<usize>>,
+    }
+
+    impl ProjectModel for Counting {
+        fn resolver_globals(&self, _: &ProjectRelativePath) -> Vec<(String, String)> {
+            Vec::new()
+        }
+
+        fn reads_siblings(&self) -> bool {
+            self.reads
+        }
+
+        fn identity(
+            &self,
+            path: &ProjectRelativePath,
+            _: &[Scope],
+            declaration: &Scope,
+            siblings: &[Scope],
+        ) -> crate::language::Identity {
+            self.seen.lock().unwrap().push(siblings.len());
+            crate::language::Identity {
+                reach: Reach::Global,
+                descriptors: vec![
+                    Descriptor::Namespace(path.as_str().to_owned()),
+                    Descriptor::Term(declaration.name.clone()),
+                ],
+                kind: SymbolKind::Variable,
+                display_name: declaration.name.clone(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_that_ignores_the_siblings_gets_none_and_the_symbols_do_not_change() {
+        let doc = |names: &[&str]| {
+            let mut facts = crate::extract::Facts::default();
+            for (n, name) in names.iter().enumerate() {
+                let extent = (n as u32 * 10, n as u32 * 10 + 5);
+                let mut fact = declared(n, DeclKind::Section, extent).fact;
+                fact.name = (*name).to_owned();
+                facts.declarations.push(fact);
+            }
+            Doc {
+                path: ProjectRelativePath::new("a.md").unwrap(),
+                source: "".into(),
+                facts,
+                declared: Vec::new(),
+            }
+        };
+        let package = Package {
+            manager: "m".into(),
+            name: "n".into(),
+            version: "1".into(),
+        };
+        let run = |reads: bool| {
+            let model = Counting {
+                reads,
+                seen: Default::default(),
+            };
+            let mut builder = IdentityBuilder::new(SCHEME, package.clone());
+            let declared =
+                assign_identities(&model, &mut builder, &doc(&["a", "b", "c", "a2"])).unwrap();
+            let symbols: Vec<String> = declared
+                .iter()
+                .map(|d| d.symbol.as_str().to_owned())
+                .collect();
+            (symbols, model.seen.into_inner().unwrap())
+        };
+        let (with, seen_with) = run(true);
+        let (without, seen_without) = run(false);
+        assert_eq!(seen_with, [3, 3, 3, 3]);
+        assert_eq!(seen_without, [0, 0, 0, 0]);
+        assert_eq!(with, without);
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % bound
+        }
+    }
+
+    const KINDS: [DeclKind; 6] = [
+        DeclKind::Section,
+        DeclKind::Section,
+        DeclKind::Anchor,
+        DeclKind::Alias,
+        DeclKind::Class,
+        DeclKind::Module,
+    ];
+
+    /// Nested extents, with some equal extents: a tree of sections, anchors, and modules.
+    fn nested(random: &mut Random, out: &mut Vec<Declared>, extent: (u32, u32), depth: u32) {
+        let kind = KINDS[random.next(KINDS.len() as u64) as usize];
+        out.push(declared(out.len(), kind, extent));
+        if depth == 0 {
+            return;
+        }
+        // A child with the extent of its parent.
+        if random.next(4) == 0 {
+            nested(random, out, extent, depth - 1);
+        }
+        // Children that split a part of the extent.
+        let mut at = extent.0;
+        while at < extent.1 && random.next(5) != 0 {
+            let end = (at + 1 + random.next(u64::from(extent.1 - at)) as u32).min(extent.1);
+            nested(random, out, (at, end), depth - 1);
+            at = end + random.next(2) as u32;
+        }
+    }
+
+    #[test]
+    fn the_sweep_gives_the_containers_of_the_scan_for_nested_extents() {
+        let mut random = Random(0x2545_f491_4f6c_dd1d);
+        for round in 0..300 {
+            let mut all = Vec::new();
+            nested(&mut random, &mut all, (0, 200), 4);
+            let kept = sorted(&all);
+            let swept = containers_by_sweep(&kept);
+            let scanned = containers_by_scan(&kept);
+            if let Some(swept) = swept {
+                assert_eq!(swept, scanned, "round {round}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_sweep_is_used_for_a_note_of_sections() {
+        // One module over the note, a section over the note, and sibling sections with blocks.
+        let all = vec![
+            declared(0, DeclKind::Module, (0, 100)),
+            declared(1, DeclKind::Section, (0, 100)),
+            declared(2, DeclKind::Section, (10, 50)),
+            declared(3, DeclKind::Anchor, (20, 25)),
+            declared(4, DeclKind::Section, (50, 100)),
+            declared(5, DeclKind::Section, (60, 70)),
+            declared(6, DeclKind::Anchor, (61, 62)),
+        ];
+        let kept = sorted(&all);
+        let swept = containers_by_sweep(&kept).expect("nested extents need no scan");
+        assert_eq!(swept, containers_by_scan(&kept));
+        // The section over the note holds the sections. The module holds that section.
+        let names: Vec<(&str, Option<&str>)> = kept
+            .iter()
+            .zip(&swept)
+            .map(|(d, c)| {
+                (
+                    d.fact.name.as_str(),
+                    c.map(|j| kept[j as usize].fact.name.as_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("d0", None),
+                ("d1", Some("d0")),
+                ("d2", Some("d1")),
+                ("d3", Some("d2")),
+                ("d4", Some("d1")),
+                ("d5", Some("d4")),
+                ("d6", Some("d5")),
+            ]
+        );
+    }
+
+    #[test]
+    fn crossing_and_empty_extents_fall_back_to_the_scan() {
+        // An empty site at the end of a section that another section follows: two holders have
+        // the same length, and the scan picks the first in order.
+        let empty = vec![
+            declared(0, DeclKind::Section, (0, 5)),
+            declared(1, DeclKind::Section, (5, 10)),
+            declared(2, DeclKind::Anchor, (5, 5)),
+        ];
+        assert!(containers_by_sweep(&sorted(&empty)).is_none());
+        let crossing = vec![
+            declared(0, DeclKind::Section, (0, 6)),
+            declared(1, DeclKind::Section, (3, 9)),
+            declared(2, DeclKind::Anchor, (4, 5)),
+        ];
+        assert!(containers_by_sweep(&sorted(&crossing)).is_none());
+        // `sites` still answers, by the scan.
+        assert_eq!(sites(&empty).len(), 3);
+        let found = sites(&crossing);
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[2].container, Some(0));
+    }
+
+    #[test]
+    fn the_sweep_gives_the_containers_of_the_scan_for_any_extents() {
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        for round in 0..500 {
+            let all: Vec<Declared> = (0..(2 + random.next(10) as usize))
+                .map(|n| {
+                    let start = random.next(12) as u32;
+                    let end = start + random.next(6) as u32;
+                    let kind = KINDS[random.next(KINDS.len() as u64) as usize];
+                    declared(n, kind, (start, end))
+                })
+                .collect();
+            let kept = sorted(&all);
+            if let Some(swept) = containers_by_sweep(&kept) {
+                assert_eq!(swept, containers_by_scan(&kept), "round {round}");
+            }
         }
     }
 }

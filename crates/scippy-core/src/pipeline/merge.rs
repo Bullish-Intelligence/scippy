@@ -6,9 +6,10 @@ use super::run::PackResults;
 use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::identity::SymbolId;
+use crate::project::ProjectRelativePath;
 use crate::report::IndexReport;
 use crate::snapshot::Capture;
-use std::collections::{BTreeMap, HashSet, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
 
 /// Order the results of the packs by pack position, whatever the order in which the packs
 /// finished. The first error in that order wins. A pack with no result adds nothing.
@@ -88,13 +89,23 @@ pub(super) fn merge_outputs(
 
 /// A stub defines a symbol in a file that another pack may own. Merge it into that document.
 fn merge_stubs(documents: &mut Vec<Document>, stubs: Vec<Document>) {
+    // The first document of a path takes the stubs of that path. The map finds it at once,
+    // also a document that an earlier stub added.
+    let mut position: HashMap<ProjectRelativePath, usize> = HashMap::with_capacity(documents.len());
+    for (index, document) in documents.iter().enumerate() {
+        position.entry(document.path.clone()).or_insert(index);
+    }
     for stub in stubs {
-        match documents.iter_mut().find(|d| d.path == stub.path) {
-            Some(own) => {
+        match position.get(&stub.path) {
+            Some(&index) => {
+                let own = &mut documents[index];
                 own.occurrences.extend(stub.occurrences);
                 own.symbols.extend(stub.symbols);
             }
-            None => documents.push(stub),
+            None => {
+                position.insert(stub.path.clone(), documents.len());
+                documents.push(stub);
+            }
         }
     }
 }
@@ -265,6 +276,64 @@ mod tests {
         assert_eq!(paths, ["a.py", "new.py"]);
         assert_eq!(merged.documents[0].occurrences.len(), 1);
         assert_eq!(merged.documents[0].language, "Python");
+    }
+
+    /// The merge of the stubs as it was: one search of all documents for each stub.
+    fn merge_stubs_by_search(documents: &mut Vec<Document>, stubs: Vec<Document>) {
+        for stub in stubs {
+            match documents.iter_mut().find(|d| d.path == stub.path) {
+                Some(own) => {
+                    own.occurrences.extend(stub.occurrences);
+                    own.symbols.extend(stub.symbols);
+                }
+                None => documents.push(stub),
+            }
+        }
+    }
+
+    #[test]
+    fn the_stub_merge_gives_the_result_of_the_search_for_each_stub() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..100 {
+            let path = |n: u64| format!("p{}.md", n % 12);
+            // The documents have distinct paths, as the merge of the packs guarantees.
+            let own: Vec<Document> = (0..12)
+                .filter(|_| next() % 2 == 0)
+                .map(|n| document(&path(n), "Markdown", &["own"]))
+                .collect();
+            // Stubs name a path of a document, a new path, or a path that an earlier stub added.
+            let stubs: Vec<Document> = (0..(next() % 40))
+                .map(|k| {
+                    let symbol = format!("s{round}-{k}");
+                    document(&path(next()), "Markdown", &[symbol.as_str()])
+                })
+                .collect();
+            let mut expected = own.clone();
+            merge_stubs_by_search(&mut expected, stubs.clone());
+            let mut actual = own;
+            merge_stubs(&mut actual, stubs);
+            assert_eq!(
+                format!("{actual:?}"),
+                format!("{expected:?}"),
+                "round {round}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_stubs_of_one_new_path_make_one_document() {
+        let mut notes = PackOutput::default();
+        notes.stubs.push(document("new.md", "Markdown", &["one"]));
+        notes.stubs.push(document("new.md", "Markdown", &["two"]));
+        let (merged, _, _) = merged(vec![notes]).unwrap();
+        assert_eq!(merged.documents.len(), 1);
+        assert_eq!(merged.documents[0].occurrences.len(), 2);
     }
 
     #[test]

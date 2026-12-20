@@ -6,7 +6,7 @@ use super::merge::{Merged, in_registry_order, merge_outputs};
 use super::native::index_native_pack;
 use super::stack::index_pack;
 use super::stagelog::StageLog;
-use super::{PackOutput, PackRoute, PackRun, Services, prepare_packs};
+use super::{PackOutput, PackRoute, PackRun, Services, prepare_packs, run_limits};
 use crate::IndexRequest;
 use crate::bindings::ResolveMemo;
 use crate::cache::CacheGate;
@@ -71,6 +71,12 @@ impl<'a> PreparedWorkspace<'a> {
             .filter(|p| p.enabled(&request.root))
             .collect();
         let prepared = prepare_packs(&languages, &request.root, mode)?;
+        // The packs prepare once. The limits that they suggest apply here, so no caller needs a
+        // second preparation to ask for them.
+        let mut resolved = request.clone();
+        resolved.limits = run_limits(request, &prepared);
+        resolved.limit_overrides = None;
+        let request = &resolved;
         let routes: Vec<PackRoute> = languages
             .iter()
             .zip(&prepared)

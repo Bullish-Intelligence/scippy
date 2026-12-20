@@ -10,11 +10,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scippy_core::{
-    DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexReport, IndexRequest, InputLoss,
-    InputProblem, LanguagePack, LossScope, NativeAnalysis, NativeDeclaration, NativeDocument,
-    NativeInput, NativeOutput, Package, PrepareError, PreparedPack, PreparedWorkspace,
-    ProjectModel, ProjectRelativePath, Reach, RootMode, ScippyError, Scope, Severity, Stage,
-    SymbolKind, analyze, write_scip,
+    DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexReport, IndexRequest, InputLimits,
+    InputLoss, InputProblem, LanguagePack, LimitOverrides, LossScope, NativeAnalysis,
+    NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package, PrepareError,
+    PreparedPack, PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach, RootMode,
+    ScippyError, Scope, Severity, Stage, SymbolKind, analyze, write_scip,
 };
 
 /// Analyze, encode, and write the SCIP file: what a publication does without a database.
@@ -35,6 +35,8 @@ struct Probe {
     prepared: Arc<AtomicUsize>,
     diagnostic: Option<Diagnostic>,
     problem: Option<InputProblem>,
+    /// The input limits that the prepared pack suggests.
+    limits: Option<InputLimits>,
 }
 
 impl Probe {
@@ -45,6 +47,7 @@ impl Probe {
             prepared: Arc::default(),
             diagnostic: None,
             problem: None,
+            limits: None,
         }
     }
 }
@@ -109,6 +112,7 @@ impl LanguagePack for Probe {
         Ok(Box::new(Prepared {
             diagnostic: self.diagnostic.clone(),
             problem: self.problem.clone(),
+            limits: self.limits,
         }))
     }
 }
@@ -129,9 +133,14 @@ impl NativeAnalysis for Probe {
 struct Prepared {
     diagnostic: Option<Diagnostic>,
     problem: Option<InputProblem>,
+    limits: Option<InputLimits>,
 }
 
 impl PreparedPack for Prepared {
+    fn input_limits(&self) -> Option<InputLimits> {
+        self.limits
+    }
+
     fn analyze(&self, input: &NativeInput) -> NativeOutput {
         let mut out = NativeOutput::default();
         for source in input.sources {
@@ -282,4 +291,84 @@ fn a_run_without_a_loss_is_complete() {
     let snapshot = snapshot_of(&Probe::new());
     assert!(snapshot.input_complete());
     assert!(snapshot.lost_input().is_empty());
+}
+
+// ---- the input limits come from the one preparation of the run ----
+
+fn files_over_the_limit(request: &IndexRequest, pack: &Probe) -> (usize, usize) {
+    let result = PreparedWorkspace::new(request, &[pack])
+        .and_then(|w| analyze(&w, None))
+        .unwrap();
+    (result.documents().len(), result.lost_files().len())
+}
+
+#[test]
+fn the_run_prepares_each_pack_once_and_takes_the_limits_of_the_pack() {
+    let dir = project(&[
+        ("small.txt", "head\n"),
+        ("big.txt", "head and a long tail\n"),
+    ]);
+    let pack = Probe {
+        limits: Some(InputLimits {
+            max_file_bytes: 8,
+            max_total_bytes: 1000,
+        }),
+        ..Probe::new()
+    };
+    let mut request = IndexRequest::new(dir.path(), dir.path().join("out").join("index.scip"));
+    request.limit_overrides = Some(LimitOverrides::default());
+    // The pack allows 8 bytes: the big file is lost, the small file is indexed.
+    assert_eq!(files_over_the_limit(&request, &pack), (1, 1));
+    assert_eq!(pack.prepared.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_limit_that_the_caller_fixes_wins_over_the_limit_of_the_pack() {
+    let dir = project(&[
+        ("small.txt", "head\n"),
+        ("big.txt", "head and a long tail\n"),
+    ]);
+    let pack = Probe {
+        limits: Some(InputLimits {
+            max_file_bytes: 8,
+            max_total_bytes: 1000,
+        }),
+        ..Probe::new()
+    };
+    let mut request = IndexRequest::new(dir.path(), dir.path().join("out").join("index.scip"));
+    request.limit_overrides = Some(LimitOverrides {
+        max_file_bytes: Some(100),
+        max_total_bytes: None,
+    });
+    assert_eq!(files_over_the_limit(&request, &pack), (2, 0));
+    // The caller fixes the total limit too: 22 bytes hold the big file (21 bytes) and no more.
+    request.limit_overrides = Some(LimitOverrides {
+        max_file_bytes: Some(100),
+        max_total_bytes: Some(22),
+    });
+    assert_eq!(files_over_the_limit(&request, &pack), (1, 1));
+    assert_eq!(pack.prepared.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_pack_with_no_limits_leaves_the_default_and_no_overrides_leave_the_request() {
+    let dir = project(&[
+        ("small.txt", "head\n"),
+        ("big.txt", "head and a long tail\n"),
+    ]);
+    let pack = Probe::new();
+    let mut request = IndexRequest::new(dir.path(), dir.path().join("out").join("index.scip"));
+    request.limit_overrides = Some(LimitOverrides::default());
+    assert_eq!(files_over_the_limit(&request, &pack), (2, 0));
+    // With no overrides the run uses `request.limits`, as before.
+    request.limit_overrides = None;
+    request.limits.max_file_bytes = 8;
+    let pack = Probe {
+        limits: Some(InputLimits {
+            max_file_bytes: 1000,
+            max_total_bytes: 1000,
+        }),
+        ..Probe::new()
+    };
+    assert_eq!(files_over_the_limit(&request, &pack), (1, 1));
 }

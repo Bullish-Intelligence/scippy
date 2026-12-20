@@ -9,7 +9,9 @@
 //!
 //! The pack takes part in a run only when the project root has `.loci/vault.toml`.
 //! It owns the files that end in `.md`. A project without that file gives its `.md` files to
-//! no pack, as before. The other packs keep their files in a mixed project.
+//! no pack, as before. The other packs keep their files in a mixed project. An entry at that
+//! path that is not a file, such as a folder, is a broken vault: [`LanguagePack::prepare`]
+//! fails, and the pack never turns itself off.
 //! The pack reads `discovery.include`, `discovery.exclude`, `[resolution]`, `[extract]`,
 //! `[diagnostics] id_anchors`, `[diagnostics] clip_url_properties`, `[[analyzer]]`, `[[root]]`, `roots_file`, and `[policy]`:
 //! `note_max_bytes`, `ignore_file`, and `id_template`. `discovery.link_targets` is read and
@@ -138,7 +140,9 @@ impl LanguagePack for LociPack {
     }
 
     fn enabled(&self, root: &Path) -> bool {
-        root.join(".loci").join("vault.toml").is_file()
+        // A folder or a broken link at the path is not a vault, but it must refuse the run:
+        // `prepare` says so. A silent skip would drop every note of the project.
+        config::manifest_exists(root)
     }
 
     fn prepare(&self, root: &Path, mode: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
@@ -404,6 +408,10 @@ impl ProjectModel for LociModel {
             kind: SymbolKind::File,
             display_name: name.to_string(),
         })
+    }
+
+    fn reads_siblings(&self) -> bool {
+        false
     }
 
     fn identity(

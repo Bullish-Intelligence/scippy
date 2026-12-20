@@ -104,6 +104,16 @@ impl Default for Settings {
     }
 }
 
+/// Whether anything lies at `.loci/vault.toml` below `root`: a file, a folder, or a broken link.
+/// A missing `.loci` folder, or a `.loci` that is no folder, means no vault.
+pub(crate) fn manifest_exists(root: &Path) -> bool {
+    use std::io::ErrorKind;
+    match std::fs::symlink_metadata(root.join(".loci").join("vault.toml")) {
+        Ok(_) => true,
+        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
+}
+
 impl Settings {
     /// Read `.loci/vault.toml` below `root`. Return `None` when the vault has no manifest.
     pub fn read(root: &Path) -> Result<Option<Self>, String> {
@@ -114,8 +124,13 @@ impl Settings {
     /// root: `[[root]]` and `roots_file` are not parsed, and the roots file is not read.
     pub fn read_with(root: &Path, mode: RootMode) -> Result<Option<Self>, String> {
         let path = root.join(".loci").join("vault.toml");
-        if !path.is_file() {
+        if !manifest_exists(root) {
             return Ok(None);
+        }
+        // Anything at the path that is not a readable file refuses the vault. It never means
+        // "no vault": a folder there must not turn the pack off.
+        if !path.is_file() {
+            return Err("vault.toml is not a file".to_string());
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("cannot read vault.toml: {e}"))?;
         let text = String::from_utf8(bytes).map_err(|_| "vault.toml is not UTF-8".to_string())?;

@@ -648,7 +648,14 @@ fn split_wikilink(text: &str) -> (String, Option<String>, Option<String>, Option
 }
 
 /// The inline tag that starts at the `#` at `j`: the tag and the index past it.
-fn tag_at(raw: &[u8], j: usize, n: usize, body_start: usize) -> Option<(String, usize)> {
+/// `line_start` is the start of the line that holds `j`.
+fn tag_at(
+    raw: &[u8],
+    j: usize,
+    n: usize,
+    body_start: usize,
+    line_start: usize,
+) -> Option<(String, usize)> {
     const PRECEDE: &[u8] = b" \t\r\n([{>\"',;";
     if j > body_start && !PRECEDE.contains(&raw[j - 1]) {
         return None;
@@ -682,9 +689,10 @@ fn tag_at(raw: &[u8], j: usize, n: usize, body_start: usize) -> Option<(String, 
     {
         return None;
     }
-    let line_start = rfind_byte_before(raw, b'\n', j).map_or(0, |p| p + 1);
+    // Count at most seven `#`: a run of seven or more is no heading marker, so a longer count
+    // changes nothing and a long run is not counted again for each tag of the line.
     let mut k = line_start;
-    while k < j && raw[k] == b'#' {
+    while k < j && k - line_start <= 6 && raw[k] == b'#' {
         k += 1;
     }
     if (1..=6).contains(&(k - line_start)) && k < n && matches!(raw[k], b' ' | b'\t') {
@@ -707,6 +715,8 @@ struct Walk<'a> {
     top: usize,
     pairs: Option<HashMap<usize, usize>>,
     budget: i64,
+    /// The last `#` that asked for a line start, and the start of its line.
+    line: (usize, usize),
 }
 
 impl<'a> Walk<'a> {
@@ -724,7 +734,24 @@ impl<'a> Walk<'a> {
             top: body_start,
             pairs: None,
             budget: DEST_BUDGET_FLOOR,
+            line: (0, 0),
         }
+    }
+
+    /// The start of the line that holds `j`. The walk asks for growing positions, so the search
+    /// starts at the previous answer: a line with many tags costs one pass, not one for each tag.
+    fn line_start(&mut self, j: usize) -> usize {
+        let (from, known) = self.line;
+        let start = if j >= from {
+            match rfind_byte_before(&self.raw[from..], b'\n', j - from) {
+                Some(p) => from + p + 1,
+                None => known,
+            }
+        } else {
+            rfind_byte_before(self.raw, b'\n', j).map_or(0, |p| p + 1)
+        };
+        self.line = (j, start);
+        start
     }
 
     fn run(&mut self, mut i: usize, n: usize, depth: u32) {
@@ -767,7 +794,8 @@ impl<'a> Walk<'a> {
                 continue;
             }
             if c == b'#' {
-                match tag_at(raw, j, n, self.body_start) {
+                let line_start = self.line_start(j);
+                match tag_at(raw, j, n, self.body_start, line_start) {
                     None => i = j + 1,
                     Some((tag, end)) => {
                         self.tags.push(TagOccurrence {
@@ -1016,6 +1044,70 @@ mod tests {
         let f = scan("x #2024 #a/b #1-2\n# #head\nurl#frag #ok");
         let tags: Vec<_> = f.tags.iter().map(|t| t.tag.as_str()).collect();
         assert_eq!(tags, ["a/b", "ok"]);
+    }
+
+    fn tag_spans(text: &str) -> Vec<(usize, usize)> {
+        scan(text).tags.iter().map(|t| t.span).collect()
+    }
+
+    #[test]
+    fn many_tags_on_one_line_are_all_found() {
+        let line = "#a ".repeat(3000);
+        let expected: Vec<(usize, usize)> = (0..3000).map(|i| (3 * i, 3 * i + 2)).collect();
+        assert_eq!(tag_spans(&line), expected);
+        // The same line after other lines, and inside a long first line.
+        let text = format!("x\n\ny {line}");
+        let offset = 5;
+        let expected: Vec<(usize, usize)> = (0..3000)
+            .map(|i| (offset + 3 * i, offset + 3 * i + 2))
+            .collect();
+        assert_eq!(tag_spans(&text), expected);
+    }
+
+    #[test]
+    fn a_heading_line_has_no_tag_and_the_next_line_has() {
+        // A heading line of one to six `#` and a space holds no tag. Seven `#` are no heading.
+        let text = "# h #a #b\n#c #d\n## h #e\n####### #f #g\n###### h #i\n#j";
+        let tags: Vec<_> = scan(text).tags.iter().map(|t| t.tag.clone()).collect();
+        assert_eq!(tags, ["c", "d", "f", "g", "j"]);
+        // A long run of `#` before the tags is no heading marker either.
+        let text = format!("{} #t #u\n#v", "#".repeat(5000));
+        let tags: Vec<_> = scan(&text).tags.iter().map(|t| t.tag.clone()).collect();
+        assert_eq!(tags, ["t", "u", "v"]);
+    }
+
+    #[test]
+    fn the_line_start_of_a_tag_equals_the_search_from_the_start_of_the_text() {
+        // A fixed pseudo-random text of `#`, spaces, letters, and line breaks.
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..200 {
+            let len = (next() % 300) as usize + 1;
+            let raw: Vec<u8> = (0..len)
+                .map(|_| b"##  a\n\r"[(next() % 7) as usize])
+                .collect();
+            let mut walk = Walk::new(
+                &raw,
+                ExtractOptions {
+                    markdown_links: true,
+                    inline_tags: true,
+                },
+                0,
+            );
+            // Growing positions use the previous answer. A smaller position searches again.
+            let mut positions: Vec<usize> = (0..len).filter(|&j| raw[j] == b'#').collect();
+            let back: Vec<usize> = positions.iter().rev().copied().collect();
+            positions.extend(back);
+            for j in positions {
+                let expected = rfind_byte_before(&raw, b'\n', j).map_or(0, |p| p + 1);
+                assert_eq!(walk.line_start(j), expected, "{raw:?} at {j}");
+            }
+        }
     }
 
     #[test]

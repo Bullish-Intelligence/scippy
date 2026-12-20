@@ -153,6 +153,15 @@ fn prepare_packs(
         .collect()
 }
 
+/// The input limits of a run. They are `request.limits`, unless the request sets overrides: then
+/// they come from the first prepared pack that suggests limits, with the overrides on top.
+fn run_limits(request: &IndexRequest, prepared: &[Box<dyn PreparedPack>]) -> project::InputLimits {
+    match request.limit_overrides {
+        Some(overrides) => overrides.resolve(prepared.iter().find_map(|p| p.input_limits())),
+        None => request.limits,
+    }
+}
+
 /// List the files that the walk of [`run`] accepts, in walk order. It reads no file content and
 /// writes nothing. `request.output` and `request.limits` act as in a run. Only the packs that
 /// are enabled for `request.root` take part.
@@ -167,6 +176,7 @@ pub fn discover_files(
         .filter(|p| p.enabled(&request.root))
         .collect();
     let prepared = prepare_packs(&languages, &request.root, mode)?;
+    let limits = run_limits(request, &prepared);
     let routes: Vec<PackRoute> = languages
         .iter()
         .zip(&prepared)
@@ -186,12 +196,6 @@ pub fn discover_files(
             .flat_map(|p| p.extra_files().files)
             .collect()
     };
-    let found = project::discover(
-        &request.root,
-        &request.output,
-        &routers,
-        request.limits,
-        &extra,
-    )?;
+    let found = project::discover(&request.root, &request.output, &routers, limits, &extra)?;
     Ok(found.files.into_iter().map(|f| f.path).collect())
 }

@@ -12,8 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use scippy_core::{
-    AnalysisResult, IndexRequest, InputLoss, LanguagePack, LossScope, PreparedWorkspace, RootMode,
-    analyze,
+    AnalysisResult, IndexRequest, InputLoss, LossScope, PreparedWorkspace, RootMode, analyze,
 };
 use scippy_loci::LociPack;
 use scippy_metalayer::Metalayer;
@@ -298,13 +297,8 @@ mod lister {
 
     /// The run of the command line: the limits come from the pack.
     fn cli_snapshot(v: &Vault) -> AnalysisResult {
-        let limits = LociPack
-            .prepare(&v.root, RootMode::All)
-            .unwrap()
-            .input_limits()
-            .unwrap();
         let mut request = IndexRequest::new(&v.root, v.base.join("index.scip"));
-        request.limits = limits;
+        request.limit_overrides = Some(scippy_core::LimitOverrides::default());
         PreparedWorkspace::new(&request, &[&PythonPack, &LociPack])
             .and_then(|workspace| analyze(&workspace, None))
             .unwrap()
@@ -414,12 +408,11 @@ mod lister {
     }
 
     #[test]
-    fn a_backslash_or_newline_name_is_a_loss_at_the_parent_folder() {
+    fn a_backslash_name_is_a_loss_at_the_parent_folder() {
         let dir = tempfile::tempdir().unwrap();
         let code = dir.path().canonicalize().unwrap().join("code");
         write(&code, "ok.md", "# Ok\n");
         write(&code, "sub/back\\slash.md", "# B\n");
-        write(&code, "other/new\nline.md", "# N\n");
         write(&code, "top\\slash.md", "# T\n");
         // A name that is not a note and that no claim names is not input of the vault.
         write(&code, "sub/odd\\name.png", "x");
@@ -429,11 +422,54 @@ mod lister {
             pairs(&s),
             [
                 ("r".to_string(), "invalid-path".to_string()),
-                ("r/other".to_string(), "invalid-path".to_string()),
                 ("r/sub".to_string(), "invalid-path".to_string()),
             ]
         );
         assert_each_loss_is_reported(&s);
+    }
+
+    /// The paths of the documents of a run.
+    fn documents(s: &AnalysisResult) -> Vec<&str> {
+        let mut paths: Vec<&str> = s.documents().iter().map(|d| d.path.as_str()).collect();
+        paths.sort_unstable();
+        paths
+    }
+
+    #[test]
+    fn a_newline_name_is_a_note_in_a_root_as_in_the_vault() {
+        // The vault walker and the `VaultPath` of loci-core accept a newline in a name. The
+        // lister of a root must agree: the note is input, not a loss.
+        let dir = tempfile::tempdir().unwrap();
+        let code = dir.path().canonicalize().unwrap().join("code");
+        write(&code, "ok.md", "# Ok\n");
+        write(&code, "other/new\nline.md", "# N\n");
+        for lister in ["walk", "git"] {
+            if lister == "git" {
+                let git = |args: &[&str]| {
+                    let status = std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(&code)
+                        .args(args)
+                        .status()
+                        .unwrap();
+                    assert!(status.success());
+                };
+                git(&["init", "-q"]);
+                git(&["add", "-A"]);
+            }
+            let v = vault(&root_table("r", &code, lister));
+            // The same name in the vault walker.
+            write(&v.root, "notes/new\nline.md", "# V\n");
+            let s = snapshot(&v, RootMode::All);
+            assert!(s.input_complete(), "{lister}: {:?}", s.lost_input());
+            assert!(s.lost_input().is_empty(), "{lister}: {:?}", s.lost_input());
+            let paths = documents(&s);
+            assert!(paths.contains(&"notes/new\nline.md"), "{lister}: {paths:?}");
+            assert!(
+                paths.contains(&"r/other/new\nline.md"),
+                "{lister}: {paths:?}"
+            );
+        }
     }
 
     #[test]

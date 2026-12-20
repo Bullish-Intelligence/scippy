@@ -855,10 +855,10 @@ pub fn list_root(
         let root_claimed = has_root_claims && root_claims.is_match(&rel);
         let tier_one = is_note || vault_claimed || root_claimed;
         // A name that no tier-1 file can have is not input of the vault: the vault walker
-        // reports a name only when a pack accepts the file.
+        // reports a name only when a pack accepts the file. A newline is legal in a name: the
+        // vault walker and the `VaultPath` of loci-core accept it, so the lister does too.
         let unusable = non_utf8_folder.is_some()
             || rel.contains('\\')
-            || rel.contains('\n')
             || ProjectRelativePath::new(&vault_path).is_err();
         if unusable {
             if tier_one {

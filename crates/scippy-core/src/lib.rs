@@ -64,7 +64,7 @@ pub use loss::{
 #[doc(hidden)]
 pub use pipeline::{Mark as StageMark, StageLog};
 pub use pipeline::{PreparedWorkspace, analyze, discover_files};
-pub use project::{InputLimits, ProjectRelativePath};
+pub use project::{InputLimits, LimitOverrides, ProjectRelativePath};
 pub use report::{
     BoundedCounts, Diagnostic, IndexReport, LostFile, MultiTargetStats, RootReuse, SearchWork,
     Severity, Stage,
@@ -87,6 +87,10 @@ pub struct IndexRequest {
     /// or the extra roots as link targets. See [`RootMode`].
     pub root_mode: RootMode,
     pub limits: InputLimits,
+    /// Take the input limits from the packs. When this is set, the run prepares each pack once,
+    /// asks the first pack that has limits for them, and applies these overrides on top. The
+    /// field `limits` then does not apply. The workspace keeps the limits that it resolved.
+    pub limit_overrides: Option<LimitOverrides>,
     /// Replace the package name that the language pack chooses for a project without a manifest.
     pub package_name: Option<String>,
     /// Replace the package version that the language pack chooses.
@@ -141,6 +145,7 @@ impl IndexRequest {
             output: output.into(),
             root_mode: RootMode::All,
             limits: InputLimits::default(),
+            limit_overrides: None,
             package_name: None,
             package_version: None,
             trace: None,
