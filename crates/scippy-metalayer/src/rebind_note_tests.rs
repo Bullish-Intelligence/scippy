@@ -626,6 +626,37 @@ fn a_duplicate_heading_inserted_above_with_an_edit_is_ambiguous_not_wrong() {
 }
 
 #[test]
+fn an_ambiguous_heading_whose_candidates_all_bind_stays_flagged() {
+    let mut w = World::new();
+    w.publish(&[note("a.md", &dup("alpha alpha", "beta beta"))]);
+    let old: Vec<Row> = w.rows().into_iter().filter(|r| r.name == "Item").collect();
+    // Run 2: a new duplicate comes first, and the old sections change. The old headings stay
+    // ambiguous, and the run mints an entity for each of the three headings.
+    let two =
+        "# Notes\n\n## Item\n\ngamma gamma\n\n## Item\n\nalpha edited\n\n## Item\n\nbeta edited\n";
+    w.publish(&[note("a.md", two)]);
+    for o in &old {
+        let row = w.rows().into_iter().find(|r| r.id == o.id).unwrap();
+        assert_eq!(row.state(), "ambiguous:M5");
+    }
+    // Run 3: an edit binds the three headings to the minted entities. No candidate is left.
+    let three = "# Notes\n\nan intro\n\n## Item\n\ngamma gamma\n\n## Item\n\nalpha edited\n\n## Item\n\nbeta edited\n";
+    let report = w.publish(&[note("a.md", three)]);
+    assert_eq!(report.minted, 0);
+    assert_eq!(report.orphaned, 0);
+    assert_eq!(report.ambiguous, 2);
+    for run in 3..=4 {
+        for o in &old {
+            let row = w.rows().into_iter().find(|r| r.id == o.id).unwrap();
+            assert_eq!(row.state(), "ambiguous", "run {run}: {row:?}");
+            assert!(w.candidates(&o.id).is_empty());
+        }
+        // Run 4: the same input again keeps the flag.
+        w.publish(&[note("a.md", three)]);
+    }
+}
+
+#[test]
 fn a_duplicate_group_of_the_same_size_binds_by_ordinal_after_an_edit() {
     let mut w = World::new();
     w.publish(&[note("a.md", &dup("alpha alpha", "beta beta"))]);

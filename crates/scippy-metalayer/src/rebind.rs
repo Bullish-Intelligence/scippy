@@ -1616,6 +1616,12 @@ fn rebind_in(
     }
 
     // The old entities that no tier bound.
+    let item_of: HashMap<&str, usize> = pool
+        .items
+        .iter()
+        .enumerate()
+        .map(|(n, item)| (item.key.as_str(), n))
+        .collect();
     for (o, old) in pool.olds.iter().enumerate() {
         if pool.old_bound[o].is_some() || child_bound.contains(&o) {
             continue;
@@ -1633,8 +1639,22 @@ fn rebind_in(
                     .collect()
             })
             .unwrap_or_default();
+        // An `ambiguous` entity that would become `orphaned` keeps a flag with no candidate when
+        // it holds that flag already, or when each candidate that still exists is bound to
+        // another entity. Else a pending review would vanish.
+        let lost_review = old.outcome.as_ref().is_some_and(|row| {
+            row.outcome == BindOutcome::Ambiguous && {
+                let mut found = row
+                    .candidates
+                    .iter()
+                    .filter_map(|c| item_of.get(c.as_str()));
+                row.candidates.is_empty()
+                    || found.clone().next().is_some() && found.all(|&n| pool.new_bound[n].is_some())
+            }
+        });
         let (outcome, tier, candidates) = match (&pool.hints[o], candidates.is_empty()) {
             (Some((tier, _)), false) => (BindOutcome::Ambiguous, Some(*tier), candidates),
+            _ if lost_review => (BindOutcome::Ambiguous, None, Vec::new()),
             _ => (BindOutcome::Orphaned, None, Vec::new()),
         };
         match outcome {
