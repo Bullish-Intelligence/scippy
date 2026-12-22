@@ -1,4 +1,4 @@
-//! Gate 6 conformance checks through the `scippy` binary (concept, sections 10 and 11).
+//! Gate 6 conformance checks through the `scippy` binary.
 
 use crate::common;
 
@@ -25,7 +25,6 @@ fn index_root(root: &Path, out: &Path) -> Index {
     Index::parse_from_bytes(&fs::read(out).unwrap()).unwrap()
 }
 
-/// The symbol that the document defines with the given display name.
 fn defined(index: &Index, path: &str, name: &str) -> String {
     let document = index
         .documents
@@ -41,7 +40,6 @@ fn defined(index: &Index, path: &str, name: &str) -> String {
         .clone()
 }
 
-/// How many occurrences of `symbol` the document holds that are not definitions.
 fn references(index: &Index, path: &str, symbol: &str) -> usize {
     index
         .documents
@@ -67,55 +65,37 @@ fn aliased_import_tree(root: &Path, order: &[&str]) {
                 "src/app.py",
                 "from services import process as run\nresult = run(1)\n",
             ),
-            "ts_lib" => write(
-                root,
-                "web/services.ts",
-                "export function process(value: number): number {\n  return value;\n}\n",
-            ),
-            "ts_app" => write(
-                root,
-                "web/app.ts",
-                "import { process as run } from \"./services\";\nexport const result = run(1);\n",
-            ),
             other => panic!("{other}"),
         }
     }
 }
 
 #[test]
-fn python_and_typescript_resolve_an_aliased_import_through_one_run() {
+fn python_resolves_an_aliased_import_through_one_run() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("p");
-    aliased_import_tree(&root, &["py_lib", "py_app", "ts_lib", "ts_app"]);
+    aliased_import_tree(&root, &["py_lib", "py_app"]);
     let index = index_root(&root, &dir.path().join("index.scip"));
     let languages: Vec<_> = index
         .documents
         .iter()
         .map(|d| d.language.as_str())
         .collect();
-    assert!(languages.contains(&"Python") && languages.contains(&"TypeScript"));
-    // Each import name and each call names the definition in the other document. TypeScript
-    // gives the alias name an occurrence too.
-    for (lib, app, expected) in [
-        ("src/services.py", "src/app.py", 2),
-        ("web/services.ts", "web/app.ts", 3),
-    ] {
-        let symbol = defined(&index, lib, "process");
-        assert_eq!(references(&index, app, &symbol), expected, "{app}");
-    }
+    assert!(languages.contains(&"Python"));
+    let symbol = defined(&index, "src/services.py", "process");
+    assert_eq!(references(&index, "src/app.py", &symbol), 2);
 }
 
 #[test]
 fn cross_file_output_does_not_depend_on_the_creation_order_or_the_root() {
     let dir = tempfile::tempdir().unwrap();
-    let forward = ["py_lib", "py_app", "ts_lib", "ts_app"];
-    let backward = ["ts_app", "ts_lib", "py_app", "py_lib"];
+    let forward = ["py_lib", "py_app"];
+    let backward = ["py_app", "py_lib"];
     let (one, two) = (dir.path().join("one"), dir.path().join("two"));
     aliased_import_tree(&one, &forward);
     aliased_import_tree(&two, &backward);
     let mut first = index_root(&one, &dir.path().join("one.scip"));
     let mut second = index_root(&two, &dir.path().join("two.scip"));
-    // The symbol that a cross-file reference names exists in both runs.
     let symbol = defined(&first, "src/services.py", "process");
     assert_eq!(references(&first, "src/app.py", &symbol), 2);
     first.metadata.as_mut().unwrap().project_root.clear();
@@ -124,18 +104,4 @@ fn cross_file_output_does_not_depend_on_the_creation_order_or_the_root() {
         first.write_to_bytes().unwrap(),
         second.write_to_bytes().unwrap()
     );
-}
-
-#[test]
-fn an_invalid_vault_manifest_gives_a_non_zero_exit_and_a_named_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("p");
-    write(&root, "n.md", "# N\n");
-    write(&root, ".loci/vault.toml", "schema = 7\nid = \"x\"\n");
-    let out = dir.path().join("index.scip");
-    let output = scippy(&["index", root.to_str().unwrap(), "-o", out.to_str().unwrap()]);
-    assert!(!output.status.success(), "{output:?}");
-    let text = String::from_utf8_lossy(&output.stderr).to_string()
-        + &String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("vault-manifest-invalid"), "{text}");
 }

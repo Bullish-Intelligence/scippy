@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # usage: run_gate.sh OUTDIR [CORPUS ...]
 # Index each corpus with SCIPPY_BIN (graph cache off, with --trace) and run the oracle gate on the result.
+# SCIPPY_ENGINE selects the Python engine (`scippy` or `stack-graphs`); unset uses the default.
 # Default corpora: rich scrapy mypy. A mypy run takes minutes, so this script is not part of `pm verify`.
 # Corpora must exist in ORACLE_DIR/corpora (fetch_corpora.sh), with a baseline in ORACLE_DIR/baseline.
 # Exit code: 0 the gate passes, 1 a check fails, other: an error. See README.md.
@@ -12,7 +13,11 @@ OUT=$1; shift
 args=()
 for c in "$@"; do
   mkdir -p "$OUT/$c"
-  SCIPPY_GRAPH_CACHE=off "$SCIPPY_BIN" index "$ORACLE_DIR/corpora/$c/root" --output "$OUT/$c/scippy.scip" \
+  ENGINE_ARGS=()
+  if [ -n "${SCIPPY_ENGINE:-}" ] && "$SCIPPY_BIN" index --help 2>/dev/null | grep -q -- --engine; then
+    ENGINE_ARGS=(--engine "$SCIPPY_ENGINE")
+  fi
+  "$SCIPPY_BIN" index "$ORACLE_DIR/corpora/$c/root" "${ENGINE_ARGS[@]}" --output "$OUT/$c/scippy.scip" \
     --trace "$OUT/$c/scippy.trace" --package-name "$c" > "$OUT/$c/scippy.stdout" 2> "$OUT/$c/scippy.stderr"
   rc=$?
   # Exit code 3 means incomplete input (bounded references). The index is complete.

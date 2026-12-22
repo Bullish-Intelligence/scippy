@@ -2,7 +2,7 @@
 //!
 //! [`Metalayer::publish`] replaces all facts with the facts of one run and commits one revision.
 //! [`Metalayer::view`] reads one revision in one transaction. The tables are in
-//! `METALAYER_SCHEMA.md`. The database is rebuildable: the SCIP file stays the canonical output.
+//! The database is rebuildable: the SCIP file stays the canonical output.
 
 mod identity;
 mod index_run;

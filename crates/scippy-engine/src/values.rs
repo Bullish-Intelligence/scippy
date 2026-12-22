@@ -10,9 +10,12 @@ use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{Resolver, in_own_value};
 use crate::span::{Span, containing};
-use crate::typing::{
-    Atom, MAX_TYPE_DEPTH, Ty, extend_unique, pick, too_deep, unknown, unknown_after,
-};
+use crate::typing::{Atom, Ty, extend_unique, pick, too_deep, unknown, unknown_after};
+
+/// How many instances the search for the element of a loop follows. The evaluation frames do not
+/// count these steps, and a method that returns its class with new arguments gives a new instance
+/// each time.
+const MAX_ITERATORS: usize = 32;
 
 /// A call, and whether the code awaits its result.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,83 +26,96 @@ enum Calling {
 
 impl Resolver<'_> {
     /// The type of an expression that the code reads as a value.
-    pub fn ty_of_expr(&self, file: FileId, span: Span, depth: u32) -> Ty {
-        if depth > MAX_TYPE_DEPTH {
+    pub fn ty_of_expr(&self, file: FileId, span: Span) -> Ty {
+        if self.limit_hit() {
             return too_deep();
         }
+        if !self.eval_begin() {
+            return too_deep();
+        }
+        let ty = self.ty_of_expr_inner(file, span);
+        if self.eval_end() { too_deep() } else { ty }
+    }
+
+    fn ty_of_expr_inner(&self, file: FileId, span: Span) -> Ty {
         let facts = self.facts(file);
         if let Some(expr) = facts.exprs.get(&span) {
-            return self.ty_of_node(file, expr, depth);
+            return self.ty_of_node(file, expr);
         }
         if let Some(&reference) = facts.index.qualified.get(&span) {
-            let answer = self.resolve_reference(file, reference, depth + 1);
-            return self.ty_of_outcome(&answer.outcome, depth);
+            let answer = self.resolve_reference_inner(file, reference);
+            return self.ty_of_outcome(&answer.outcome);
         }
         match facts.ref_at(span) {
-            Some(r) if facts.reference(r).kind == RefKind::Plain => {
-                self.ty_of_name(file, span, depth)
-            }
+            Some(r) if facts.reference(r).kind == RefKind::Plain => self.ty_of_name(file, span),
             _ => unknown(),
         }
     }
 
-    fn ty_of_node(&self, file: FileId, expr: &Expr, depth: u32) -> Ty {
+    fn ty_of_node(&self, file: FileId, expr: &Expr) -> Ty {
         match expr {
-            Expr::Wrap { head } => self.ty_of_expr(file, *head, depth + 1),
+            Expr::Wrap { head } => self.ty_of_expr(file, *head),
             Expr::None => vec![Atom::None],
             Expr::Attr { head, member } => {
-                let object = self.ty_of_expr(file, *head, depth + 1);
-                self.member_ty(file, &object, self.text(file, *member), depth + 1)
+                let object = self.ty_of_expr(file, *head);
+                let name = self
+                    .facts(file)
+                    .name_at(*member)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.member_ty(file, &object, &name)
             }
-            Expr::Call { head } => self.call_ty(file, *head, Calling::Direct, depth + 1),
+            Expr::Call { head } => self.call_ty(file, *head, Calling::Direct),
             Expr::Await { head } => match self.facts(file).exprs.get(head) {
-                Some(Expr::Call { head: callee }) => {
-                    self.call_ty(file, *callee, Calling::Awaited, depth + 1)
-                }
+                Some(Expr::Call { head: callee }) => self.call_ty(file, *callee, Calling::Awaited),
                 _ => unknown(),
             },
-            Expr::Index { head, .. } => self.index_elem(&self.ty_of_expr(file, *head, depth + 1)),
-            Expr::Union(_) | Expr::Tuple(_) | Expr::Str(_) => unknown(),
+            Expr::Index { head, .. } => self.index_elem(&self.ty_of_expr(file, *head)),
+            Expr::Union(_) | Expr::Tuple(_) | Expr::Str { .. } => unknown(),
         }
     }
 
     /// A plain name: the type that a test narrows it to, or the type of its declaration.
-    fn ty_of_name(&self, file: FileId, span: Span, depth: u32) -> Ty {
+    fn ty_of_name(&self, file: FileId, span: Span) -> Ty {
         let facts = self.facts(file);
-        let name = self.text(file, span);
+        let name = facts.name_at(span).unwrap_or_default();
         let narrowed = facts
             .narrows
             .iter()
             .filter(|n| n.name == name && n.range.contains(span))
             .filter(|n| !self.bound_again(file, name, n.range, span))
             .min_by_key(|n| n.range.len());
-        let declared = self.declared_ty(file, name, span, depth);
+        let declared = self.declared_ty(file, name, span);
         match narrowed {
             Some(narrow) => {
-                let tested = self.ty_of_annotation(file, narrow.ty, None, depth + 1);
-                self.narrowed_ty(declared, tested, depth)
+                let tested = self.ty_of_annotation(file, narrow.ty, None);
+                self.narrowed_ty(declared, tested)
             }
             None => declared,
         }
     }
 
     /// The type of the declarations that bind the name where the code at `span` reads it.
-    fn declared_ty(&self, file: FileId, name: &str, span: Span, depth: u32) -> Ty {
-        match self.plain(file, name, span.start).outcome {
+    fn declared_ty(&self, file: FileId, name: &str, span: Span) -> Ty {
+        let facts = self.facts(file);
+        let namespace = facts
+            .ref_at(span)
+            .map_or(0, |r| facts.reference(r).namespace);
+        match self.plain_ns(file, name, span.start, namespace).outcome {
             Outcome::Resolved(Target::Builtin(_)) => vec![Atom::Ext(name.to_owned(), Vec::new())],
-            other => self.ty_of_outcome(&other, depth),
+            other => self.ty_of_outcome(&other),
         }
     }
 
     /// The type of a name that a test narrows. A declared class that is the tested class or one
     /// of its subclasses stays: the test cannot make the name more general. Any other test gives
     /// the tested type.
-    fn narrowed_ty(&self, declared: Ty, tested: Ty, depth: u32) -> Ty {
+    fn narrowed_ty(&self, declared: Ty, tested: Ty) -> Ty {
         let within = |d: &Atom| {
             let (Atom::Inst(class, _) | Atom::Class(class)) = d else {
                 return false;
             };
-            let Ok(order) = self.class_order(*class, depth) else {
+            let Ok(order) = self.class_order(*class) else {
                 return false;
             };
             tested.iter().any(|t| match t {
@@ -142,25 +158,18 @@ impl Resolver<'_> {
     }
 
     /// The type of a call. `callee` is the span of the called expression.
-    fn call_ty(&self, file: FileId, callee: Span, calling: Calling, depth: u32) -> Ty {
-        if self
-            .pack
-            .types
-            .super_names
-            .iter()
-            .any(|s| s == self.text(file, callee))
-        {
+    fn call_ty(&self, file: FileId, callee: Span, calling: Calling) -> Ty {
+        let callee_name = self.facts(file).name_at(callee).unwrap_or_default();
+        if self.pack.types.super_names.iter().any(|s| s == callee_name) {
             return self
                 .class_at(file, callee.start)
                 .map_or_else(unknown, |class| vec![Atom::Super(class)]);
         }
         let mut out = Ty::new();
-        for atom in self.ty_of_expr(file, callee, depth + 1) {
+        for atom in self.ty_of_expr(file, callee) {
             let result = match (&atom, calling) {
                 (Atom::Class(class), Calling::Direct) => vec![Atom::Inst(*class, Vec::new())],
-                (Atom::Func(func, bound), _) => {
-                    self.returned(*func, bound.as_deref(), calling, depth)
-                }
+                (Atom::Func(func, bound), _) => self.returned(*func, bound.as_deref(), calling),
                 _ => unknown(),
             };
             extend_unique(&mut out, result);
@@ -170,7 +179,7 @@ impl Resolver<'_> {
 
     /// The written return type of a function. An async function gives it to a call that the
     /// code awaits, and a plain function gives it to a call that it does not await.
-    fn returned(&self, func: DefId, bound: Option<&Atom>, calling: Calling, depth: u32) -> Ty {
+    fn returned(&self, func: DefId, bound: Option<&Atom>, calling: Calling) -> Ty {
         let Some(written) = self.def(func).written() else {
             return unknown();
         };
@@ -178,10 +187,10 @@ impl Resolver<'_> {
         match written.returns {
             Some(returns) if written.is_async == awaited => {
                 let holder = bound.cloned().or_else(|| self.owner_atom(func));
-                if self.names_open_variable(func.file(), returns, holder.as_ref(), depth) {
+                if self.names_open_variable(func.file(), returns, holder.as_ref()) {
                     return unknown();
                 }
-                self.ty_of_annotation(func.file(), returns, holder, depth + 1)
+                self.ty_of_annotation(func.file(), returns, holder)
             }
             _ => unknown(),
         }
@@ -211,7 +220,13 @@ impl Resolver<'_> {
     }
 
     /// The types of the element that a loop over `ty` yields.
-    pub fn iter_elem(&self, ty: &Ty, depth: u32) -> Ty {
+    pub fn iter_elem(&self, ty: &Ty) -> Ty {
+        self.iter_elem_after(ty, &mut Vec::new())
+    }
+
+    /// `seen` holds the instances whose iteration method the search has followed, and whether
+    /// that search has ended.
+    fn iter_elem_after(&self, ty: &Ty, seen: &mut Vec<(Atom, bool)>) -> Ty {
         let mut out = Ty::new();
         for atom in ty {
             let element = match atom {
@@ -221,7 +236,7 @@ impl Resolver<'_> {
                     .iterate
                     .get(name)
                     .map_or_else(unknown, |p| pick(args, *p)),
-                Atom::Inst(class, _) => self.iterated_instance(atom, *class, depth),
+                Atom::Inst(class, _) => self.iterated_instance(atom, *class, seen),
                 other => unknown_after(other),
             };
             extend_unique(&mut out, element);
@@ -229,25 +244,33 @@ impl Resolver<'_> {
         out
     }
 
-    /// An instance that declares an iteration method with a written return type.
-    fn iterated_instance(&self, atom: &Atom, class: DefId, depth: u32) -> Ty {
-        match self.written_member(class, &self.pack.types.iter_methods, depth) {
-            Ok(Some(method)) => self.iter_elem(&self.returned_by(method, atom, depth), depth + 1),
+    /// An instance that declares an iteration method with a written return type. An iterator
+    /// gives itself, or an instance that leads back to it: the return types then never name the
+    /// element, so it is unknown. An instance whose search has ended adds nothing: the answer
+    /// holds its elements already.
+    fn iterated_instance(&self, atom: &Atom, class: DefId, seen: &mut Vec<(Atom, bool)>) -> Ty {
+        if let Some((_, ended)) = seen.iter().find(|(known, _)| known == atom) {
+            return if *ended { Ty::new() } else { unknown() };
+        }
+        if seen.len() >= MAX_ITERATORS {
+            return too_deep();
+        }
+        let place = seen.len();
+        seen.push((atom.clone(), false));
+        let element = match self.written_member(class, &self.pack.types.iter_methods) {
+            Ok(Some(method)) => self.iter_elem_after(&self.returned_by(method, atom), seen),
             Ok(None) => unknown(),
             Err(limit) => limit,
-        }
+        };
+        seen[place].1 = true;
+        element
     }
 
     /// The first of the named members that the class declares, when it declares it once and
     /// writes a return type for it. A limit of the class order gives the type of the limit.
-    fn written_member(
-        &self,
-        class: DefId,
-        names: &[String],
-        depth: u32,
-    ) -> Result<Option<DefId>, Ty> {
+    fn written_member(&self, class: DefId, names: &[String]) -> Result<Option<DefId>, Ty> {
         for name in names {
-            match self.class_members(class, name, Search::OwnAndBases, depth + 1) {
+            match self.class_members(class, name, Search::OwnAndBases) {
                 Lookup::Found(found) => {
                     let written = |one: &DefId| {
                         self.def(*one)
@@ -267,16 +290,12 @@ impl Resolver<'_> {
         Ok(None)
     }
 
-    fn returned_by(&self, method: DefId, holder: &Atom, depth: u32) -> Ty {
+    fn returned_by(&self, method: DefId, holder: &Atom) -> Ty {
         match self.def(method).written().and_then(|w| w.returns) {
-            Some(returns)
-                if self.names_open_variable(method.file(), returns, Some(holder), depth) =>
-            {
+            Some(returns) if self.names_open_variable(method.file(), returns, Some(holder)) => {
                 unknown()
             }
-            Some(returns) => {
-                self.ty_of_annotation(method.file(), returns, Some(holder.clone()), depth + 1)
-            }
+            Some(returns) => self.ty_of_annotation(method.file(), returns, Some(holder.clone())),
             None => unknown(),
         }
     }
@@ -299,17 +318,15 @@ impl Resolver<'_> {
     }
 
     /// What `with x as y` binds: the result of the enter member.
-    pub fn enter_ty(&self, ty: &Ty, depth: u32) -> Ty {
+    pub fn enter_ty(&self, ty: &Ty) -> Ty {
         let mut out = Ty::new();
         for atom in ty {
             let entered = match atom {
-                Atom::Inst(class, _) => {
-                    match self.written_member(*class, &self.pack.types.enter, depth) {
-                        Ok(Some(method)) => self.returned_by(method, atom, depth),
-                        Ok(None) => unknown(),
-                        Err(limit) => limit,
-                    }
-                }
+                Atom::Inst(class, _) => match self.written_member(*class, &self.pack.types.enter) {
+                    Ok(Some(method)) => self.returned_by(method, atom),
+                    Ok(None) => unknown(),
+                    Err(limit) => limit,
+                },
                 other => unknown_after(other),
             };
             extend_unique(&mut out, entered);
@@ -318,11 +335,11 @@ impl Resolver<'_> {
     }
 
     /// The type of the member `name` of every atom of `object`.
-    pub fn member_ty(&self, file: FileId, object: &Ty, name: &str, depth: u32) -> Ty {
+    pub fn member_ty(&self, file: FileId, object: &Ty, name: &str) -> Ty {
         let mut out = Ty::new();
         for atom in object {
             let member = match atom {
-                Atom::Module(unit) => self.module_member_ty(*unit, name, depth),
+                Atom::Module(unit) => self.module_member_ty(*unit, name),
                 Atom::OutsideModule(module) => self
                     .imported_module(file, module, name)
                     .map_or_else(unknown, |m| vec![Atom::OutsideModule(m)]),
@@ -332,7 +349,7 @@ impl Resolver<'_> {
                     } else {
                         Search::OwnAndBases
                     };
-                    self.class_member_ty(atom, *class, name, search, depth)
+                    self.class_member_ty(atom, *class, name, search)
                 }
                 Atom::Ext(..) | Atom::None => vec![Atom::Ext(name.to_owned(), Vec::new())],
                 Atom::Func(..) | Atom::Unknown => unknown(),
@@ -354,24 +371,17 @@ impl Resolver<'_> {
             .then(|| Outside::new(path, None, module.listing()))
     }
 
-    fn module_member_ty(&self, unit: FileId, name: &str, depth: u32) -> Ty {
+    fn module_member_ty(&self, unit: FileId, name: &str) -> Ty {
         match self.top_member(unit, name) {
             Outcome::Unresolved(Reason::NameNotInModule) => self
                 .child_module(unit, name)
                 .map_or_else(unknown, |child| vec![Atom::Module(child)]),
-            found => self.ty_of_outcome(&found, depth),
+            found => self.ty_of_outcome(&found),
         }
     }
 
-    fn class_member_ty(
-        &self,
-        owner: &Atom,
-        class: DefId,
-        name: &str,
-        search: Search,
-        depth: u32,
-    ) -> Ty {
-        let found = match self.class_members(class, name, search, depth) {
+    fn class_member_ty(&self, owner: &Atom, class: DefId, name: &str, search: Search) -> Ty {
+        let found = match self.class_members(class, name, search) {
             Lookup::Found(found) => found,
             Lookup::TooDeep => return too_deep(),
             // A class that has no such member adds nothing: the value is not of that class
@@ -382,9 +392,9 @@ impl Resolver<'_> {
         let mut out = Ty::new();
         for member in found {
             let ty = if self.is_callable(member) {
-                self.method_ty(owner, member, depth)
+                self.method_ty(owner, member)
             } else {
-                self.def_ty(member, depth + 1)
+                self.def_ty(member)
             };
             extend_unique(&mut out, ty);
         }
@@ -392,10 +402,10 @@ impl Resolver<'_> {
     }
 
     /// A method is a function bound to its owner. Reading a property calls it.
-    fn method_ty(&self, owner: &Atom, method: DefId, depth: u32) -> Ty {
+    fn method_ty(&self, owner: &Atom, method: DefId) -> Ty {
         let written = self.def(method).written();
         if written.is_some_and(|w| w.property) && matches!(owner, Atom::Inst(..)) {
-            return self.returned_by(method, owner, depth);
+            return self.returned_by(method, owner);
         }
         vec![Atom::Func(method, Some(Box::new(owner.clone())))]
     }

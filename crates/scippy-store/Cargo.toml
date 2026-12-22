@@ -1,0 +1,20 @@
+[package]
+name = "scippy-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "scippy_store"
+path = "src/lib.rs"
+
+# The store depends on the model and SQLite only. It sees no syntax runtime and no resolver.
+[dependencies]
+scippy-model = { path = "../scippy-model" }
+rusqlite = { version = "0.28", features = ["bundled", "backup"] }
+sha2 = "0.10"
+uuid.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

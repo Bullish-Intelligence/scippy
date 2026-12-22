@@ -1,4 +1,4 @@
-//! Run the identity scenarios of METALAYER_IDENTITY.md section 9.A.
+//! Run the identity scenarios.
 //!
 //! Each scenario publishes tree A, then tree B, into one database. The test reads the identity
 //! store with rusqlite and checks the outcome and the tier of each entity. The trees live in
@@ -31,6 +31,7 @@ struct Ent {
     symbol: Option<String>,
     path: String,
     name: String,
+    #[allow(dead_code)]
     body_digest: Option<String>,
     locators: i64,
 }
@@ -591,66 +592,4 @@ fn same_content_claimed_by_two_old_entities_is_ambiguous() {
     let new = after.find("demo/r.py", "function", "shared");
     assert!(!before.ents.contains_key(&new.id));
     assert!(after.outcome(&new.id).is_none());
-}
-
-// ---- Markdown (METALAYER_IDENTITY.md section 7). ----
-
-fn md_pair(tree: &str) -> (Snap, Snap) {
-    let lab = Lab::new();
-    let before = lab.publish("md_base");
-    let after = lab.publish(tree);
-    (before, after)
-}
-
-#[test]
-fn markdown_duplicate_heading_inserted_above_never_binds_silently_wrong() {
-    let (before, after) = md_pair("md_dup_heading");
-    let old: Vec<&Ent> = before
-        .ents
-        .values()
-        .filter(|e| e.path == "plain.md" && e.kind == "heading" && e.name == "Other")
-        .collect();
-    assert_eq!(old.len(), 2, "{old:?}");
-    for ent in old {
-        // A bind that is not ambiguous must keep the section digest.
-        let ambiguous = after
-            .outcome(&ent.id)
-            .is_some_and(|o| o.outcome == "ambiguous" || o.outcome == "orphaned");
-        if !ambiguous {
-            assert_eq!(after.ents[&ent.id].body_digest, ent.body_digest, "{ent:?}");
-        }
-    }
-    let count = after
-        .ents
-        .values()
-        .filter(|e| e.path == "plain.md" && e.kind == "heading" && e.name == "Other")
-        .count();
-    assert_eq!(count, 3);
-}
-
-#[test]
-fn markdown_rename_with_loci_id_is_matched() {
-    let (before, after) = md_pair("md_rename_with_id");
-    for ent in before.at_path("with_id.md") {
-        after.assert_matched(&ent.id);
-        assert_eq!(after.ents[&ent.id].path, "renamed.md");
-    }
-}
-
-#[test]
-fn markdown_rename_without_loci_id_is_moved_by_m2() {
-    let (before, after) = md_pair("md_rename_without_id");
-    let note = before
-        .at_path("plain.md")
-        .into_iter()
-        .find(|e| e.kind == "note")
-        .expect("the note entity");
-    after.assert_moved(&note.id, &["M2"]);
-    assert_eq!(after.ents[&note.id].path, "plain_moved.md");
-    // The keys of headings and blocks hold the EntityId of the note. They stay matched.
-    for ent in before.at_path("plain.md") {
-        if ent.kind != "note" {
-            after.assert_matched(&ent.id);
-        }
-    }
 }

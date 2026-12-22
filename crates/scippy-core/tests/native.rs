@@ -21,7 +21,7 @@ fn index_to_file(
     request: &IndexRequest,
     packs: &[&dyn LanguagePack],
 ) -> Result<IndexReport, ScippyError> {
-    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w))?;
     result.write_trace()?;
     write_scip(&request.output, &result.encode_scip()?)?;
     Ok(result.into_report())
@@ -32,9 +32,6 @@ struct Fake;
 struct Model;
 
 impl ProjectModel for Model {
-    fn resolver_globals(&self, _: &ProjectRelativePath) -> Vec<(String, String)> {
-        Vec::new()
-    }
     fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
         Some(Identity {
             reach: Reach::Global,

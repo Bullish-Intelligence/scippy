@@ -1,0 +1,8 @@
+# Python pack resolution policy (tier 2)
+
+- Files: `.py`. Modules are looked up by the pack's `[paths]` table. External standard-library names are outside the project. Roots come from `pyproject.toml` declarations and the implicit roots `.` and `src`; a script falls back to the nearest folder without `__init__.py` unless a manifest lists the name as a dependency. Files inside a package are resolved inside their packages; sibling files are not roots.
+- Scopes: module and class bodies run in text order; function and lambda bodies run later; class bodies hide names from methods; comprehensions have their own scope. A name is bound from its first binding unless the scope runs later.
+- Imports: `import a.b` binds `a`; `from m import x` follows the export, a child module, or a re-export. Star imports use `__all__` when it is a literal list of strings, otherwise non-private names ending at the import.
+- Types: only written types are followed: annotations, return types, declared bases, constructor calls, literals, and `isinstance`/`assert` narrowing. There is no inference from function bodies and no solving of type variables. Base classes use C3 order; an inconsistent hierarchy has no order. `Self`/`TypeVar` bounds and type parameters follow the pack's `[types]` table.
+- Namespaces: all declarations share the Python value namespace; types are values at run time.
+- Symbols: `languages/python/src/model.rs` names the symbols: module paths become namespaces, and functions, classes and variables become method, type and term descriptors. The table `[symbols]` of `pack.toml` loads, but nothing reads it yet.

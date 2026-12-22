@@ -17,6 +17,7 @@
 //!
 //! The module also chooses one target for a member reference by the method resolution order
 //! (MRO) of the receiver class. See [`Inheritance::select`] for the combined policy.
+#![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};

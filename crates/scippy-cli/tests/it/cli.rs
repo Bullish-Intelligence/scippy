@@ -1,6 +1,6 @@
 //! Run the `scippy` binary end to end.
 //!
-//! The binary indexes Python and TypeScript files.
+//! The binary indexes Python files.
 
 use crate::common;
 
@@ -46,10 +46,10 @@ fn index_help_names_the_project_root() {
 fn lists_the_built_in_languages() {
     let output = scippy(&["languages"]);
     assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "python\ntypescript\nloci\n"
-    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    for pack in ["python", "notes", "rust"] {
+        assert!(text.lines().any(|l| l == pack), "{text}");
+    }
 }
 
 #[test]
@@ -60,8 +60,8 @@ fn indexes_a_tree_into_sorted_documents() {
         &root,
         &[
             "b.py",
-            "pkg/z.ts",
-            "pkg/a.tsx",
+            "pkg/c.py",
+            "pkg/a.py",
             "a.py",
             "notes.txt",
             "node_modules/skip.py",
@@ -82,7 +82,7 @@ fn indexes_a_tree_into_sorted_documents() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    // Both packs index their files. The text file is discovered and routed to no pack.
+    // Only Python files are indexed. The text file is discovered and routed to no pack.
     assert!(
         stdout.contains("files discovered: 5\nfiles indexed: 4\nfiles skipped: 0\n"),
         "{stdout}"
@@ -99,20 +99,14 @@ fn indexes_a_tree_into_sorted_documents() {
         [
             ("a.py", "Python"),
             ("b.py", "Python"),
-            ("pkg/a.tsx", "TypeScript"),
-            ("pkg/z.ts", "TypeScript")
+            ("pkg/a.py", "Python"),
+            ("pkg/c.py", "Python")
         ]
     );
     // Python: the module and the variable `x`, one definition each.
-    // TypeScript: the module only. `x = 1` assigns an undeclared name.
     for document in &index.documents {
-        let expected = if document.language == "Python" { 2 } else { 1 };
-        assert_eq!(
-            document.occurrences.len(),
-            expected,
-            "{}",
-            document.relative_path
-        );
+        assert_eq!(document.language, "Python");
+        assert_eq!(document.occurrences.len(), 2, "{}", document.relative_path);
     }
     let root_uri = &index.metadata.as_ref().unwrap().project_root;
     assert!(
@@ -124,7 +118,7 @@ fn indexes_a_tree_into_sorted_documents() {
 #[test]
 fn file_creation_order_and_root_location_do_not_change_the_output() {
     let dir = tempfile::tempdir().unwrap();
-    let files = ["a.py", "src/m.py", "src/n.ts", "src/deep/o.py", "z.ts"];
+    let files = ["a.py", "src/m.py", "src/n.py", "src/deep/o.py", "z.py"];
     let mut reversed = files;
     reversed.reverse();
     let (one, two) = (dir.path().join("one"), dir.path().join("two"));

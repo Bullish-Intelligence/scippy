@@ -8,14 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use scippy_core::{
-    AnalysisResult, IndexReport, IndexRequest, LanguagePack, PreparedWorkspace, ReferenceOutcome,
-    RootMode, analyze,
-};
-use scippy_loci::LociPack;
-use scippy_metalayer::{FileStatus, Metalayer, PublishOptions, ReferenceQuery, StoredOutcome};
-use scippy_python::PythonPack;
-use scippy_typescript::TypeScriptPack;
+use scippy_core::{AnalysisResult, IndexReport, IndexRequest, PreparedWorkspace, analyze};
+use scippy_metalayer::{FileStatus, Metalayer, PublishOptions};
+use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -30,8 +25,8 @@ fn snapshot(
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(root, out.path().join("index.scip"));
     configure(&mut request);
-    PreparedWorkspace::new(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
-        .and_then(|workspace| analyze(&workspace, None))
+    PreparedWorkspace::new(&request, &[&PythonScippyPack])
+        .and_then(|workspace| analyze(&workspace))
         .map(|result| (result.report().clone(), result))
         .unwrap()
 }
@@ -65,7 +60,6 @@ fn every_loss_has_a_file_row_and_the_counts_agree() {
 
     let mut expected = vec![
         ("a.py", "shadowed", "shadowed-file"),
-        ("bad.py", "failed", "syntax-error"),
         ("big.py", "skipped", "file-too-large"),
         ("latin.py", "skipped", "invalid-utf8"),
         ("link.py", "skipped", "symlink-skipped"),
@@ -100,8 +94,10 @@ fn every_loss_has_a_file_row_and_the_counts_agree() {
             .collect()
     };
     assert_eq!(status(FileStatus::Shadowed), ["a.py"]);
-    assert_eq!(status(FileStatus::Indexed), ["a/__init__.py", "good.py"]);
-    assert!(status(FileStatus::Failed).contains(&"bad.py".to_owned()));
+    assert_eq!(
+        status(FileStatus::Indexed),
+        ["a/__init__.py", "bad.py", "good.py"]
+    );
     assert!(status(FileStatus::Skipped).contains(&"link.py".to_owned()));
 }
 
@@ -205,12 +201,12 @@ fn a_syntax_error_publishes_and_strict_rejects_it_and_keeps_every_file() {
     assert_eq!(revision(&database), (2, false, false));
     let mut layer = Metalayer::open_read_only(&database).unwrap();
     let view = layer.view().unwrap().unwrap();
-    let failed = view.files(Some(FileStatus::Failed)).unwrap();
-    assert_eq!(failed.len(), 1);
-    assert_eq!(
-        (failed[0].path.as_str(), failed[0].reason.as_deref()),
-        ("bad.py", Some("syntax-error"))
+    let indexed = view.files(Some(FileStatus::Indexed)).unwrap();
+    assert!(
+        indexed.iter().any(|f| f.path == "bad.py"),
+        "the file with a syntax error keeps its facts: {indexed:?}"
     );
+    assert!(view.files(Some(FileStatus::Failed)).unwrap().is_empty());
 }
 
 #[test]
@@ -304,300 +300,4 @@ fn the_scippy_sources_publish() {
     assert!(count("SELECT count(*) FROM reference") > 100);
     assert!(count("SELECT count(*) FROM file_reference") > 10);
     assert_eq!(count("SELECT count(*) FROM revision"), 1);
-}
-
-#[test]
-fn two_roots_with_one_name_publish_an_incomplete_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let vault = dir.path().join("vault");
-    let roots = dir.path().join("roots");
-    write(
-        &vault,
-        ".loci/vault.toml",
-        "schema = 1\nid = \"x\"\nroots_file = \"roots.toml\"\n",
-    );
-    write(&vault, "Home.md", "# Home\n");
-    let mut table = String::new();
-    for name in ["app", "one", "two"] {
-        let path = roots.join(name);
-        table += &format!(
-            "[[root]]\nname = \"{name}\"\npath = \"{}\"\nlister = \"walk\"\n\n",
-            path.display()
-        );
-    }
-    write(&vault, "roots.toml", &table);
-    // The roots `one` and `two` both name their package `lib`. The root `app` needs `lib`.
-    write(
-        &roots.join("one"),
-        "pyproject.toml",
-        "[project]\nname = \"lib\"\n",
-    );
-    write(&roots.join("one"), "lib.py", "x = 1\n");
-    write(
-        &roots.join("two"),
-        "pyproject.toml",
-        "[project]\nname = \"lib\"\n",
-    );
-    write(&roots.join("two"), "lib.py", "x = 2\n");
-    write(
-        &roots.join("app"),
-        "pyproject.toml",
-        "[project]\nname = \"app\"\ndependencies = [\"lib\"]\n",
-    );
-    write(&roots.join("app"), "main.py", "y = 1\n");
-    let (_, snapshot) = snapshot(&vault, |_| {});
-    let found: Vec<_> = snapshot
-        .diagnostics()
-        .iter()
-        .filter(|d| d.code == "root-name-collision")
-        .collect();
-    assert_eq!(found.len(), 1, "{:?}", snapshot.diagnostics());
-    assert!(
-        found[0].message.contains("one, two"),
-        "{}",
-        found[0].message
-    );
-    // The collision loses a link, not a file, so no file has a row.
-    assert!(rows(&snapshot).is_empty(), "{:?}", rows(&snapshot));
-    assert!(!snapshot.input_complete());
-
-    // The run still publishes, and the revision says the input is incomplete.
-    let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
-    layer
-        .publish(&snapshot, &PublishOptions::default())
-        .unwrap();
-    assert!(!layer.view().unwrap().unwrap().revision().input_complete);
-}
-
-/// A vault with the note limit of 100 bytes. `Big.md` is over the limit. `files` are more notes.
-fn limited_vault(root: &Path, files: &[(&str, &str)]) {
-    write(
-        root,
-        ".loci/vault.toml",
-        "schema = 1\nid = \"x\"\n[policy]\nnote_max_bytes = 100\n",
-    );
-    for (path, text) in files {
-        write(root, path, text);
-    }
-    write(
-        root,
-        "Big.md",
-        &format!("# Big\n\n## H\n\n{}\n", "word ".repeat(60)),
-    );
-}
-
-fn limited_snapshot(root: &Path) -> AnalysisResult {
-    // The command line takes the file limit from the pack. Do the same here.
-    let limits = LociPack
-        .prepare(root, RootMode::All)
-        .unwrap()
-        .input_limits()
-        .unwrap();
-    snapshot(root, |r| r.limits.max_file_bytes = limits.max_file_bytes).1
-}
-
-/// The links as (state, anchor state), in the order of the source.
-fn link_states(snapshot: &AnalysisResult) -> Vec<(&str, &str)> {
-    snapshot
-        .edges()
-        .iter()
-        .filter(|e| e.kind == "link")
-        .map(|e| {
-            (
-                e.state.as_deref().unwrap(),
-                e.anchor_state.as_deref().unwrap(),
-            )
-        })
-        .collect()
-}
-
-/// The outcomes of the references of one note, in the order of the source.
-fn outcomes<'a>(snapshot: &'a AnalysisResult, path: &str) -> Vec<&'a ReferenceOutcome> {
-    snapshot
-        .references()
-        .iter()
-        .filter(|r| r.path == path)
-        .map(|r| &r.outcome)
-        .collect()
-}
-
-fn target_skipped() -> ReferenceOutcome {
-    ReferenceOutcome::Unresolved {
-        reason: "target-skipped".into(),
-    }
-}
-
-#[test]
-fn a_note_over_the_note_limit_is_skipped_and_its_link_is_a_skipped_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("vault");
-    limited_vault(&root, &[("Small.md", "See [[Big]].\n")]);
-    let snapshot = limited_snapshot(&root);
-    let found: Vec<_> = snapshot
-        .diagnostics()
-        .iter()
-        .filter(|d| d.code == "file-too-large")
-        .collect();
-    assert_eq!(found.len(), 1, "{:?}", snapshot.diagnostics());
-    assert_eq!(found[0].file.as_deref(), Some("Big.md"));
-    assert!(!snapshot.input_complete());
-    assert_eq!(rows(&snapshot), [("Big.md", "skipped", "file-too-large")]);
-    // The link to the skipped note is not a link to a note that does not exist.
-    assert_eq!(link_states(&snapshot), [("skipped-target", "none")]);
-    assert_eq!(outcomes(&snapshot, "Small.md"), [&target_skipped()]);
-    // The skipped note gets no document and no stub.
-    assert!(snapshot.documents().iter().all(|d| d.path != "Big.md"));
-
-    // The run publishes, and the metalayer holds the skipped status and the new values.
-    let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
-    layer
-        .publish(&snapshot, &PublishOptions::default())
-        .unwrap();
-    let view = layer.view().unwrap().unwrap();
-    assert!(!view.revision().input_complete);
-    let skipped = view.files(Some(FileStatus::Skipped)).unwrap();
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(
-        (skipped[0].path.as_str(), skipped[0].reason.as_deref()),
-        ("Big.md", Some("file-too-large"))
-    );
-    let edges = view.edges(None).unwrap();
-    assert_eq!(edges.len(), 1);
-    assert_eq!(edges[0].state.as_deref(), Some("skipped-target"));
-    let references = view.references(ReferenceQuery::default()).unwrap();
-    assert_eq!(references.len(), 1);
-    assert_eq!(
-        references[0].outcome,
-        StoredOutcome::Unresolved {
-            reason: "target-skipped".into()
-        }
-    );
-}
-
-#[test]
-fn an_anchor_link_to_a_skipped_note_has_an_unchecked_anchor() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("vault");
-    limited_vault(&root, &[("Small.md", "See [[Big#H]] and [[Big#^b]].\n")]);
-    let snapshot = limited_snapshot(&root);
-    // The note is not read, so its anchors are unknown. The link is not `missing`.
-    assert_eq!(
-        link_states(&snapshot),
-        [
-            ("skipped-target", "unchecked"),
-            ("skipped-target", "unchecked")
-        ]
-    );
-    assert_eq!(
-        outcomes(&snapshot, "Small.md"),
-        [&target_skipped(), &target_skipped()]
-    );
-}
-
-#[test]
-fn an_alias_of_a_skipped_note_stays_missing() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("vault");
-    limited_vault(&root, &[("Small.md", "See [[Nick]].\n")]);
-    // The alias is in the front matter of the skipped note. Scippy does not read it.
-    write(
-        &root,
-        "Big.md",
-        &format!("---\naliases: [Nick]\n---\n{}\n", "word ".repeat(60)),
-    );
-    let snapshot = limited_snapshot(&root);
-    assert_eq!(rows(&snapshot), [("Big.md", "skipped", "file-too-large")]);
-    assert_eq!(link_states(&snapshot), [("missing", "none")]);
-    assert_eq!(
-        outcomes(&snapshot, "Small.md"),
-        [&ReferenceOutcome::Unresolved {
-            reason: "no-path".into()
-        }]
-    );
-}
-
-#[test]
-fn a_skipped_note_takes_part_in_name_resolution_as_an_indexed_note() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("vault");
-    limited_vault(
-        &root,
-        &[
-            // The shortest path of `Big` is `Big.md` at the root. A folder path is explicit.
-            ("Small.md", "[[Big]] [[Notes/Big]] [[Dup]] [[Dup]]\n"),
-            ("Notes/Big.md", "# Big\n"),
-            ("Notes/Dup.md", "# Dup\n"),
-            ("Other/Dup.md", "# Dup\n"),
-        ],
-    );
-    let snapshot = limited_snapshot(&root);
-    // `[[Big]]` reaches the skipped note at the root. `[[Notes/Big]]` reaches the indexed note.
-    // `[[Dup]]` is a tie of two indexed notes, as before.
-    let states = link_states(&snapshot);
-    assert_eq!(states[0], ("skipped-target", "none"));
-    assert_eq!(states[1], ("resolved", "none"));
-    assert_eq!(states[2], ("ambiguous", "none"));
-    let small = outcomes(&snapshot, "Small.md");
-    assert_eq!(small[0], &target_skipped());
-    assert!(matches!(small[1], ReferenceOutcome::Resolved { .. }));
-    assert!(matches!(small[2], ReferenceOutcome::Ambiguous { candidates: c, .. } if c.len() == 2));
-}
-
-#[test]
-fn a_tie_with_a_skipped_note_is_ambiguous_and_names_no_skipped_note() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("vault");
-    // `Big.md` at the root is skipped. `Notes/Big.md` is indexed. The name `Big` finds the
-    // shortest path first, so a tie needs two notes at the same depth.
-    limited_vault(
-        &root,
-        &[
-            ("Small.md", "[[Dup]] [[Mid]]\n"),
-            ("A/Dup.md", &format!("# Dup\n{}\n", "word ".repeat(60))),
-            ("B/Dup.md", "# Dup\n"),
-            ("C/Mid.md", &format!("# Mid\n{}\n", "word ".repeat(60))),
-            ("D/Mid.md", &format!("# Mid\n{}\n", "word ".repeat(60))),
-        ],
-    );
-    let snapshot = limited_snapshot(&root);
-    // Loci gives `ambiguous` for two notes with the same name. A skipped note is one of them.
-    assert_eq!(
-        link_states(&snapshot),
-        [("ambiguous", "none"), ("ambiguous", "none")]
-    );
-    // One indexed note and one skipped note: the link has no single target to name.
-    // Two skipped notes: no target at all.
-    assert_eq!(
-        outcomes(&snapshot, "Small.md"),
-        [&target_skipped(), &target_skipped()]
-    );
-    // The skipped notes get no stub.
-    let paths: Vec<_> = snapshot
-        .documents()
-        .iter()
-        .map(|d| d.path.as_str())
-        .collect();
-    assert!(!paths.contains(&"A/Dup.md"), "{paths:?}");
-    assert!(!paths.contains(&"C/Mid.md"), "{paths:?}");
-}
-
-#[test]
-fn a_dangling_link_stays_missing_beside_a_skipped_note() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("vault");
-    limited_vault(&root, &[("Small.md", "[[Nowhere]] [[Big]]\n")]);
-    let snapshot = limited_snapshot(&root);
-    assert_eq!(
-        link_states(&snapshot),
-        [("missing", "none"), ("skipped-target", "none")]
-    );
-    assert_eq!(
-        outcomes(&snapshot, "Small.md"),
-        [
-            &ReferenceOutcome::Unresolved {
-                reason: "no-path".into()
-            },
-            &target_skipped()
-        ]
-    );
 }

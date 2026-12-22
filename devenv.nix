@@ -36,6 +36,12 @@ let
     }
     sccache_guard
   '';
+  # sccache hashes every CARGO_* variable. These two hold a path in the checkout, so no checkout
+  # would reuse the Rust results of another one. rustc does not read them.
+  # The name stays `sccache`: the cc crate then uses it for C code too.
+  sccacheWrapper = pkgs.writeShellScriptBin "sccache" ''
+    exec ${pkgs.coreutils}/bin/env -u CARGO_INSTALL_ROOT -u CARGO_TARGET_DIR ${pkgs.sccache}/bin/sccache "$@"
+  '';
 in
 {
   packages = [
@@ -50,8 +56,8 @@ in
 
   # sccache shares compiled external crates and C code between checkouts.
   # Without it, each new workspace and each Testee slot builds them cold.
-  # sccache keys on the working directory of rustc, which is the workspace root.
-  # SCCACHE_BASEDIRS strips that root, so every workspace shares one cache.
+  # A registry crate compiles in `~/.cargo/registry`, so every workspace shares its result.
+  # SCCACHE_BASEDIRS strips the workspace root for C code only.
   # devenv.root is the root of the workspace that runs this devenv.
   # sccache does not cache bin, proc-macro, or incremental crates.
   assertions = [
@@ -61,7 +67,7 @@ in
     }
   ];
   env = {
-    RUSTC_WRAPPER = "${pkgs.sccache}/bin/sccache";
+    RUSTC_WRAPPER = "${sccacheWrapper}/bin/sccache";
     SCCACHE_DIR = "${home}/.local/state/sccache/scippy";
     SCCACHE_CACHE_SIZE = "20G";
     SCCACHE_BASEDIRS = config.devenv.root;
@@ -79,8 +85,7 @@ in
   # A test that asserts on time, speed, or resource use never joins the default set.
   # Testee runs `git clean -ffdx -e .devenv` in its slot, which deletes `target/`.
   # Each Cargo task sets `CARGO_TARGET_DIR` under `.devenv/`, so the build stays warm.
-  # The test tasks use the Cargo profile `gate` (see Cargo.toml): scippy-core at opt-level 2.
-  # `gate` builds into `gate/` next to `debug/`, so the lint and check builds stay warm too.
+  # Every Cargo task uses the `dev` profile, so the tasks share one set of compiled dependencies.
   tasks =
     let
       # Files that no check or test task reads.
@@ -155,7 +160,7 @@ in
         exec = ''
           ${cargoEnv}
           ${scipEnv}
-          cargo test --profile gate --workspace --lib
+          cargo test --workspace --lib
         '';
         input.testee.ignores = unread;
         input.testee.timeout_s = timeoutCompile;
@@ -167,8 +172,8 @@ in
         exec = ''
           ${cargoEnv}
           ${scipEnv}
-          cargo nextest run --cargo-profile gate --workspace --profile ci
-          cargo test --profile gate --workspace --doc
+          cargo nextest run --workspace --profile ci
+          cargo test --workspace --doc
         '';
         input.testee.ignores = unread;
         input.testee.timeout_s = timeoutFull;

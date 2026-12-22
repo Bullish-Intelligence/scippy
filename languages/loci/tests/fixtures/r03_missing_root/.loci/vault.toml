@@ -1,7 +1,0 @@
-schema = 1
-id = "x"
-
-[[root]]
-name = "gone"
-path = "/nonexistent/scippy-r03-missing-root"
-lister = "walk"

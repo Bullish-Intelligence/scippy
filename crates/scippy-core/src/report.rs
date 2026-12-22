@@ -75,7 +75,7 @@ pub struct IndexReport {
     pub graph_cache_failures: usize,
     /// The run asked to reuse the saved output of unchanged shards.
     pub root_reuse_enabled: bool,
-    /// The outcome for each shard of the stack-graphs packs, in the order of the shards.
+    /// The outcome for each shard of the former Stack Graphs packs. Kept empty for now.
     pub root_reuse: Vec<RootReuse>,
     pub files_discovered: usize,
     /// Files that became documents.
@@ -123,9 +123,6 @@ pub struct IndexReport {
     /// The indexed files whose content on disk differs, at the end of the run, from the content
     /// that the run read once and indexed. The facts of such a file stay. Sorted by path.
     pub stale_files: Vec<String>,
-    /// What the resolve memo did for each shard that a run with a graph cache resolved. The
-    /// list is empty when the run has no graph cache, or when it did not resolve a shard.
-    pub memo_runs: Vec<crate::bindings::ShardRun>,
 }
 
 impl IndexReport {
@@ -162,7 +159,6 @@ impl IndexReport {
             lost_files,
             losses,
             stale_files,
-            memo_runs,
         } = other;
         self.graph_cache_enabled |= graph_cache_enabled;
         self.graph_cache_hits += graph_cache_hits;
@@ -209,7 +205,6 @@ impl IndexReport {
         self.lost_files.extend(lost_files);
         self.losses.extend(losses);
         self.stale_files.extend(stale_files);
-        self.memo_runs.extend(memo_runs);
     }
 
     /// Record input that a producer lost. The diagnostic and the loss of `problem` both go into
@@ -218,19 +213,6 @@ impl IndexReport {
         let (diagnostic, loss) = problem.into_parts();
         self.diagnostics.push(diagnostic);
         self.losses.push(loss);
-    }
-
-    /// The number of references that kept their earlier result, over all memo runs.
-    pub fn memo_reused(&self) -> usize {
-        self.memo_runs.iter().map(|r| r.reused).sum()
-    }
-
-    /// The number of references that the memo runs searched again.
-    pub fn memo_searched(&self) -> usize {
-        self.memo_runs
-            .iter()
-            .map(|r| r.refs_total.saturating_sub(r.reused))
-            .sum()
     }
 
     /// The number of shards that the run took from the saved output.
@@ -292,14 +274,6 @@ impl fmt::Display for IndexReport {
                 f,
                 "\nfile graphs: {} cached, {} built",
                 self.graph_cache_hits, self.graph_cache_misses
-            )?;
-        }
-        if !self.memo_runs.is_empty() {
-            write!(
-                f,
-                "\nresolve memo: {} references reused, {} searched",
-                self.memo_reused(),
-                self.memo_searched()
             )?;
         }
         if self.root_reuse_enabled {

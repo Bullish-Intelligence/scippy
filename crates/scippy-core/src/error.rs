@@ -92,6 +92,32 @@ impl std::error::Error for ScippyError {
     }
 }
 
+impl From<scippy_scip::ScipError> for ScippyError {
+    fn from(error: scippy_scip::ScipError) -> Self {
+        use scippy_scip::ScipError as E;
+        match error {
+            E::InvalidRoot { path, reason } => Self::InvalidRoot { path, reason },
+            E::InvalidPath(e) => Self::InvalidPath(e),
+            E::InvalidSymbol { symbol, reason } => Self::InvalidSymbol { symbol, reason },
+            E::InvalidRange {
+                path,
+                start_byte,
+                end_byte,
+                reason,
+            } => Self::InvalidRange {
+                path,
+                start_byte,
+                end_byte,
+                reason,
+            },
+            E::SymbolCollision { symbol, detail } => Self::SymbolCollision { symbol, detail },
+            E::DuplicateDocument { path } => Self::DuplicateDocument { path },
+            E::Io { path, source } => Self::Io { path, source },
+            E::Serialize(message) => Self::Serialize(message),
+        }
+    }
+}
+
 impl From<PathError> for ScippyError {
     fn from(error: PathError) -> Self {
         Self::InvalidPath(error)

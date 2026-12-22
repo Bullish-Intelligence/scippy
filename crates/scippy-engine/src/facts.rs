@@ -12,7 +12,7 @@ use crate::syntax::BodyDigests;
 
 /// A scope of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ScopeId(pub(crate) u32);
+pub struct ScopeId(pub u32);
 
 impl ScopeId {
     /// The scope of the whole file.
@@ -21,14 +21,14 @@ impl ScopeId {
 
 /// A declaration or an import of one file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct LocalDef(pub(crate) u32);
+pub struct LocalDef(pub u32);
 
 /// A reference of one file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RefIndex(pub(crate) u32);
+pub struct RefIndex(pub u32);
 
 #[derive(Clone, Debug)]
-pub(crate) struct Scope {
+pub struct Scope {
     pub span: Span,
     /// The part of the scope that its code reads, when it is smaller than the scope. The code
     /// outside it, such as the default values of a function, reads the parent scope.
@@ -45,7 +45,7 @@ pub(crate) struct Scope {
 /// The scopes of a file, sorted by start, then by end with the longest first. The first scope is
 /// the whole file.
 #[derive(Debug)]
-pub(crate) struct Scopes(pub(crate) Vec<Scope>);
+pub struct Scopes(pub Vec<Scope>);
 
 impl Scope {
     /// Where the names that the scope binds are visible.
@@ -105,7 +105,7 @@ impl Scopes {
 
 /// Where code can see a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reach {
+pub enum Reach {
     /// Code inside `visible` sees the name. The pack gave the range when `explicit` is true, so
     /// a scope that hides its names from its children does not apply. In a scope that runs in
     /// the order of the text, code before `from` does not see the name, unless it lies in the
@@ -122,7 +122,7 @@ pub(crate) enum Reach {
 
 /// What the code writes about a name. The type layer follows these facts and nothing else.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Written {
+pub struct Written {
     /// The annotation of a parameter, a variable, or a field.
     pub ty: Option<Span>,
     /// The expressions that the code assigns to the name.
@@ -151,7 +151,7 @@ pub(crate) struct Written {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Decl {
+pub struct Decl {
     pub kind: DeclKind,
     pub body: Option<Span>,
     /// The span that a summary of the declaration covers: the extent, and for a declaration with
@@ -165,7 +165,7 @@ pub(crate) struct Decl {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Import {
+pub struct Import {
     /// The module path as written.
     pub module: String,
     /// The name that `from module import item` takes from the module.
@@ -173,17 +173,19 @@ pub(crate) struct Import {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Binding {
+pub enum Binding {
     Declared(Decl),
     Imported(Import),
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Def {
+pub struct Def {
     pub name: String,
     pub name_span: Span,
     pub extent: Span,
     pub scope: ScopeId,
+    /// 0 is the value namespace, 1 the type namespace, 2 both (an import binding).
+    pub namespace: u8,
     pub reach: Reach,
     pub binding: Binding,
 }
@@ -207,7 +209,7 @@ impl Def {
 
 /// How a reference names its target.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RefKind {
+pub enum RefKind {
     Plain,
     /// The name after a dot, when the object is not known from the text.
     Member,
@@ -231,20 +233,24 @@ pub(crate) enum RefKind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Ref {
+pub struct Ref {
     pub span: Span,
+    /// The name that the reference writes, read by the input side.
+    pub name: String,
+    /// 0 is the value namespace, 1 the type namespace, 2 either.
+    pub namespace: u8,
     pub kind: RefKind,
 }
 
 /// A star import: it can bring every public name of a module.
 #[derive(Clone, Debug)]
-pub(crate) struct Glob {
+pub struct Glob {
     pub module: String,
 }
 
 /// A test that shows the type of a name: inside `range`, the name has the type `ty`.
 #[derive(Clone, Debug)]
-pub(crate) struct Narrow {
+pub struct Narrow {
     pub name: String,
     pub ty: Span,
     pub range: Span,
@@ -252,7 +258,7 @@ pub(crate) struct Narrow {
 
 /// A type parameter of a function or a class: inside `range`, the name stands for its bound.
 #[derive(Clone, Debug)]
-pub(crate) struct TypeParam {
+pub struct TypeParam {
     pub name: String,
     pub bound: Span,
     pub range: Span,
@@ -260,15 +266,31 @@ pub(crate) struct TypeParam {
 
 /// An expression node that a pattern named. Plain names are references, not expressions.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Expr {
-    Attr { head: Span, member: Span },
-    Call { head: Span },
-    Await { head: Span },
-    Index { head: Span, args: Vec<Span> },
-    Wrap { head: Span },
+pub enum Expr {
+    Attr {
+        head: Span,
+        member: Span,
+    },
+    Call {
+        head: Span,
+    },
+    Await {
+        head: Span,
+    },
+    Index {
+        head: Span,
+        args: Vec<Span>,
+    },
+    Wrap {
+        head: Span,
+    },
     Union(Vec<Span>),
     Tuple(Vec<Span>),
-    Str(String),
+    /// A string literal whose content is the span of the code that it holds, when the pack
+    /// parsed that code as embedded facts.
+    Str {
+        content: Span,
+    },
     None,
 }
 
@@ -296,7 +318,7 @@ pub struct FileFacts {
 
 /// A reference that names a base class in the head of a class.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct BaseSite {
+pub struct BaseSite {
     pub class: LocalDef,
     /// The place of the base in the head, from 0.
     pub index: u32,
@@ -306,7 +328,7 @@ pub(crate) struct BaseSite {
 
 /// Lookups that the resolver repeats.
 #[derive(Debug, Default)]
-pub(crate) struct Index {
+pub struct Index {
     pub by_name: HashMap<String, Vec<LocalDef>>,
     pub def_at: HashMap<Span, LocalDef>,
     /// The lexical declarations that are not imports, by the extent of the declaration.
@@ -322,23 +344,23 @@ pub(crate) struct Index {
 }
 
 impl FileFacts {
-    pub(crate) fn def(&self, id: LocalDef) -> &Def {
+    pub fn def(&self, id: LocalDef) -> &Def {
         &self.defs[id.0 as usize]
     }
 
-    pub(crate) fn scope(&self, id: ScopeId) -> &Scope {
+    pub fn scope(&self, id: ScopeId) -> &Scope {
         self.scopes.get(id)
     }
 
-    pub(crate) fn reference(&self, id: RefIndex) -> &Ref {
+    pub fn reference(&self, id: RefIndex) -> &Ref {
         &self.refs[id.0 as usize]
     }
 
-    pub(crate) fn def_ids(&self) -> impl Iterator<Item = LocalDef> + use<> {
+    pub fn def_ids(&self) -> impl Iterator<Item = LocalDef> + use<> {
         (0..self.defs.len() as u32).map(LocalDef)
     }
 
-    pub(crate) fn ref_ids(&self) -> impl Iterator<Item = RefIndex> + use<> {
+    pub fn ref_ids(&self) -> impl Iterator<Item = RefIndex> + use<> {
         (0..self.refs.len() as u32).map(RefIndex)
     }
 
@@ -356,25 +378,30 @@ impl FileFacts {
         self.syntax_error
     }
 
-    pub(crate) fn scope_at(&self, at: u32) -> ScopeId {
+    pub fn scope_at(&self, at: u32) -> ScopeId {
         self.scopes.at(at)
     }
 
     /// The scope that opens at exactly `span`, such as the body of a class.
-    pub(crate) fn scope_of_extent(&self, span: Span) -> Option<ScopeId> {
+    pub fn scope_of_extent(&self, span: Span) -> Option<ScopeId> {
         self.index.scope_by_span.get(&span).copied()
     }
 
     /// The scope and its parents, innermost first.
-    pub(crate) fn scope_chain(&self, from: ScopeId) -> impl Iterator<Item = ScopeId> + '_ {
+    pub fn scope_chain(&self, from: ScopeId) -> impl Iterator<Item = ScopeId> + '_ {
         self.scopes.chain(from)
     }
 
-    pub(crate) fn defs_named(&self, name: &str) -> &[LocalDef] {
+    pub fn defs_named(&self, name: &str) -> &[LocalDef] {
         self.index.by_name.get(name).map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn ref_at(&self, span: Span) -> Option<RefIndex> {
+    pub fn ref_at(&self, span: Span) -> Option<RefIndex> {
         self.index.ref_at.get(&span).copied()
+    }
+
+    /// The name that the facts store for a reference span.
+    pub fn name_at(&self, span: Span) -> Option<&str> {
+        self.ref_at(span).map(|r| self.reference(r).name.as_str())
     }
 }

@@ -23,6 +23,43 @@ pub struct Grammar {
     id: usize,
 }
 
+/// The accepted ABI range of the linked tree-sitter runtime.
+pub const ACCEPTED_ABI_MIN: usize = tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION;
+pub const ACCEPTED_ABI_MAX: usize = tree_sitter::LANGUAGE_VERSION;
+
+/// Why a grammar cannot load in this runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrammarError {
+    pub pack: String,
+    pub grammar: String,
+    pub source: &'static str,
+    pub abi_version: usize,
+    pub accepted_min: usize,
+    pub accepted_max: usize,
+    pub parseable: bool,
+}
+
+impl fmt::Display for GrammarError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "pack {:?} grammar {:?} ({}): ABI version {}; accepted ABI range {}..={}",
+            self.pack,
+            self.grammar,
+            self.source,
+            self.abi_version,
+            self.accepted_min,
+            self.accepted_max
+        )?;
+        if !self.parseable {
+            f.write_str("; the language is not parseable")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for GrammarError {}
+
 impl Grammar {
     /// The grammar of a `tree-sitter-*` crate: `Grammar::new(tree_sitter_x::LANGUAGE)`.
     pub fn new(language: LanguageFn) -> Self {
@@ -31,6 +68,29 @@ impl Grammar {
             language: tree_sitter::Language::from(language),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    /// Check that this runtime accepts the grammar, naming the pack and grammar in the error.
+    pub fn check(
+        &self,
+        pack: &str,
+        grammar: &str,
+        source: &'static str,
+    ) -> Result<(), GrammarError> {
+        let abi_version = self.language.abi_version();
+        let parseable = self.language.is_parseable();
+        if (ACCEPTED_ABI_MIN..=ACCEPTED_ABI_MAX).contains(&abi_version) && parseable {
+            return Ok(());
+        }
+        Err(GrammarError {
+            pack: pack.to_owned(),
+            grammar: grammar.to_owned(),
+            source,
+            abi_version,
+            accepted_min: ACCEPTED_ABI_MIN,
+            accepted_max: ACCEPTED_ABI_MAX,
+            parseable,
+        })
     }
 }
 
@@ -145,16 +205,31 @@ pub struct Query(tree_sitter::Query);
 
 impl Query {
     pub fn compile(grammar: &Grammar, text: &str) -> Result<Self, QueryError> {
-        tree_sitter::Query::new(&grammar.language, text)
-            .map(Self)
-            .map_err(|e| {
-                QueryError(format!(
-                    "line {}, column {}: {}",
-                    e.row + 1,
-                    e.column + 1,
-                    e.message
-                ))
-            })
+        let query = tree_sitter::Query::new(&grammar.language, text).map_err(|e| {
+            QueryError(format!(
+                "line {}, column {}: {}",
+                e.row + 1,
+                e.column + 1,
+                e.message
+            ))
+        })?;
+        for pattern in 0..query.pattern_count() {
+            if let Some(predicate) = query.general_predicates(pattern).first() {
+                return Err(QueryError(format!(
+                    "pattern {}: unknown predicate or directive #{}",
+                    pattern + 1,
+                    predicate.operator
+                )));
+            }
+            if let Some((property, _)) = query.property_predicates(pattern).first() {
+                return Err(QueryError(format!(
+                    "pattern {}: unknown predicate or directive #{}",
+                    pattern + 1,
+                    property.key
+                )));
+            }
+        }
+        Ok(Self(query))
     }
 
     pub fn pattern_count(&self) -> usize {
@@ -208,7 +283,7 @@ impl Query {
         let mut matches = cursor.matches(&self.0, tree.0.root_node(), text.as_bytes());
         while let Some(found) = matches.next() {
             let captures = found
-                .captures
+                .captures()
                 .iter()
                 .map(|c| {
                     (

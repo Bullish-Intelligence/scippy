@@ -66,6 +66,8 @@ pub enum PackError {
     Value(TableError),
     /// The pack names a grammar that the caller did not offer.
     UnknownGrammar(String),
+    /// The grammar that the pack names is rejected by the runtime.
+    Grammar(crate::syntax::GrammarError),
     /// `pack.queries` names a file that the source does not hold.
     MissingQuery(String),
     /// The source holds a query file that `pack.queries` does not name.
@@ -84,6 +86,7 @@ impl fmt::Display for PackError {
             Self::Table(m) => write!(f, "pack.toml: {m}"),
             Self::Value(e) => write!(f, "pack.toml: {e}"),
             Self::UnknownGrammar(g) => write!(f, "no grammar named {g:?}"),
+            Self::Grammar(e) => write!(f, "{e}"),
             Self::MissingQuery(q) => {
                 write!(f, "pack.queries names {q}, which the pack does not hold")
             }
@@ -108,6 +111,12 @@ struct RawPack {
     names: RawNames,
     #[serde(default)]
     types: crate::tables::RawTypes,
+    #[serde(default)]
+    symbols: RawSymbols,
+    #[serde(default)]
+    grammars: std::collections::BTreeMap<String, RawGrammar>,
+    #[serde(default)]
+    namespaces: RawNamespaces,
     paths: Option<crate::tables::RawPaths>,
     targets: Option<crate::tables::RawTargets>,
 }
@@ -117,11 +126,43 @@ struct RawPack {
 struct RawMeta {
     id: String,
     grammar: String,
+    #[serde(default)]
+    tier: Option<u32>,
     extensions: Vec<String>,
     #[serde(default)]
     skip_dirs: Vec<String>,
     queries: Vec<String>,
 }
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNamespaces {
+    #[serde(default)]
+    split_types: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGrammar {
+    #[serde(default, rename = "symbol")]
+    _symbol: Option<String>,
+}
+
+/// The `[symbols]` table of a pack: how each kind of entity maps to a SCIP descriptor style.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolRules {
+    #[serde(default)]
+    pub module: Option<String>,
+    #[serde(default)]
+    pub function: Option<String>,
+    #[serde(default)]
+    pub class: Option<String>,
+    #[serde(default)]
+    pub variable: Option<String>,
+}
+
+type RawSymbols = SymbolRules;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -186,6 +227,8 @@ pub struct Pack {
     pub(crate) queries: Vec<QueryFile>,
     pub(crate) builtins: HashMap<String, DeclKind>,
     pub(crate) types: TypeTable,
+    pub(crate) symbols: SymbolRules,
+    pub(crate) split_types: bool,
     pub(crate) paths: Option<PathTable>,
     pub(crate) targets: Option<Targets>,
 }
@@ -194,11 +237,20 @@ impl Pack {
     pub fn load(source: &PackSource, grammars: &Grammars) -> Result<Self, PackError> {
         let raw: RawPack =
             toml::from_str(&source.table).map_err(|e| PackError::Table(e.to_string()))?;
+        let _declared = (
+            &raw.pack.tier,
+            &raw.grammars,
+            &raw.symbols,
+            &raw.namespaces.split_types,
+        );
         let grammar = grammars
             .0
             .get(&raw.pack.grammar)
             .ok_or_else(|| PackError::UnknownGrammar(raw.pack.grammar.clone()))?
             .clone();
+        grammar
+            .check(&raw.pack.id, &raw.pack.grammar, "compiled-in")
+            .map_err(PackError::Grammar)?;
         let queries = load_queries(&raw.pack.queries, &source.queries, &grammar)?;
         let types = TypeTable::try_from(raw.types).map_err(PackError::Value)?;
         let paths = raw
@@ -219,6 +271,8 @@ impl Pack {
             queries,
             builtins: raw.names.builtins.by_name()?,
             types,
+            symbols: raw.symbols,
+            split_types: raw.namespaces.split_types,
             paths,
             targets,
         };
@@ -228,6 +282,11 @@ impl Pack {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The `[symbols]` table of the pack.
+    pub fn symbols(&self) -> &SymbolRules {
+        &self.symbols
     }
 
     /// What the pack does with the file at `path`, or `None` when it ignores the file.

@@ -111,10 +111,11 @@ impl AnalysisResult {
     pub(crate) fn new(
         documents: &[Document],
         external_symbols: &[SymbolInfo],
-        capture: Capture,
+        mut capture: Capture,
         report: IndexReport,
         context: RunContext,
     ) -> Self {
+        crate::cross_links::resolve(documents, &mut capture, &context.project_root);
         let mut stages = crate::stagelog::StageLog::new();
         let mark = stages.start();
         let stale: std::collections::HashSet<&str> =

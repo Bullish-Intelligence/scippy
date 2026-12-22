@@ -9,13 +9,10 @@ use std::rc::Rc;
 use crate::facts::Expr;
 use crate::inventory::FileId;
 use crate::outcome::DefId;
-use crate::resolver::Resolver;
+use crate::resolver::{QueryKey, QueryValue, Resolver};
 use crate::span::Span;
 use crate::tables::{ClassOrder, Inconsistent};
 use crate::typing::Atom;
-
-/// How deep the search climbs through base classes.
-pub(crate) const MAX_BASE_DEPTH: u32 = 32;
 
 /// A class in an order: a class of the project, or a base that the project does not declare.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -34,43 +31,34 @@ pub(crate) enum Failure {
     TooDeep,
 }
 
-/// The stored order of one class.
-#[derive(Clone)]
-pub(crate) enum Linear {
-    /// The order of the class is in progress. A second visit is a cycle.
-    InProgress,
-    Done(Rc<[Ancestor]>),
-    Failed(Failure),
-}
-
 impl Resolver<'_> {
     /// The order of `class`: the class first, then its bases.
-    pub fn class_order(&self, class: DefId, depth: u32) -> Result<Rc<[Ancestor]>, Failure> {
-        if depth > MAX_BASE_DEPTH {
+    pub fn class_order(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
+        if self.limit_hit() {
             return Err(Failure::TooDeep);
         }
-        match self.orders.borrow().get(&class) {
-            Some(Linear::Done(order)) => return Ok(Rc::clone(order)),
-            Some(Linear::InProgress) => return Err(Failure::NoOrder),
-            Some(Linear::Failed(failure)) => return Err(*failure),
-            None => {}
-        }
-        self.orders.borrow_mut().insert(class, Linear::InProgress);
-        let result = self.compute_order(class, depth);
-        let stored = match &result {
-            Ok(order) => Linear::Done(Rc::clone(order)),
-            Err(failure) => Linear::Failed(*failure),
+        let key = QueryKey::Order(class);
+        let value = self
+            .queries
+            .get(key, QueryValue::Order(Err(Failure::NoOrder)), || {
+                QueryValue::Order(self.compute_order(class))
+            });
+        let QueryValue::Order(result) = value else {
+            unreachable!()
         };
-        self.orders.borrow_mut().insert(class, stored);
-        result
+        if self.limit_hit() {
+            Err(Failure::TooDeep)
+        } else {
+            result
+        }
     }
 
-    fn compute_order(&self, class: DefId, depth: u32) -> Result<Rc<[Ancestor]>, Failure> {
+    fn compute_order(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
         match self.pack.types.class_order {
-            ClassOrder::DepthFirst => self.depth_first(class, depth),
-            ClassOrder::Linear(on_inconsistent) => match self.merge(class, depth) {
+            ClassOrder::DepthFirst => self.depth_first(class),
+            ClassOrder::Linear(on_inconsistent) => match self.merge(class) {
                 Err(Failure::NoOrder) if on_inconsistent == Inconsistent::DepthFirst => {
-                    self.depth_first(class, depth)
+                    self.depth_first(class)
                 }
                 result => result,
             },
@@ -78,12 +66,12 @@ impl Resolver<'_> {
     }
 
     /// The C3 merge of the orders of the bases and the list of the bases.
-    fn merge(&self, class: DefId, depth: u32) -> Result<Rc<[Ancestor]>, Failure> {
-        let bases = self.bases_of(class, depth)?;
+    fn merge(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
+        let bases = self.bases_of(class)?;
         let mut lists: Vec<Vec<Ancestor>> = Vec::new();
         for base in &bases {
             lists.push(match base {
-                Ancestor::Class(c) => self.class_order(*c, depth + 1)?.to_vec(),
+                Ancestor::Class(c) => self.class_order(*c)?.to_vec(),
                 Ancestor::Outside(_) => vec![base.clone()],
             });
         }
@@ -109,14 +97,14 @@ impl Resolver<'_> {
         }
     }
 
-    fn depth_first(&self, class: DefId, depth: u32) -> Result<Rc<[Ancestor]>, Failure> {
+    fn depth_first(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
         let mut out = Vec::new();
-        self.walk(Ancestor::Class(class), depth, &mut out)?;
+        self.walk(Ancestor::Class(class), &mut out)?;
         Ok(out.into())
     }
 
-    fn walk(&self, node: Ancestor, depth: u32, out: &mut Vec<Ancestor>) -> Result<(), Failure> {
-        if depth > MAX_BASE_DEPTH {
+    fn walk(&self, node: Ancestor, out: &mut Vec<Ancestor>) -> Result<(), Failure> {
+        if self.limit_hit() {
             return Err(Failure::TooDeep);
         }
         if out.contains(&node) {
@@ -124,15 +112,18 @@ impl Resolver<'_> {
         }
         out.push(node.clone());
         if let Ancestor::Class(class) = node {
-            for base in self.bases_of(class, depth)? {
-                self.walk(base, depth + 1, out)?;
+            for base in self.bases_of(class)? {
+                self.walk(base, out)?;
             }
         }
         Ok(())
     }
 
     /// The bases that the header of a class names, in order.
-    fn bases_of(&self, class: DefId, depth: u32) -> Result<Vec<Ancestor>, Failure> {
+    fn bases_of(&self, class: DefId) -> Result<Vec<Ancestor>, Failure> {
+        if self.limit_hit() {
+            return Err(Failure::TooDeep);
+        }
         let file = class.file();
         let bases = self
             .def(class)
@@ -143,10 +134,13 @@ impl Resolver<'_> {
             .into_iter()
             .map(|base| {
                 let head = self.base_head(file, base);
-                match self.ty_of_expr(file, head, depth + 1).as_slice() {
+                let ty = self.ty_of_expr(file, head);
+                if self.limit_hit() || ty.contains(&Atom::TooDeep) {
+                    return Err(Failure::TooDeep);
+                }
+                match ty.as_slice() {
                     [Atom::Class(c)] => Ok(Ancestor::Class(*c)),
-                    [Atom::TooDeep] => Err(Failure::TooDeep),
-                    _ => Ok(Ancestor::Outside(self.text(file, head).to_owned())),
+                    _ => Ok(Ancestor::Outside(self.last_name(file, head))),
                 }
             })
             .collect()

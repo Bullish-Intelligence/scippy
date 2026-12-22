@@ -1,5 +1,5 @@
 //! The public API of the identity store: resolve a locator, and add, list, remove, review, accept,
-//! and reject annotations. The design is in `METALAYER_IDENTITY.md`, sections 6 and 8.
+//! and reject annotations.
 //!
 //! Every method reads the identity store only. None reads the facts store.
 

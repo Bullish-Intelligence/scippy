@@ -63,7 +63,7 @@ pub(crate) const DDL_HISTORY: &[(i32, &str)] = &[
     ),
 ];
 
-/// The tables and views. The design is in `METALAYER_SCHEMA.md`, section 3.
+/// The tables and views.
 pub(crate) const DDL: &str = "
 CREATE TABLE root_set (
   id INTEGER PRIMARY KEY CHECK (id = 1),

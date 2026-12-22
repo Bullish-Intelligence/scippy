@@ -4,9 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, analyze};
-use scippy_loci::LociPack;
-use scippy_python::PythonPack;
-use scippy_typescript::TypeScriptPack;
+use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -18,8 +16,8 @@ fn snapshot(root: &Path, configure: impl FnOnce(&mut IndexRequest)) -> AnalysisR
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(root, out.path().join("index.scip"));
     configure(&mut request);
-    PreparedWorkspace::new(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
-        .and_then(|workspace| analyze(&workspace, None))
+    PreparedWorkspace::new(&request, &[&PythonScippyPack])
+        .and_then(|workspace| analyze(&workspace))
         .unwrap()
 }
 
@@ -67,14 +65,4 @@ fn a_broken_pyproject_is_incomplete() {
     let snapshot = snapshot(dir.path(), |_| {});
     assert!(!snapshot.input_complete());
     assert!(has_code(&snapshot, "manifest-error"));
-}
-
-#[test]
-fn a_broken_tsconfig_is_incomplete() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "a.ts", "export const x = 1;\n");
-    write(dir.path(), "tsconfig.json", "{ not json");
-    let snapshot = snapshot(dir.path(), |_| {});
-    assert!(!snapshot.input_complete());
-    assert!(has_code(&snapshot, "support-file-error"));
 }

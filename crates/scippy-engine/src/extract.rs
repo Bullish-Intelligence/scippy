@@ -29,7 +29,7 @@ struct Collector<'a> {
     pack: &'a Pack,
     tree: &'a Tree,
     drafts: Drafts,
-    refs: BTreeMap<Span, RefKind>,
+    refs: BTreeMap<Span, (RefKind, u8)>,
     /// The names of each path of names, by the span of the path.
     paths: BTreeMap<Span, Vec<Span>>,
     /// The texts of strings that hold code.
@@ -84,6 +84,7 @@ impl<'a> Collector<'a> {
                 module: slice(text, m.one(*module)).to_owned(),
             }),
             Rule::Plain(slot) => self.offer(m.one(*slot), RefKind::Plain),
+            Rule::PlainType(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, 1),
             Rule::Member(r) => self.member(r, m),
             Rule::Named { name, callee } => {
                 let kind = RefKind::Named {
@@ -177,7 +178,10 @@ impl<'a> Collector<'a> {
 
     /// The rules that read names. Code in a string declares nothing.
     fn take_reading(&mut self, rule: &Rule, m: &Match, text: &str) {
-        if matches!(rule, Rule::Plain(_) | Rule::Member(_) | Rule::Expr(_)) {
+        if matches!(
+            rule,
+            Rule::Plain(_) | Rule::PlainType(_) | Rule::Member(_) | Rule::Expr(_)
+        ) {
             self.take(rule, m, text);
         }
     }
@@ -239,15 +243,19 @@ impl<'a> Collector<'a> {
     }
 
     fn offer(&mut self, span: Span, kind: RefKind) {
+        self.offer_ns(span, kind, 0);
+    }
+
+    fn offer_ns(&mut self, span: Span, kind: RefKind, namespace: u8) {
         match self.refs.get(&span) {
-            Some(old) if rank(old) >= rank(&kind) => {}
+            Some((old, _)) if rank(old) >= rank(&kind) => {}
             _ => {
-                self.refs.insert(span, kind);
+                self.refs.insert(span, (kind, namespace));
             }
         }
     }
 
-    fn expression(&mut self, rule: &ExprRule, m: &Match, text: &str) {
+    fn expression(&mut self, rule: &ExprRule, m: &Match, _text: &str) {
         let args = |slot: &Option<crate::syntax::Slot>| -> Vec<Span> {
             slot.iter().flat_map(|s| m.all(*s)).collect()
         };
@@ -279,9 +287,7 @@ impl<'a> Collector<'a> {
             ),
             ExprRule::Union { whole, args: a } => (*whole, Expr::Union(args(a))),
             ExprRule::Tuple { whole, args: a } => (*whole, Expr::Tuple(args(a))),
-            ExprRule::Str { whole, text: t } => {
-                (*whole, Expr::Str(slice(text, m.one(*t)).to_owned()))
-            }
+            ExprRule::Str { whole, text: t } => (*whole, Expr::Str { content: m.one(*t) }),
             ExprRule::None { whole } => (*whole, Expr::None),
         };
         match self.drafts.exprs.get_mut(&m.one(whole)) {
@@ -301,7 +307,12 @@ impl<'a> Collector<'a> {
         self.drafts.refs = self
             .refs
             .into_iter()
-            .map(|(span, kind)| Ref { span, kind })
+            .map(|(span, (kind, namespace))| Ref {
+                span,
+                name: String::new(),
+                namespace,
+                kind,
+            })
             .collect();
         self.drafts
     }

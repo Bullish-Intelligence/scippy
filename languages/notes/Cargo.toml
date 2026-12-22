@@ -1,0 +1,12 @@
+[package]
+name = "scippy-notes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+scippy-core = { path = "../../crates/scippy-core" }
+scippy-model = { path = "../../crates/scippy-model" }

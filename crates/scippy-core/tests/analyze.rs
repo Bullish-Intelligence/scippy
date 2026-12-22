@@ -33,7 +33,7 @@ fn project() -> (tempfile::TempDir, IndexRequest) {
 fn analysis_writes_no_file() {
     let (_dir, request) = project();
     let workspace = PreparedWorkspace::new(&request, &[&StubPack]).unwrap();
-    let result = analyze(&workspace, None).unwrap();
+    let result = analyze(&workspace).unwrap();
     assert!(!request.output.exists());
     assert_eq!(result.report().files_discovered, 1);
 }
@@ -43,7 +43,7 @@ fn a_result_with_lost_input_is_still_a_result() {
     // The stub pack has no engine, so its file is skipped. That is lost input.
     let (_dir, request) = project();
     let workspace = PreparedWorkspace::new(&request, &[&StubPack]).unwrap();
-    let result = analyze(&workspace, None).unwrap();
+    let result = analyze(&workspace).unwrap();
     assert!(!result.input_complete());
     assert!(result.analysis_exact());
     assert_eq!(result.lost_files().len(), 1);
@@ -54,8 +54,8 @@ fn a_result_with_lost_input_is_still_a_result() {
 fn the_flags_follow_the_content_and_the_report_stays_out_of_equality() {
     let (_dir, request) = project();
     let workspace = PreparedWorkspace::new(&request, &[&StubPack]).unwrap();
-    let first = analyze(&workspace, None).unwrap();
-    let second = analyze(&workspace, None).unwrap();
+    let first = analyze(&workspace).unwrap();
+    let second = analyze(&workspace).unwrap();
     assert!(first == second);
     // Counters and timings never enter the equality.
     assert_eq!(first.report().files_indexed, second.report().files_indexed);

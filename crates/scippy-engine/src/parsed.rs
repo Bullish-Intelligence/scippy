@@ -69,6 +69,25 @@ impl fmt::Display for NoTree {
 
 impl std::error::Error for NoTree {}
 
+/// The number of hand-written fact sets does not match the files of the inventory.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FactCount {
+    pub expected: usize,
+    pub got: usize,
+}
+
+impl fmt::Display for FactCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the inventory has {} files but {} fact sets",
+            self.expected, self.got
+        )
+    }
+}
+
+impl std::error::Error for FactCount {}
+
 /// Every file of an inventory, parsed. The files are in the order of the inventory, so the
 /// file of an id is at the place of the id.
 pub struct ParsedFiles<'a> {
@@ -117,7 +136,7 @@ impl Inventory {
         let drafts = extract(pack, &tree, &text);
         Ok(ParsedFile {
             id,
-            facts: assemble(&text, drafts, &tree),
+            facts: assemble(&text, drafts, &tree, pack.split_types),
             text,
             sha256: source.sha256().to_owned(),
             origin,
@@ -146,6 +165,32 @@ fn repaired(
 }
 
 impl<'a> ParsedFiles<'a> {
+    /// Build parsed files from facts that a pack or a hand-written producer made without the
+    /// syntax runtime. There must be one fact set for each file of the inventory, in its order.
+    pub fn from_facts(inventory: &'a Inventory, facts: Vec<FileFacts>) -> Result<Self, FactCount> {
+        if facts.len() != inventory.len() {
+            return Err(FactCount {
+                expected: inventory.len(),
+                got: facts.len(),
+            });
+        }
+        let files = inventory
+            .ids()
+            .zip(facts)
+            .map(|(id, facts)| {
+                let source = inventory.file(id);
+                ParsedFile {
+                    id,
+                    text: std::sync::Arc::clone(source.text()),
+                    sha256: source.sha256().to_owned(),
+                    origin: Origin::AsRead,
+                    facts,
+                }
+            })
+            .collect();
+        Ok(Self { inventory, files })
+    }
+
     pub fn inventory(&self) -> &'a Inventory {
         self.inventory
     }

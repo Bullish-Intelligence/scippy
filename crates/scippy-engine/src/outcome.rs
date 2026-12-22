@@ -30,6 +30,7 @@ pub(crate) struct Site<'a> {
     pub id: DefId,
     pub scope: ScopeId,
     pub name: &'a str,
+    pub namespace: u8,
 }
 
 /// Sites that are not the declarations of one name in one scope of one file.
@@ -49,7 +50,10 @@ impl Entity {
     pub(crate) fn new(sites: &[Site<'_>]) -> Result<Self, NotOneEntity> {
         let first = sites.first().ok_or(NotOneEntity)?;
         let alike = |s: &Site<'_>| {
-            s.id.file == first.id.file && s.scope == first.scope && s.name == first.name
+            s.id.file == first.id.file
+                && s.scope == first.scope
+                && s.name == first.name
+                && s.namespace == first.namespace
         };
         if !sites.iter().all(alike) {
             return Err(NotOneEntity);
@@ -62,10 +66,10 @@ impl Entity {
 
     /// The entities of these sites: one for each file, scope, and name.
     pub(crate) fn group(sites: &[Site<'_>]) -> Vec<Self> {
-        let mut parts: BTreeMap<(FileId, ScopeId, &str), Vec<Site<'_>>> = BTreeMap::new();
+        let mut parts: BTreeMap<(FileId, ScopeId, &str, u8), Vec<Site<'_>>> = BTreeMap::new();
         for site in sites {
             parts
-                .entry((site.id.file, site.scope, site.name))
+                .entry((site.id.file, site.scope, site.name, site.namespace))
                 .or_default()
                 .push(*site);
         }
@@ -184,8 +188,8 @@ pub enum Reason {
     /// A parameter that collects the extra keyword arguments takes the named argument. The
     /// argument has no parameter of its own.
     KeywordCollected,
-    /// The name comes round to itself through imports.
-    ImportCycle,
+    /// A pure alias cycle reaches no target.
+    Cyclic,
     /// A chain of written types or of base classes is longer than the engine follows.
     TooDeep,
 }
@@ -211,7 +215,7 @@ impl Reason {
             Self::KeywordNotAParameter => "keyword-not-a-parameter",
             Self::CalleeUnknown => "callee-unknown",
             Self::KeywordCollected => "keyword-collected",
-            Self::ImportCycle => "import-cycle",
+            Self::Cyclic => "cyclic",
             Self::TooDeep => "too-deep",
         }
     }

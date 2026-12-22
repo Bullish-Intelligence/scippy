@@ -24,9 +24,6 @@ use crate::extract::BodyDigests;
 use crate::identity::{Descriptor, Package};
 use crate::project::{ExtraFile, InputLimits, ProjectFile};
 
-/// The name that the rules use for the builtins file.
-pub(crate) const BUILTINS_NAME: &str = "<builtins>";
-
 /// How far a symbol is visible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
@@ -79,9 +76,6 @@ pub trait ProjectModel: Send + Sync {
     fn package(&self) -> Option<Package> {
         None
     }
-
-    /// Global variables for the binding rules of one file, for example the import root.
-    fn resolver_globals(&self, path: &ProjectRelativePath) -> Vec<(String, String)>;
 
     /// Name the file that shadows this file, when the language lets another file win.
     ///
@@ -199,141 +193,6 @@ pub struct Manifest {
     pub aliases: Vec<(String, String)>,
 }
 
-/// A project file that is not source code and still shapes name resolution.
-///
-/// `tsconfig.json` is an example: it maps module names to directories. The analyzer adds
-/// nodes to the stack graph for the file. The binding rules never parse it.
-pub struct SupportFile {
-    /// The project-relative path of the file. It becomes the file name in the graph.
-    pub path: ProjectRelativePath,
-    pub source: String,
-    pub analyzer: Box<dyn tree_sitter_stack_graphs::FileAnalyzer>,
-}
-
-/// A syntax variant of a language that needs its own grammar and its own binding rules.
-///
-/// TypeScript and TSX are an example: one language, two grammars. All files of one pack share
-/// one stack graph, so a file of one dialect can import a file of another dialect.
-pub struct Dialect {
-    pub grammar: tree_sitter::Language,
-    /// Where the rules come from. It appears in messages only.
-    pub tsg_path: &'static str,
-    /// The `.tsg` stack graph rules of the dialect.
-    pub tsg_source: &'static str,
-    /// Query patterns for this dialect only. The core appends them to the query of the pack.
-    /// A pattern can name nodes that only this grammar has. Use an empty string for none.
-    pub query: &'static str,
-}
-
-/// The assets that the resolver needs to compile a language.
-pub struct BindingRules {
-    /// Where the rules come from. It appears in messages only.
-    pub tsg_path: &'static str,
-    /// The `.tsg` stack graph rules.
-    pub tsg_source: &'static str,
-    /// The builtins source, when the language has one.
-    pub builtins: Option<Builtins>,
-    /// More external assets, such as the stub modules of the standard library.
-    /// The resolver builds each one as a file of its own, next to the builtins.
-    pub assets: Vec<ExternalAsset>,
-    /// Ask the stitcher for shadow aware similar path detection. Set it when the rules need
-    /// it, as the Python rules do. The resolver sets it for the indexing step and for the
-    /// resolution step. Without it, a name can lose a binding.
-    pub shadow_aware_similar_paths: bool,
-    /// The graphs of the external assets, built ahead of time by [`prebuild_assets`]. A pack
-    /// that builds them in a build script sets this to the bytes of the result. The engine
-    /// loads them instead of building them. It checks that they match the rules above, and it
-    /// builds the assets itself when they do not.
-    ///
-    /// [`prebuild_assets`]: crate::prebuild_assets
-    pub prebuilt_assets: Option<&'static [u8]>,
-}
-
-impl BindingRules {
-    /// Every external asset: the builtins first, then the other assets.
-    pub(crate) fn external_assets(&self) -> Vec<ExternalAsset> {
-        let builtins = self.builtins.iter().map(|b| ExternalAsset {
-            name: BUILTINS_NAME.to_string(),
-            path: b.path,
-            source: b.source,
-            globals: Vec::new(),
-        });
-        builtins.chain(self.assets.iter().cloned()).collect()
-    }
-}
-
-/// A source file that the pack supplies and the project does not own.
-///
-/// The resolver builds it as a file named `name`, with the global `FILE_PATH` set to `name`
-/// and the globals of the asset. A reference that ends in it resolves to an external symbol,
-/// when the project model gives the declaration an [`ExternalIdentity`].
-/// The model receives `name` as the `asset` argument.
-#[derive(Clone, Debug)]
-pub struct ExternalAsset {
-    /// The file name in the graph. It cannot collide with a project path.
-    pub name: String,
-    /// Where the source comes from. It appears in messages only.
-    pub path: &'static str,
-    pub source: &'static str,
-    /// Globals for the binding rules, besides `FILE_PATH`.
-    pub globals: Vec<(String, String)>,
-}
-
-/// A source file that defines the names every file can see.
-///
-/// It is an external asset. The reconciler resolves a reference that ends in it to an external
-/// symbol, when the project model gives the declaration an [`ExternalIdentity`].
-pub struct Builtins {
-    pub path: &'static str,
-    pub source: &'static str,
-}
-
-/// The Tree-sitter query of a pack.
-///
-/// A match with `@name` and `@definition.<kind>` is a declaration. `@name` marks the identifier.
-/// `@definition.<kind>` marks the whole declaration. A match with `@import` marks an identifier
-/// that names an imported symbol. A match with `@member` marks an identifier that names a member
-/// of a value, such as the `x` in `a.x`. The path of such a reference passes the definition of the
-/// object, so the reconciler uses a weaker nearest-binding rule for it.
-///
-/// A match with `@anchor` marks a node in a declaration match. Its span is a second anchor of the
-/// declaration. Use it when the binding rules end a path at a node other than the identifier,
-/// for example the whole statement of a default export.
-///
-/// A match with `@alias.name` and `@alias.target` marks a binding name and a node. The binding
-/// name takes the target of the reference at the span of the node. For `import * as ns from "m"`,
-/// the name is `ns` and the node is the string `"m"`. A reference that ends at `ns` then names the
-/// module. The name gets a reference occurrence of its own. A match with `@hidden` marks a node
-/// whose reference gets no occurrence, for example a reference that the binding rules anchor at a
-/// whole statement.
-///
-/// A match with `@scope` marks a node that holds declarations and has no name, such as an arrow
-/// function. The chain of scopes of a declaration inside it has a function entry. Its name is
-/// `@` and the byte offset of the start of the node, for example `@120`. No identifier has such a
-/// name, and no two nodes of a document share it. The pack decides what the scope means for the
-/// declarations inside.
-///
-/// A match with `@module` marks the root node of a document. The binding rules define the module
-/// at the start of that node, with an empty span. The core joins the module declaration to that
-/// span.
-///
-/// A match with `@supertype` marks an identifier that names a supertype in the header of a
-/// class, such as a base class. The core resolves it like a reference. When it names a class of
-/// the project, a method of the subclass that has the name of a method of the supertype overrides
-/// that method.
-///
-/// A match with `@supertype.arguments` on the same node says that the header entry of the
-/// supertype gives type arguments, such as `Base[T]`. [`Analysis::omitted_supertypes`] reads it.
-///
-/// A match with `@own.member` and `@own.object` marks a member and its object. The member is a
-/// member of the own object of a method when [`Analysis::receiver_spans`] lists the span of the
-/// object.
-///
-/// Other captures are ignored.
-pub struct ExtractionSpec {
-    pub query: &'static str,
-}
-
 /// A language pack. The CLI registers packs in a static list.
 ///
 /// Every pack routes files. A pack that also gives an [`Engine`] gets real indexing.
@@ -351,15 +210,10 @@ pub trait LanguagePack: Send + Sync {
     fn scip_language(&self) -> &'static str;
     /// Return true when this pack owns the file. `path` is the file name only.
     fn accepts(&self, path: &Path) -> bool;
-    /// The Stack Graphs analysis assets. `None` when the pack does not use that engine.
-    fn analysis(&self) -> Option<&dyn Analysis> {
-        None
-    }
     /// The engine that indexes the files of this pack. `None` when the pack does not support
-    /// indexing yet. The default is the Stack Graphs engine, when [`LanguagePack::analysis`]
-    /// gives assets.
+    /// indexing yet.
     fn engine(&self) -> Option<Engine<'_>> {
-        self.analysis().map(Engine::StackGraphs)
+        None
     }
     /// Say whether the pack takes part in an indexing run for the project at `root`.
     /// A pack that is not enabled claims no file. The default is yes.
@@ -541,10 +395,8 @@ pub struct WalkRules {
     pub hidden: Option<Box<dyn Fn(&str) -> bool + Send + Sync>>,
 }
 
-/// The engine that turns the files of a pack into bindings.
+/// The engine that turns the files of a pack into facts.
 pub enum Engine<'a> {
-    /// A Tree-sitter grammar, Stack Graphs rules, and a query. The resolver is a graph search.
-    StackGraphs(&'a dyn Analysis),
     /// The pack reads its own files and resolves its own references.
     /// It returns declarations and the targets of each reference. The core still joins the
     /// targets to declarations, assigns identities, and writes the index.
@@ -823,107 +675,4 @@ pub enum Redeclaration {
     /// declarations. A supertype that is the class itself names the earlier declaration, and
     /// the core drops it. Python works this way.
     First,
-}
-
-/// What a pack supplies so that the core can extract, resolve, and identify.
-pub trait Analysis: Send + Sync {
-    /// Return a key for all runtime inputs that affect the file graph.
-    /// The executable, source, path, dialect, and resolver globals are already included.
-    /// Return `None` when the pack cannot supply a complete key.
-    fn graph_cache_key(&self) -> Option<String> {
-        None
-    }
-    /// The Tree-sitter grammar.
-    fn grammar(&self) -> tree_sitter::Language;
-    /// The rules of the resolver.
-    fn binding_rules(&self) -> BindingRules;
-    /// The query that finds declarations and import sites.
-    fn extraction_spec(&self) -> ExtractionSpec;
-    /// The package identity that a project without a manifest uses.
-    fn default_package(&self) -> Package;
-    /// The byte spans of the receiver expressions in a document.
-    ///
-    /// A receiver expression denotes the object that a method acts on, such as `self` in
-    /// `self.x`. The core treats a member of such an expression as a member of the own object of
-    /// the enclosing class. The query marks the member and its object with `@own.member` and
-    /// `@own.object`. The member is a member of the own object when the span of its object is in
-    /// this list. `tree` is the syntax tree of `source`. The default is no receiver.
-    fn receiver_spans(&self, tree: &tree_sitter::Tree, source: &str) -> Vec<(u32, u32)> {
-        let _ = (tree, source);
-        Vec::new()
-    }
-    /// What the core does with a class that has no C3 method resolution order.
-    fn hierarchy_failure(&self) -> HierarchyFailure;
-    /// What the core does with two class declarations that have one symbol. The default merges
-    /// their supertypes.
-    fn redeclaration(&self) -> Redeclaration {
-        Redeclaration::Merge
-    }
-    /// The supertypes of a class header that the runtime of the language leaves out of the base
-    /// list when it builds the class. The core leaves them out of the method resolution order of
-    /// the class. It still records the inheritance edge. `header` lists the supertypes that the
-    /// core resolved, in header order. Return the indexes of the supertypes to leave out. The
-    /// default leaves out none.
-    fn omitted_supertypes(&self, header: &[HeaderSupertype<'_>]) -> Vec<usize> {
-        let _ = header;
-        Vec::new()
-    }
-    /// The file name of the manifest that the project model reads, such as `pyproject.toml`.
-    /// The core reads it in the project root and in each shard. The default is none.
-    fn manifest_name(&self) -> Option<&'static str> {
-        None
-    }
-    /// Build the project model from all files that the pack owns.
-    /// `root` is the project root. A pack can read its manifest files there.
-    /// `manifests` holds each manifest that [`Analysis::manifest_name`] names and the core found.
-    fn project_model(
-        &self,
-        root: &Path,
-        files: &[ProjectRelativePath],
-        manifests: &[Manifest],
-    ) -> Box<dyn ProjectModel>;
-    /// Report input that the pack cannot use, such as a manifest that does not parse.
-    /// Each problem has a diagnostic and the loss that it causes. `root` is the project root.
-    /// `manifests` holds each manifest that the core read. The default reports nothing.
-    fn input_problems(
-        &self,
-        root: &Path,
-        files: &[ProjectRelativePath],
-        manifests: &[Manifest],
-    ) -> Vec<InputProblem> {
-        let _ = (root, files, manifests);
-        Vec::new()
-    }
-    /// Repair source text that the grammar rejects but the language accepts.
-    ///
-    /// The core calls this for a file that has a syntax error. The pack returns the text with
-    /// the offending syntax blanked out, or `None`. The repaired text must have the same length
-    /// in bytes and the same line breaks, so that every position stays valid.
-    /// The core parses the repaired text. If it still has an error, the core skips the file.
-    /// The default repairs nothing.
-    fn repair_syntax(&self, source: &str) -> Option<String> {
-        let _ = source;
-        None
-    }
-    /// The support files of the project, such as its configuration. The default is none.
-    /// `root` is the project root. `files` lists the source files that the pack owns.
-    /// The core adds each support file to the stack graph after the source files.
-    fn support_files(&self, root: &Path, files: &[ProjectRelativePath]) -> Vec<SupportFile> {
-        let _ = (root, files);
-        Vec::new()
-    }
-    /// The dialects after the primary one. The primary dialect is the one that
-    /// [`Analysis::grammar`] and [`Analysis::binding_rules`] give. It has the number 0.
-    /// The dialect `extra_dialects()[i]` has the number `i + 1`.
-    /// The query of the pack, the builtins, and the other assets are the same for every dialect.
-    /// A dialect can add query patterns of its own.
-    /// The default is no other dialect.
-    fn extra_dialects(&self) -> Vec<Dialect> {
-        Vec::new()
-    }
-    /// The number of the dialect of a file. The default is the primary dialect.
-    fn dialect_of(&self, path: &ProjectRelativePath) -> usize {
-        let _ = path;
-        0
-    }
 }

@@ -10,7 +10,7 @@ use crate::outcome::{DefId, Entity, Outcome, Outside, Reason, Route, Target};
 use crate::paths::Located;
 use crate::resolver::{Answer, Resolver};
 use crate::span::Span;
-use crate::typing::{Atom, MAX_TYPE_DEPTH, Ty};
+use crate::typing::{Atom, Ty};
 
 /// What a function does with a keyword argument.
 enum Parameter {
@@ -29,23 +29,34 @@ enum Chain {
 }
 
 impl Resolver<'_> {
-    /// The one outcome of a reference.
-    pub fn resolve_reference(&self, file: FileId, reference: RefIndex, depth: u32) -> Answer {
-        if depth > MAX_TYPE_DEPTH {
+    /// The one outcome of a reference. The budget is fresh for one top-level reference.
+    pub fn resolve_reference(&self, file: FileId, reference: RefIndex) -> Answer {
+        self.begin_reference();
+        let answer = self.resolve_reference_inner(file, reference);
+        if self.limit_hit() {
+            self.clear_after_limit();
+            Answer::unresolved(Reason::TooDeep)
+        } else {
+            answer
+        }
+    }
+
+    pub(crate) fn resolve_reference_inner(&self, file: FileId, reference: RefIndex) -> Answer {
+        if self.limit_hit() {
             return Answer::unresolved(Reason::TooDeep);
         }
         let facts = self.facts(file);
         let r = facts.reference(reference);
-        let name = self.text(file, r.span);
+        let name = r.name.as_str();
         match &r.kind {
-            RefKind::Plain => self.plain(file, name, r.span.start),
+            RefKind::Plain => self.plain_ns(file, name, r.span.start, r.namespace),
             RefKind::Member => Answer::unresolved(Reason::NoObject),
             RefKind::PathSegment { prefix } => self.path_segment(file, prefix),
-            RefKind::Named { callee } => self.keyword(file, name, *callee, depth),
-            RefKind::ImportName { binding } => self.import_name(file, *binding),
+            RefKind::Named { callee } => self.keyword(file, name, *callee),
+            RefKind::ImportName { binding } => self.import_name(file, *binding, r.namespace),
             RefKind::Qualified { object, .. } => {
-                let object_ty = self.ty_of_expr(file, *object, depth + 1);
-                self.member_of(file, &object_ty, name, depth)
+                let object_ty = self.ty_of_expr(file, *object);
+                self.member_of(file, &object_ty, name)
             }
         }
     }
@@ -62,8 +73,8 @@ impl Resolver<'_> {
         }
     }
 
-    fn import_name(&self, file: FileId, binding: LocalDef) -> Answer {
-        match self.follow(Self::id(file, binding)) {
+    fn import_name(&self, file: FileId, binding: LocalDef, namespace: u8) -> Answer {
+        match self.follow_ns(Self::id(file, binding), namespace) {
             Outcome::Resolved(Target::Module(unit)) => {
                 Answer::target(Target::Module(unit), Route::Module)
             }
@@ -72,7 +83,7 @@ impl Resolver<'_> {
     }
 
     /// The declarations that a member name denotes on the type of its object.
-    fn member_of(&self, file: FileId, object: &Ty, name: &str, depth: u32) -> Answer {
+    fn member_of(&self, file: FileId, object: &Ty, name: &str) -> Answer {
         if let [Atom::Module(unit)] = object.as_slice() {
             return self.module_member(*unit, name);
         }
@@ -95,7 +106,7 @@ impl Resolver<'_> {
                     } else {
                         Search::OwnAndBases
                     };
-                    match self.class_members(*class, name, search, depth) {
+                    match self.class_members(*class, name, search) {
                         Lookup::Found(sites) => groups.extend(self.entities(&sites)),
                         Lookup::Poison => {
                             return Answer::unresolved(Reason::MemberMayBeInExternalBase);
@@ -143,10 +154,10 @@ impl Resolver<'_> {
     }
 
     /// A named argument: the parameter of that name in what the call calls.
-    fn keyword(&self, file: FileId, name: &str, callee: Span, depth: u32) -> Answer {
+    fn keyword(&self, file: FileId, name: &str, callee: Span) -> Answer {
         let mut groups: Vec<Entity> = Vec::new();
         let mut limit = None;
-        let callee_ty = self.ty_of_expr(file, callee, depth + 1);
+        let callee_ty = self.ty_of_expr(file, callee);
         if callee_ty.contains(&Atom::TooDeep) {
             return Answer::unresolved(Reason::TooDeep);
         }
@@ -167,7 +178,7 @@ impl Resolver<'_> {
                     Parameter::Collected => limit = Some(Reason::KeywordCollected),
                     Parameter::Absent => {}
                 },
-                Atom::Class(class) => match self.class_keyword(class, name, depth) {
+                Atom::Class(class) => match self.class_keyword(class, name) {
                     Ok(found) => groups.extend(found),
                     Err(reason) => limit = Some(reason),
                 },
@@ -222,14 +233,14 @@ impl Resolver<'_> {
 
     /// The keywords of a call of a class name the parameters of its constructor. A class with
     /// no constructor in a known chain takes keywords for its fields.
-    fn class_keyword(&self, class: DefId, name: &str, depth: u32) -> Result<Vec<Entity>, Reason> {
+    fn class_keyword(&self, class: DefId, name: &str) -> Result<Vec<Entity>, Reason> {
         let Some(constructor) = self.pack.types.constructor.as_deref() else {
             return Ok(Vec::new());
         };
-        match self.class_members(class, constructor, Search::OwnAndBases, depth + 1) {
+        match self.class_members(class, constructor, Search::OwnAndBases) {
             Lookup::Found(found) => self.constructor_keyword(&found, name),
-            Lookup::Missing => self.fields_named(class, name, Chain::Known, depth),
-            Lookup::Poison => match self.fields_named(class, name, Chain::Open, depth)? {
+            Lookup::Missing => self.fields_named(class, name, Chain::Known),
+            Lookup::Poison => match self.fields_named(class, name, Chain::Open)? {
                 fields if fields.is_empty() => Err(Reason::CalleeUnknown),
                 fields => Ok(fields),
             },
@@ -261,14 +272,8 @@ impl Resolver<'_> {
     }
 
     /// Fields that a keyword can name. Behind an external base, only a written field counts.
-    fn fields_named(
-        &self,
-        class: DefId,
-        name: &str,
-        chain: Chain,
-        depth: u32,
-    ) -> Result<Vec<Entity>, Reason> {
-        let found = match self.class_members(class, name, Search::OwnAndBases, depth + 1) {
+    fn fields_named(&self, class: DefId, name: &str, chain: Chain) -> Result<Vec<Entity>, Reason> {
+        let found = match self.class_members(class, name, Search::OwnAndBases) {
             Lookup::Found(found) => found,
             Lookup::TooDeep => return Err(Reason::TooDeep),
             Lookup::NoOrder => return Err(Reason::NoClassOrder),

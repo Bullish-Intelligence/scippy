@@ -1,0 +1,22 @@
+[package]
+name = "scippy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "scippy"
+path = "src/lib.rs"
+
+[dependencies]
+scippy-model = { path = "../scippy-model" }
+scippy-engine = { path = "../scippy-engine" }
+scippy-core = { path = "../scippy-core" }
+scippy-scip = { path = "../scippy-scip" }
+scippy-store = { path = "../scippy-store" }
+scippy-python = { path = "../../languages/python" }
+scippy-notes = { path = "../../languages/notes" }
+scippy-rust = { path = "../../languages/rust" }
+
+[dev-dependencies]
+tempfile.workspace = true

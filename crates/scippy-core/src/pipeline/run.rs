@@ -4,11 +4,8 @@ use super::finish::lose;
 use super::inputs::{ManifestTexts, SupportInputs, read_support_inputs};
 use super::merge::{Merged, in_registry_order, merge_outputs};
 use super::native::index_native_pack;
-use super::stack::index_pack;
-use super::{PackOutput, PackRoute, PackRun, Services, prepare_packs, run_limits};
+use super::{PackOutput, PackRoute, PackRun, prepare_packs, run_limits};
 use crate::IndexRequest;
-use crate::bindings::ResolveMemo;
-use crate::cache::CacheGate;
 use crate::emit::Document;
 use crate::error::ScippyError;
 use crate::language::{DependencyAlias, Engine, LanguagePack, PreparedPack};
@@ -25,7 +22,6 @@ use scippy_model::{
 };
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 
 /// The prepared packs, the discovered files, and the captured support inputs of one project.
 ///
@@ -88,7 +84,6 @@ impl<'a> PreparedWorkspace<'a> {
             .map(|(p, prepared)| PackRoute {
                 pack: *p,
                 rules: prepared.walk_rules(),
-                mode,
             })
             .collect();
         let routers: Vec<&dyn Router> = routes.iter().map(|r| r as &dyn Router).collect();
@@ -176,18 +171,13 @@ impl<'a> PreparedWorkspace<'a> {
 /// Analyze the workspace: index each pack and merge the results into one [`AnalysisResult`].
 ///
 /// The result exists also when the run lost input. Strictness is a separate decision of the
-/// caller. An error that prevents a meaningful result stays an error. `memo` is the resolve
-/// memo of a [`Session`](crate::Session). A plain run passes `None`.
+/// caller. An error that prevents a meaningful result stays an error.
 ///
 /// The function writes no output file. A run that names a trace file keeps the trace lines in
 /// the result. [`AnalysisResult::write_trace`] writes them: call it after the strictness check
-/// passes, so that a refused run writes no file. The graph cache and the stored memo are caches,
-/// not output: a refused run can update them.
-pub fn analyze(
-    workspace: &PreparedWorkspace<'_>,
-    memo: Option<&ResolveMemo>,
-) -> Result<AnalysisResult, ScippyError> {
-    let Collected { mut result, trace } = collect(workspace, memo)?;
+/// passes, so that a refused run writes no file.
+pub fn analyze(workspace: &PreparedWorkspace<'_>) -> Result<AnalysisResult, ScippyError> {
+    let Collected { mut result, trace } = collect(workspace)?;
     result.keep_trace(workspace.request.trace.clone(), trace);
     Ok(result)
 }
@@ -200,52 +190,10 @@ struct Collected {
 }
 
 /// Index each pack of the workspace, and merge the results.
-fn collect(
-    workspace: &PreparedWorkspace<'_>,
-    memo: Option<&ResolveMemo>,
-) -> Result<Collected, ScippyError> {
+fn collect(workspace: &PreparedWorkspace<'_>) -> Result<Collected, ScippyError> {
     let mut capture = Capture::default();
     let mut stages = StageLog::new();
-    // The memo of a session reaches the stack-graphs path through the request.
-    let with_session;
-    let request = match memo {
-        Some(memo) => {
-            with_session = IndexRequest {
-                memo: Some(memo.clone()),
-                ..workspace.request.clone()
-            };
-            &with_session
-        }
-        None => &workspace.request,
-    };
-    // A run with a graph cache keeps the resolve memo in the cache file. It is the same memo
-    // as the memo of a session, so the output does not change. The run makes it once, and the
-    // packs share it through the request.
-    let stored_memo = request
-        .memo
-        .is_none()
-        .then(|| ResolveMemo::persistent_for(request))
-        .flatten();
-    let with_stored;
-    let request = match &stored_memo {
-        Some(memo) => {
-            with_stored = IndexRequest {
-                memo: Some(memo.clone()),
-                ..request.clone()
-            };
-            &with_stored
-        }
-        None => request,
-    };
-    let services = Services {
-        cache: Arc::new(CacheGate::new(
-            request.graph_cache.as_deref(),
-            &request.root,
-            request.graph_cache_timeout,
-            request.graph_cache_max_bytes,
-        )),
-        stored_memo,
-    };
+    let request = &workspace.request;
     let mode = request.root_mode;
     let languages = &workspace.languages[..];
     let prepared: Vec<&dyn PreparedPack> = workspace.prepared.iter().map(|p| &**p).collect();
@@ -274,59 +222,20 @@ fn collect(
     report.losses.extend(extra_losses.iter().cloned());
     let mut trace = Vec::new();
 
-    // The stack-graphs packs run one after another on this thread, under the memory budget. With
-    // two jobs or more, the native packs run one after another on one extra thread beside them.
-    // A native pack reads the project files and the file lists of the discovery. It reads nothing
-    // that another pack makes. Each pack writes its own output. The run merges the outputs in
-    // registry order, so the order of completion does not reach the result.
     let lane = Lane {
         languages,
         prepared: &prepared,
         found,
         shards,
-        extra_files,
         aliases,
         manifests,
         store,
         request,
-        services: &services,
     };
-    let beside: Vec<usize> = if request.jobs < 2 {
-        Vec::new()
-    } else {
-        (0..languages.len())
-            .filter(|&i| lane.is_native(i) && lane.has_files(i))
-            .collect()
-    };
+    let all: Vec<usize> = (0..languages.len()).collect();
     let packs_mark = stages.start();
-    let mut results: PackResults = Vec::new();
-    std::thread::scope(|scope| {
-        let handle = if beside.is_empty() {
-            None
-        } else {
-            std::thread::Builder::new()
-                .name("scippy-native-pack".to_owned())
-                .stack_size(crate::schedule::WORKER_STACK_BYTES)
-                .spawn_scoped(scope, || lane.run_packs(&beside))
-                .ok()
-        };
-        // When no thread started, this thread runs the native packs too.
-        let own: Vec<usize> = (0..languages.len())
-            .filter(|i| handle.is_none() || !beside.contains(i))
-            .collect();
-        let (own_results, own_stages) = lane.run_packs(&own);
-        stages.merge(own_stages);
-        results.extend(own_results);
-        let wait = stages.start();
-        if let Some(handle) = handle {
-            let (beside_results, beside_stages) = handle
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            stages.merge(beside_stages);
-            results.extend(beside_results);
-        }
-        stages.add("native_wait", wait);
-    });
+    let (results, pack_stages) = lane.run_packs(&all);
+    stages.merge(pack_stages);
     stages.add("packs", packs_mark);
     let outputs = in_registry_order(results)?;
     let mark = stages.start();
@@ -335,7 +244,6 @@ fn collect(
         external_symbols,
     } = merge_outputs(outputs, &mut report, &mut trace, &mut capture)?;
     stages.add("merge_outputs", mark);
-    services.finish(&mut report);
 
     // The pack and the real path of each routed file.
     let routed: HashMap<String, (String, Option<String>)> = found
@@ -352,8 +260,6 @@ fn collect(
         })
         .collect();
 
-    // A links-only run routes no root file to a binding pack. A link target of such a file is a
-    // stub. The stub keeps the real path that it has in a full run, when a pack accepts the file.
     let link_targets: HashMap<String, String> = if mode.is_links_only() {
         extra_files
             .iter()
@@ -403,9 +309,8 @@ fn collect(
             names
         },
         options: format!(
-            "input_limits={:?};resolve_limits={:?};package_name={:?};package_version={:?};project_root_only={};roots_links_only={}",
+            "input_limits={:?};package_name={:?};package_version={:?};project_root_only={};roots_links_only={}",
             request.limits,
-            request.resolve_limits,
             request.package_name,
             request.package_version,
             mode.is_project_only(),
@@ -431,21 +336,15 @@ struct Lane<'a> {
     prepared: &'a [&'a dyn PreparedPack],
     found: &'a Discovery,
     shards: &'a [ProjectRelativePath],
-    extra_files: &'a [ExtraFile],
     aliases: &'a [DependencyAlias],
     manifests: &'a ManifestTexts,
     store: &'a SourceStore,
     request: &'a IndexRequest,
-    services: &'a Services,
 }
 
 impl Lane<'_> {
     fn has_files(&self, index: usize) -> bool {
         self.found.files.iter().any(|f| f.pack == index)
-    }
-
-    fn is_native(&self, index: usize) -> bool {
-        matches!(self.languages[index].engine(), Some(Engine::Native(_)))
     }
 
     /// Index the packs at `indexes`, one after the other, in the given order. Stop at the first
@@ -489,15 +388,6 @@ impl Lane<'_> {
         };
         let mark = stages.start();
         let output = match engine {
-            Engine::StackGraphs(analysis) => index_pack(
-                &run,
-                analysis,
-                self.shards,
-                self.extra_files,
-                self.aliases,
-                self.manifests,
-                &self.services.cache,
-            ),
             Engine::Native(native) => index_native_pack(
                 &run,
                 native,
@@ -509,17 +399,6 @@ impl Lane<'_> {
         };
         stages.add(pack.id(), mark);
         output
-    }
-}
-
-impl Services {
-    /// Add what the shared services counted to the report: the failures of the graph cache and
-    /// the runs of the stored memo.
-    fn finish(&self, report: &mut IndexReport) {
-        report.graph_cache_failures = self.cache.failures();
-        if let Some(memo) = &self.stored_memo {
-            report.memo_runs.extend(memo.take_runs());
-        }
     }
 }
 

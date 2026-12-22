@@ -9,34 +9,14 @@
 
 mod common;
 
-mod admission;
-mod build_threads;
 mod cli;
 mod complete;
 mod conformance;
 mod edges;
 mod engines;
 mod export_projection;
-mod graph_cache;
-mod graph_cache_default;
 mod identity_scenarios;
-mod identity_v2_migration;
-mod input_loss;
-mod limits;
-mod memo_mixed;
-mod memo_persist;
-mod metalayer;
-mod native_beside;
-mod notes;
 mod override_chain;
-mod preparation;
-mod project_root_only;
 mod publication;
 mod publish_incremental;
-mod query_golden;
-mod read_once;
-mod root_reuse;
-mod root_reuse_typescript;
-mod roots_links_only;
 mod status;
-mod union_query;

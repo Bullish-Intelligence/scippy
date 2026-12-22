@@ -59,21 +59,52 @@ pub struct ReferenceSite<'f> {
 impl<'a> LinkedFacts<'a> {
     /// Resolve every reference of the parsed files.
     pub fn link(parsed: ParsedFiles<'a>) -> Self {
+        let order: Vec<FileId> = parsed.inventory().ids().collect();
+        Self::link_in_order(parsed, &order, false)
+    }
+
+    /// Resolve the references in a chosen file and reference order. The outcomes do not depend
+    /// on the order: this is the seam that the kernel tests shuffle.
+    pub fn link_in_order(
+        parsed: ParsedFiles<'a>,
+        file_order: &[FileId],
+        reverse_refs: bool,
+    ) -> Self {
         let linked = {
             let resolver = Resolver::new(&parsed);
-            parsed
-                .iter()
-                .map(|file| {
+            let mut settled: std::collections::HashMap<(FileId, crate::facts::RefIndex), Linked> =
+                std::collections::HashMap::new();
+            let all: Vec<FileId> = parsed.inventory().ids().collect();
+            let mut order = file_order.to_vec();
+            for id in &all {
+                if !order.contains(id) {
+                    order.push(*id);
+                }
+            }
+            for id in order {
+                let file = parsed.get(id);
+                let mut refs: Vec<_> = file.facts().ref_ids().collect();
+                if reverse_refs {
+                    refs.reverse();
+                }
+                for reference in refs {
+                    let answer = resolver.resolve_reference(id, reference);
+                    settled.insert(
+                        (id, reference),
+                        Linked {
+                            reference,
+                            outcome: answer.outcome,
+                            route: answer.route,
+                        },
+                    );
+                }
+            }
+            all.iter()
+                .map(|id| {
+                    let file = parsed.get(*id);
                     file.facts()
                         .ref_ids()
-                        .map(|reference| {
-                            let answer = resolver.resolve_reference(file.id(), reference, 0);
-                            Linked {
-                                reference,
-                                outcome: answer.outcome,
-                                route: answer.route,
-                            }
-                        })
+                        .map(|reference| settled.remove(&(*id, reference)).expect("settled"))
                         .collect()
                 })
                 .collect()

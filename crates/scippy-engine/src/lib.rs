@@ -35,18 +35,23 @@ mod references;
 mod resolver;
 mod roots;
 mod span;
+mod store;
 mod syntax;
 mod tables;
 mod typing;
 mod values;
 
+pub use assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft};
 pub use complete::{CompleteFacts, Incomplete};
-pub use facts::{FileFacts, LocalDef, RefIndex};
+pub use facts::{
+    Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach, Ref,
+    RefIndex, RefKind, Scope, ScopeId, Scopes, TypeParam, Written,
+};
 pub use inventory::{DuplicatePath, FileId, Inventory, RawFile, SourceFile};
 pub use link::{BaseOf, Declaration, LinkedFacts, ReferenceSite};
 pub use outcome::{DefId, Entity, Linked, Listing, Outcome, Outside, Reason, Route, Target};
-pub use pack::{Claim, Grammars, Pack, PackError, PackSource};
-pub use parsed::{NoTree, Origin, ParsedFile, ParsedFiles};
+pub use pack::{Claim, Grammars, Pack, PackError, PackSource, SymbolRules};
+pub use parsed::{FactCount, NoTree, Origin, ParsedFile, ParsedFiles};
 pub use span::Span;
-pub use syntax::{BodyDigests, Grammar};
+pub use syntax::{BodyDigests, Grammar, GrammarError};
 pub use tables::TableError;

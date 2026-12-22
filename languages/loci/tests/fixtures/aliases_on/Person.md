@@ -1,4 +1,0 @@
----
-aliases: [Bob, Robert]
----
-# Person

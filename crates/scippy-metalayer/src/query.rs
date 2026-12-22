@@ -1,7 +1,7 @@
 //! The read API additions for the query commands.
 //!
 //! The module holds the counts, the single-record lookups, and the database probe. The
-//! design is in `METALAYER_QUERY.md`, section 7.
+//! query design.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;

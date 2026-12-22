@@ -1,28 +1,29 @@
 ---
 title: Architecture
-description: Follow source files through language packs, graph resolution, and SCIP output.
+description: Follow source files through data packs, file facts, one resolver and SCIP output.
 weight: 10
 ---
 
 ## Pipeline
 
-Scippy discovers input files, loads project manifests, and sends supported files to language packs.
-Language packs extract declarations, imports, and references. The Stack Graphs engine resolves references across files.
-The core emits definition, import, and reference occurrences in the SCIP format.
+Scippy discovers input files, reads project manifests, and sends supported files to a language
+pack. A pack turns one file into pure file facts: scopes, definitions, references, expressions and
+edges. The kernel resolves references across files with one resolver and produces a canonical fact
+set. The store, SCIP export and report are projections of that fact set.
 
-## Language packs
+## Packs
 
-Each pack handles language-specific parsing and facts. Python is the supported code pack.
-Loci handles configured note vaults. TypeScript remains an experimental guard.
+A pack is a data folder with a manifest, tree-sitter queries and optionally pure glue functions.
+Python, Rust and Notes are the built-in packs. A pack never resolves its own references.
 
-## Metalayer
+## Store
 
-The optional metalayer stores file, symbol, occurrence, reference, edge, and diagnostic facts in SQLite.
-It stores no source text. Its view reads one revision in a transaction.
-The identity store keeps entity IDs across supported edits and moves, but its schema and IDs are experimental.
+The optional metalayer stores file, symbol, occurrence, reference, edge and diagnostic facts in
+SQLite. It stores no source text. Its view reads one revision in a transaction. The identity store
+keeps entity IDs across supported edits and moves, and annotations attach to entities.
 
 ## Index output
 
-The indexer writes SCIP bytes to the selected output path.
-An incomplete input run can still publish an index unless `--strict` makes the run fail.
+The indexer writes SCIP bytes to the selected output path. An incomplete input run can still
+publish an index unless `--strict` makes the run fail.
 See [result status]({{< relref "result-status" >}}) for exit codes.

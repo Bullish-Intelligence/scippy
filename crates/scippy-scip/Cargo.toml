@@ -1,0 +1,18 @@
+[package]
+name = "scippy-scip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "scippy_scip"
+path = "src/lib.rs"
+
+# The SCIP edge depends on the model only. It sees no syntax runtime, no resolver, and no store.
+[dependencies]
+scippy-model = { path = "../scippy-model" }
+protobuf.workspace = true
+scip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

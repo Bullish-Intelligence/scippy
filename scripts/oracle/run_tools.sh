@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # usage: run_tools.sh CORPUS PROJECT_NAME TOOL OUTDIR
 # Index ORACLE_DIR/corpora/CORPUS/root with TOOL (scippy or scip-python) into OUTDIR/CORPUS.
-# SCIPPY_BIN names the Scippy binary. ORACLE_VENV=1 runs scip-python in the environment that
-# mkenv.sh built (ORACLE_ENVS/CORPUS). The default is the empty environment. Each run has a 24 GB cap, a 30 min timeout, and GNU time -v.
+# SCIPPY_BIN names the Scippy binary. SCIPPY_ENGINE selects the Python engine for Scippy
+# (`scippy` or `stack-graphs`); unset uses the binary's default. ORACLE_VENV=1 runs scip-python
+# in the environment that mkenv.sh built (ORACLE_ENVS/CORPUS). The default is the empty
+# environment. Each run has a 24 GB cap, a 30 min timeout, and GNU time -v.
 set -u
 . "$(dirname "$0")/env.sh"
 C=$1; N=$2; T=$3; OUT=$4
@@ -10,7 +12,11 @@ ROOT=$ORACLE_DIR/corpora/$C/root
 mkdir -p "$OUT/$C" "$OUT/logs" "$OUT/work"
 cd "$OUT/work"
 if [ "$T" = scippy ]; then
-  CMD=("$SCIPPY_BIN" index "$ROOT" --output "$OUT/$C/scippy.scip" --package-name "$N")
+  ENGINE_ARGS=()
+  if [ -n "${SCIPPY_ENGINE:-}" ] && "$SCIPPY_BIN" index --help 2>/dev/null | grep -q -- --engine; then
+    ENGINE_ARGS=(--engine "$SCIPPY_ENGINE")
+  fi
+  CMD=("$SCIPPY_BIN" index "$ROOT" "${ENGINE_ARGS[@]}" --output "$OUT/$C/scippy.scip" --package-name "$N")
 else
   ENVJSON=$ORACLE_DIR/env-empty.json
   if [ "${ORACLE_VENV:-0}" = 1 ]; then

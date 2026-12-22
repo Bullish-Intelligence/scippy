@@ -182,7 +182,7 @@ pub(crate) fn discover(
             losses: Vec::new(),
         },
     };
-    walk.directory(&root, "", None);
+    walk.directory(&root, "", None, &[]);
     for file in extra {
         let name = file.path.as_str().rsplit('/').next().unwrap_or_default();
         walk.found.files_discovered += 1;
@@ -229,7 +229,9 @@ struct Walk<'a> {
 impl Walk<'_> {
     /// `only` names the one pack that owns the files of this directory. The walker entered the
     /// directory for that pack, although it ignores such a directory by default.
-    fn directory(&mut self, dir: &Path, prefix: &str, only: Option<usize>) {
+    /// `hidden` lists the packs whose own rules hide this directory. A rule of one pack hides
+    /// nothing from the others.
+    fn directory(&mut self, dir: &Path, prefix: &str, only: Option<usize>, hidden: &[usize]) {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -255,9 +257,15 @@ impl Walk<'_> {
             };
             let utf8 = name.to_str();
 
+            let mut hidden = hidden.to_vec();
             if let Some(n) = utf8 {
                 let relative = format!("{prefix}{n}");
-                if self.languages.iter().any(|l| l.hidden(&relative)) {
+                hidden.extend(
+                    (0..self.languages.len())
+                        .filter(|i| !hidden.contains(i) && self.languages[*i].hidden(&relative))
+                        .collect::<Vec<_>>(),
+                );
+                if !hidden.is_empty() && hidden.len() == self.languages.len() {
                     continue;
                 }
             }
@@ -275,7 +283,7 @@ impl Walk<'_> {
                     owner = wanting;
                 }
                 match utf8 {
-                    Some(n) => self.directory(&path, &format!("{prefix}{n}/"), owner),
+                    Some(n) => self.directory(&path, &format!("{prefix}{n}/"), owner, &hidden),
                     None => {
                         self.found.files_skipped += 1;
                         self.lose_folder(
@@ -291,7 +299,7 @@ impl Walk<'_> {
             }
 
             let accepting: Vec<usize> = (0..self.languages.len())
-                .filter(|&i| only.is_none_or(|o| o == i))
+                .filter(|&i| only.is_none_or(|o| o == i) && !hidden.contains(&i))
                 .filter(|&i| self.languages[i].accepts(Path::new(&name)))
                 .collect();
 
@@ -562,6 +570,51 @@ mod tests {
         assert_eq!(paths, ["a.py", "b.py", "pkg/y.py", "pkg/z.py"]);
         assert_eq!(found.files_discovered, 5);
         assert!(found.diagnostics.is_empty());
+    }
+
+    /// A pack that hides the paths of its own ignore rules.
+    struct Hiding(Ext, &'static [&'static str]);
+    impl Router for Hiding {
+        fn id(&self) -> &'static str {
+            self.0.id()
+        }
+        fn accepts(&self, path: &Path) -> bool {
+            self.0.accepts(path)
+        }
+        fn hidden(&self, relative: &str) -> bool {
+            self.1.contains(&relative)
+        }
+    }
+
+    #[test]
+    fn an_ignore_rule_of_one_pack_hides_nothing_from_another_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in [
+            "a.py",
+            "b.py",
+            "n.md",
+            "gen/c.py",
+            "gen/deep/m.md",
+            "gen/deep/d.py",
+        ] {
+            touch(dir.path(), f);
+        }
+        let py = Ext("python", "py");
+        let notes = Hiding(Ext("notes", "md"), &["b.py", "gen"]);
+        let paths = |packs: &[&dyn Router]| -> Vec<String> {
+            let output = dir.path().join("index.scip");
+            discover(dir.path(), &output, packs, InputLimits::default(), &[])
+                .unwrap()
+                .files
+                .iter()
+                .map(|f| f.path.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            paths(&[&py, &notes]),
+            ["a.py", "b.py", "gen/c.py", "gen/deep/d.py", "n.md"]
+        );
+        assert_eq!(paths(&[&notes]), ["n.md"]);
     }
 
     #[test]

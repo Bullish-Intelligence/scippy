@@ -1,14 +1,14 @@
 # Scippy design
 
-Status: target design, written 2026-12-25 from an architecture study of trunk
-`a1a800a` (later trunk commits up to `673a093` do not change it). It replaces
-the concept in the README, which still describes a Python SCIP indexer built on
-Stack Graphs. The steps that lead from today's code to this design are in
+This target design comes from the architecture study of `a1a800a` and incorporates
+the Python engine changes through `d0cd21f`. The steps from the shipped engine
+to this design are in
 [plan.md](plan.md). The evidence behind each choice is in the last section, and
 the spike sources are in [spikes/](spikes/README.md).
 
-There are no backward-compatibility constraints. Output formats, store schemas,
-flags, crate names and symbol strings may all change.
+Output formats, store schemas, flags, crate names and symbol strings may all
+change. Changes to the facts consumed by `ast-summary` include a verified
+consumer transition. Durable annotations migrate with the identity store.
 
 ## 1. Concept
 
@@ -288,16 +288,18 @@ in an indexed namespace, and tags are open symbols with no declaration.
 
 Every memoised answer goes through one cycle-aware store.
 
-- An answer is a pure function of its key. No depth argument exists anywhere.
-- A cycle is found when it closes. Every member of the cycle gets one declared
-  answer, `unresolved: cyclic`, and that answer is final.
-- No answer that was cut short is ever stored, so no answer depends on the order
-  in which references are resolved.
-- The kernel runs on a thread with a large stack. The length of the open stack
-  is the one place where a run can abort with a reported error.
-- The code is written as pure functions keyed by ids over immutable file facts,
-  each with a declared cyclic answer. That maps one-to-one onto a query
-  database such as salsa, should a long-lived process ever need one.
+- A completed answer is a pure function of its key over immutable file facts.
+  Query order and the remaining evaluation budget are outside the key.
+- Each query defines what a cycle means. An alias cycle with no target
+  can report `cyclic`. An invalid inheritance cycle reports a hierarchy
+  failure. A type cycle accumulates evidence until the participating answers
+  stop growing. This preserves the shipped result for rebinding such as
+  `retry = retry.increment(...)` and keeps genuinely unknown inputs unknown.
+- Provisional values stay local to an open cycle. Publish final answers after
+  it settles. Report budget exhaustion without retaining partial answers as
+  completed queries.
+- Bound evaluation at the evaluator boundary using limits tested against
+  deep chains and branching cycles.
 
 ### What stays Rust
 
@@ -335,7 +337,12 @@ pub struct Entity {
     pub digests: Option<Digests>,     // signature, body, body tokens
     pub family: Code,                 // open: "code", "notes"; picks the bind rules
 }
-pub struct EntityKey { pub parent: Option<EntityId>, pub ns: Code, pub own: String }
+pub struct EntityKey {
+    pub origin: EntityOriginKey,
+    pub parents: Vec<KeyPart>,
+    pub own: KeyPart,
+}
+pub struct KeyPart { pub ns: Code, pub name: String, pub discriminator: Option<String> }
 
 pub struct Site { pub entity: EntityId, pub name: Span, pub extent: Span, pub body: Option<Span> }
 
@@ -370,8 +377,10 @@ Rules:
   loss reasons, the core relation kinds.
 - Open, supplied by a pack as `Code`: unresolved reasons, routes, kind labels,
   family, link kinds and states.
-- The entity key is structural (containers, namespace, name). It is never an
-  index of one run and never a parsed SCIP string.
+- The entity key comes from the stable unit origin and structural container
+  path. Each path component carries a namespace and name, plus a structural
+  discriminator where needed, such as an overload signature. Run-local IDs
+  belong to the fact set and have no part in the persisted key.
 
 ## 6. Projections
 
@@ -384,10 +393,12 @@ One crate, two modules, two SQLite files:
 - **Identity**: entities, locators, outcomes of binding, and annotations. It is
   durable and is migrated forward.
 
-Identity binding gives each entity of a new run the id of an earlier entity or a
-new id. Its inputs come straight from `Entity` (key, kind, container, digests).
-The matching tiers are a table of specifications. A family supplies its locator
-grammar; the binding code knows no language and no file type.
+Identity binding links entities from the current run to durable IDs. It uses the
+structural key for exact matches and locator evidence for changes such as moves
+or renames. The matching tiers are a table of specifications. A family supplies
+its locator grammar. When exact rules leave several candidates, keep the
+annotation with its durable ID for review. Verify annotation survival across
+code moves, note renames and ambiguous matches before settling the schema.
 
 ### SCIP
 
@@ -420,11 +431,11 @@ top. This is an open door, not a plan.
 | `scippy-cli` | Flags, environment, printing. | the three above |
 | `packs/*` | Data folders. | nothing |
 
-Four crates, where each boundary has a dependency reason: the store must not
-compile tree-sitter work it does not use, SCIP must not leak protobuf into the
-library, and the command line is the only place that prints. If the model module
-grows a second consumer that must not see the kernel, it becomes its own crate
-then, not before.
+In the four-crate layout, the store and SCIP depend on the model portion of
+`scippy`. Use Cargo features to keep the model available without pulling in
+tree-sitter for a standalone store build. Keep the existing model crate if
+feature separation fails to preserve that dependency boundary. Protobuf
+belongs at the SCIP edge, and printing belongs in the CLI.
 
 ## 8. Incremental indexing
 
@@ -450,7 +461,8 @@ What was run, and what is judgment. Sources are in [spikes/](spikes/README.md).
 | Question | What ran | Result |
 | --- | --- | --- |
 | Does resolution depend on order today? | Six tests on the present resolver (`spikes/memo-order`). | Yes. The same reference resolves or reports `too-deep` depending on statement or file order, because answers cut short by a depth limit or an open cycle are stored. |
-| Does a kernel without depth limits fix it? | A model kernel written twice: on salsa 0.29 and on a 46-line hand-written store (`spikes/cycle-store`). | Both give the same answers in every order tested, byte for byte, with one `cyclic` answer per cycle. The model leaves out ambiguous outcomes, nested scopes and union types. |
+| Can a query store give order-independent answers? | A model kernel written twice, on salsa 0.29 and on a 46-line hand-written store (`spikes/cycle-store`). | Both give the same answers in every order tested, byte for byte, using the same cyclic fallback. The model leaves out ambiguous outcomes, nested scopes and union types. |
+| Does a type cycle have useful evidence? | The shipped evaluator and its regression tests at `d0cd21f`. | Self-rebinding and mutually dependent names retain the types supplied by concrete sources. Cycles with no source supply no type, and a genuine unknown stays unknown. |
 | Is salsa worth adopting now? | Same spike. | No. Its persistence panics on a project with a cycle; a query on a cycle without declared handling panics at run time; about 17 new crates; a 0.x API. Its real gain is incremental re-execution (1 of 1,874 queries after an unrelated edit), which nothing needs yet. |
 | What does a new code language cost today? | A Rust-language pack on the present engine (`spikes/rust-pack`). | 52 lines of data and 20 lines of glue for the pack, no engine change; 139 more lines of Rust for the adapter. Rust `let` shadowing and `crate::` paths did not fit. |
 | Can existing editor queries be the base tier? | Counted nvim-treesitter (323 languages), Helix (341) and 11 upstream grammar repositories; compiled and compared the Python files. | No for `locals.scm` (about 20 to 30 percent saved, the easy lines, with scoping errors). Yes for `tags.scm` at tier 0 and `injections.scm`. |
@@ -474,9 +486,10 @@ What was run, and what is judgment. Sources are in [spikes/](spikes/README.md).
 ### Still untested
 
 - Whether note links fit the path cascade with no kernel branch on pack
-  identity. If they do not, or if the Markdown grammar cannot give reliable link
-  spans, the fallback is a separate resolver of 300 to 400 lines behind the same
-  outcome contract.
+  identity. If the Markdown grammar cannot give reliable link spans, use a
+  hand-written producer to extract the same unresolved file facts. If the
+  lookup semantics themselves fail to fit, revisit the shared lookup model
+  using the step 5 fixture.
 - Whether Python's symbol naming reduces to the `[symbols]` table or needs the
   `name` hook for its sibling rules.
 - Whether the kernel generalisations hold for a second language. The design is

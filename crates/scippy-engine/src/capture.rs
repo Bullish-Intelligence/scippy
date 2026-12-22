@@ -53,14 +53,14 @@ impl ExprKind {
 
 /// What the first parameter of a method holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Receiver {
+pub enum Receiver {
     Instance,
     Class,
 }
 
 /// A parameter that collects the extra arguments of a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Packing {
+pub enum Packing {
     Positional,
     Keyword,
 }
@@ -87,6 +87,7 @@ enum Capture {
     ImportItem,
     ImportGlob,
     Reference,
+    ReferenceType,
     ReferenceMember,
     ReferenceObject,
     ReferenceQualified,
@@ -144,7 +145,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 54] = [
+const FIXED: [(&str, Capture); 55] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -163,6 +164,7 @@ const FIXED: [(&str, Capture); 54] = [
     ("import.item", Capture::ImportItem),
     ("import.glob", Capture::ImportGlob),
     ("reference", Capture::Reference),
+    ("reference.type", Capture::ReferenceType),
     ("reference.member", Capture::ReferenceMember),
     ("reference.object", Capture::ReferenceObject),
     ("reference.qualified", Capture::ReferenceQualified),
@@ -241,6 +243,8 @@ pub(crate) enum Rule {
     Glob { module: Slot },
     /// A name that stands alone.
     Plain(Slot),
+    /// A name that stands for a type in a pack with separate type and value namespaces.
+    PlainType(Slot),
     /// The name after a dot.
     Member(MemberRule),
     /// A call with a named argument: the name is a parameter of the callee.
@@ -644,6 +648,7 @@ impl<'q> Shape<'q> {
             Anchor::Definition(kind) => Rule::Definition(self.definition(kind)?),
             Anchor::Import => self.import()?,
             Anchor::Plain => Rule::Plain(self.required(C::Reference)?),
+            Anchor::PlainType => Rule::PlainType(self.required(C::ReferenceType)?),
             Anchor::Member => Rule::Member(self.member()?),
             Anchor::Named => Rule::Named {
                 name: self.required(C::ReferenceNamed)?,
@@ -805,6 +810,7 @@ enum Anchor {
     Definition(DeclKind),
     Import,
     Plain,
+    PlainType,
     Member,
     Named,
     PathSegment,
@@ -831,6 +837,7 @@ impl Anchor {
             Capture::Definition(kind) => Self::Definition(kind),
             Capture::ImportName | Capture::ImportGlob => Self::Import,
             Capture::Reference => Self::Plain,
+            Capture::ReferenceType => Self::PlainType,
             Capture::ReferenceMember => Self::Member,
             Capture::ReferenceNamed => Self::Named,
             Capture::PathSegment => Self::PathSegment,

@@ -4,18 +4,18 @@
 //! add methods to it: the members of classes, the type layer, and the references.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use crate::facts::{Binding, FileFacts, LocalDef, Reach, ScopeId};
 use scippy_model::Candidates;
 
 use crate::inventory::FileId;
-use crate::order::Linear;
+use crate::order::{Ancestor, Failure};
 use crate::outcome::{DefId, Entity, Outcome, Outside, Reason, Route, Site, Target};
 use crate::pack::Pack;
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::paths::{Located, Paths};
 use crate::span::{Span, containing};
+use crate::store::QueryStore;
 
 /// An outcome and the mechanism that decided it.
 #[derive(Clone, Debug)]
@@ -44,14 +44,24 @@ impl Answer {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum QueryKey {
+    TopMember(FileId, String, u8),
+    Order(DefId),
+}
+
+#[derive(Clone)]
+pub(crate) enum QueryValue {
+    Outcome(Outcome),
+    Order(Result<std::rc::Rc<[Ancestor]>, Failure>),
+}
+
 pub(crate) struct Resolver<'a> {
     pub(crate) pack: &'a Pack,
     files: &'a [ParsedFile],
     paths: Option<Paths<'a>>,
     pub(crate) types: RefCell<crate::typing::TypeMemo>,
-    pub(crate) orders: RefCell<HashMap<DefId, Linear>>,
-    /// The names that the search for a top-level name is in the middle of, from the first to the last.
-    resolving: RefCell<Vec<(FileId, String)>>,
+    pub(crate) queries: QueryStore<QueryKey, QueryValue>,
 }
 
 impl<'a> Resolver<'a> {
@@ -61,9 +71,33 @@ impl<'a> Resolver<'a> {
             files: &parsed.files,
             paths: Paths::new(parsed.inventory()),
             types: RefCell::default(),
-            orders: RefCell::new(HashMap::new()),
-            resolving: RefCell::new(Vec::new()),
+            queries: QueryStore::new(),
         }
+    }
+
+    pub(crate) fn limit_hit(&self) -> bool {
+        self.queries.limit_hit()
+    }
+
+    pub(crate) fn eval_begin(&self) -> bool {
+        self.queries.begin_eval()
+    }
+
+    /// Finish one helper evaluation and charge it outward. Return whether a limit was hit.
+    pub(crate) fn eval_end(&self) -> bool {
+        self.queries.end_eval()
+    }
+
+    /// Start one top-level reference. The budget is fresh, completed answers stay.
+    pub(crate) fn begin_reference(&self) {
+        self.queries.reset_budget();
+    }
+
+    /// Drop all answers after a resource limit stopped the evaluation.
+    pub(crate) fn clear_after_limit(&self) {
+        self.queries.reset_budget();
+        self.queries.clear_done();
+        self.types.borrow_mut().clear();
     }
 
     pub fn file(&self, id: FileId) -> &'a ParsedFile {
@@ -76,10 +110,6 @@ impl<'a> Resolver<'a> {
 
     pub fn def(&self, id: DefId) -> &'a crate::facts::Def {
         self.facts(id.file).def(id.local)
-    }
-
-    pub fn text(&self, file: FileId, span: Span) -> &'a str {
-        self.file(file).slice(span)
     }
 
     pub fn id(file: FileId, local: LocalDef) -> DefId {
@@ -109,19 +139,35 @@ impl<'a> Resolver<'a> {
         self.paths.as_ref().and_then(|p| p.child(module, name))
     }
 
-    /// The declarations that a plain name can mean at `pos`: the innermost visible range wins.
-    fn lexical_candidates(&self, file: FileId, name: &str, pos: u32) -> Vec<LocalDef> {
+    /// The declarations that a plain name can mean at `pos`: the innermost scope and visible
+    /// range wins, within the reference's namespace.
+    fn lexical_candidates(
+        &self,
+        file: FileId,
+        name: &str,
+        pos: u32,
+        namespace: u8,
+    ) -> Vec<LocalDef> {
         let facts = self.facts(file);
         let here = facts.scope_at(pos);
+        let depth = |scope: ScopeId| facts.scope_chain(scope).count() as u32;
         let key = |id: &LocalDef| match facts.def(*id).reach {
-            Reach::Lexical { visible, .. } => (visible.start, std::cmp::Reverse(visible.end)),
-            Reach::Member => (0, std::cmp::Reverse(0)),
+            Reach::Lexical { visible, .. } => (
+                visible.start,
+                std::cmp::Reverse(visible.end),
+                depth(facts.def(*id).scope),
+            ),
+            Reach::Member => (0, std::cmp::Reverse(0), 0),
         };
         let mut seen: Vec<LocalDef> = facts
             .defs_named(name)
             .iter()
             .copied()
-            .filter(|id| self.sees(facts, facts.def(*id), here, pos))
+            .filter(|id| {
+                let def = facts.def(*id);
+                (namespace == 2 || def.namespace == 2 || def.namespace == namespace)
+                    && self.sees(facts, def, here, pos)
+            })
             .collect();
         if let Some(best) = seen.iter().map(key).max() {
             seen.retain(|id| key(id) == best);
@@ -156,13 +202,18 @@ impl<'a> Resolver<'a> {
         later || (!in_own_value(def, pos) && (pos >= from || repeat.is_some_and(|l| l.holds(pos))))
     }
 
-    /// What a plain name means at `pos` of `file`.
+    /// What a plain name means at `pos` of `file` in the default value namespace.
     pub fn plain(&self, file: FileId, name: &str, pos: u32) -> Answer {
-        let candidates = self.lexical_candidates(file, name, pos);
+        self.plain_ns(file, name, pos, 0)
+    }
+
+    /// What a plain name means at `pos` of `file` in `namespace`.
+    pub fn plain_ns(&self, file: FileId, name: &str, pos: u32, namespace: u8) -> Answer {
+        let candidates = self.lexical_candidates(file, name, pos, namespace);
         if !candidates.is_empty() {
-            return self.bindings(file, &candidates);
+            return self.bindings_ns(file, &candidates, namespace);
         }
-        if let Some(answer) = self.through_globs(file, name) {
+        if let Some(answer) = self.through_globs(file, name, namespace) {
             return answer;
         }
         if let Some(kind) = self.pack.builtins.get(name) {
@@ -182,6 +233,7 @@ impl<'a> Resolver<'a> {
                 id: *id,
                 scope: self.def(*id).scope,
                 name: &self.def(*id).name,
+                namespace: self.def(*id).namespace,
             })
             .collect();
         Entity::group(&sites)
@@ -207,14 +259,19 @@ impl<'a> Resolver<'a> {
     /// name that another file imports. Each binding is followed. When they all reach the
     /// project, the answer is one entity or an ambiguous answer. When some fail, the answer is
     /// not certain: a binding that reaches the project does not win over one that does not.
+    #[allow(dead_code)]
     pub fn bindings(&self, file: FileId, bindings: &[LocalDef]) -> Answer {
+        self.bindings_ns(file, bindings, 0)
+    }
+
+    pub fn bindings_ns(&self, file: FileId, bindings: &[LocalDef], namespace: u8) -> Answer {
         let mut reached = Reached::default();
         let mut route = Route::Scope;
         for &local in bindings {
             if matches!(self.facts(file).def(local).binding, Binding::Imported(_)) {
                 route = Route::Import;
             }
-            reached.add(self.follow(Self::id(file, local)));
+            reached.add(self.follow_ns(Self::id(file, local), namespace));
         }
         match reached.settle(self) {
             Settled::Answer(Outcome::Resolved(Target::Module(unit))) => {
@@ -226,7 +283,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// Star imports: the last one that has the name wins. An import from outside stops the search.
-    fn through_globs(&self, file: FileId, name: &str) -> Option<Answer> {
+    fn through_globs(&self, file: FileId, name: &str, namespace: u8) -> Option<Answer> {
         for glob in self.facts(file).globs.iter().rev() {
             let Located::File(unit) = self.locate(file, &glob.module) else {
                 return None;
@@ -234,7 +291,7 @@ impl<'a> Resolver<'a> {
             if !self.brings(unit, name) {
                 continue;
             }
-            match self.top_member(unit, name) {
+            match self.top_member_ns(unit, name, namespace) {
                 Outcome::Unresolved(Reason::NameNotInModule) => {}
                 found => return Some(Answer::new(found, Route::Glob)),
             }
@@ -259,11 +316,21 @@ impl<'a> Resolver<'a> {
             .is_some_and(|prefix| name.starts_with(prefix.as_str()))
     }
 
-    /// The declaration itself, or what an import brings.
+    /// The declaration itself, or what an import brings, in the value namespace.
     pub fn follow(&self, id: DefId) -> Outcome {
-        let import = match &self.def(id).binding {
-            Binding::Declared(_) => return Outcome::Resolved(Target::Entity(self.entity_of(id))),
-            Binding::Imported(import) => import,
+        self.follow_ns(id, 0)
+    }
+
+    pub fn follow_ns(&self, id: DefId, namespace: u8) -> Outcome {
+        if self.limit_hit() {
+            return Outcome::no(Reason::TooDeep);
+        }
+        self.compute_follow(id, namespace)
+    }
+
+    fn compute_follow(&self, id: DefId, namespace: u8) -> Outcome {
+        let Binding::Imported(import) = &self.def(id).binding else {
+            return Outcome::Resolved(Target::Entity(self.entity_of(id)));
         };
         let unit = match self.locate(id.file, &import.module) {
             Located::File(unit) => unit,
@@ -278,8 +345,8 @@ impl<'a> Resolver<'a> {
         let Some(item) = &import.item else {
             return Outcome::module(unit);
         };
-        match self.top_member(unit, item) {
-            Outcome::Unresolved(reason @ (Reason::NameNotInModule | Reason::ImportCycle)) => self
+        match self.top_member_ns(unit, item, namespace) {
+            Outcome::Unresolved(reason @ (Reason::NameNotInModule | Reason::Cyclic)) => self
                 .child_module(unit, item)
                 .map_or_else(|| Outcome::no(reason), Outcome::module),
             found => found,
@@ -304,6 +371,7 @@ impl<'a> Resolver<'a> {
             id,
             scope: self.def(id).scope,
             name: &self.def(id).name,
+            namespace: self.def(id).namespace,
         };
         Entity::group(&[site]).remove(0)
     }
@@ -311,17 +379,30 @@ impl<'a> Resolver<'a> {
     /// A name that the top level of a module binds. The rule is the one of [`Self::bindings`].
     /// A name that the search meets again on its own way is an import cycle.
     pub fn top_member(&self, unit: FileId, name: &str) -> Outcome {
-        let key = (unit, name.to_owned());
-        if self.resolving.borrow().contains(&key) {
-            return Outcome::no(Reason::ImportCycle);
-        }
-        self.resolving.borrow_mut().push(key);
-        let outcome = self.top_level_name(unit, name);
-        self.resolving.borrow_mut().pop();
-        outcome
+        self.top_member_ns(unit, name, 0)
     }
 
-    fn top_level_name(&self, unit: FileId, name: &str) -> Outcome {
+    pub fn top_member_ns(&self, unit: FileId, name: &str, namespace: u8) -> Outcome {
+        if self.limit_hit() {
+            return Outcome::no(Reason::TooDeep);
+        }
+        let key = QueryKey::TopMember(unit, name.to_owned(), namespace);
+        let value = self.queries.get(
+            key,
+            QueryValue::Outcome(Outcome::no(Reason::Cyclic)),
+            || QueryValue::Outcome(self.top_level_name(unit, name, namespace)),
+        );
+        let QueryValue::Outcome(outcome) = value else {
+            unreachable!()
+        };
+        if self.limit_hit() {
+            Outcome::no(Reason::TooDeep)
+        } else {
+            outcome
+        }
+    }
+
+    fn top_level_name(&self, unit: FileId, name: &str, namespace: u8) -> Outcome {
         let facts = self.facts(unit);
         let top: Vec<LocalDef> = facts
             .defs_named(name)
@@ -329,18 +410,20 @@ impl<'a> Resolver<'a> {
             .copied()
             .filter(|l| {
                 let def = facts.def(*l);
-                def.scope == ScopeId::ROOT && !matches!(def.reach, Reach::Member)
+                def.scope == ScopeId::ROOT
+                    && !matches!(def.reach, Reach::Member)
+                    && (namespace == 2 || def.namespace == 2 || def.namespace == namespace)
             })
             .collect();
         if !top.is_empty() {
-            return self.bindings(unit, &top).outcome;
+            return self.bindings_ns(unit, &top, namespace).outcome;
         }
-        self.glob_member(unit, name)
+        self.glob_member(unit, name, namespace)
             .unwrap_or_else(|| Outcome::no(Reason::NameNotInModule))
     }
 
     /// A name that a module gets from its star imports.
-    fn glob_member(&self, unit: FileId, name: &str) -> Option<Outcome> {
+    fn glob_member(&self, unit: FileId, name: &str, namespace: u8) -> Option<Outcome> {
         for glob in self.facts(unit).globs.iter().rev() {
             let Located::File(next) = self.locate(unit, &glob.module) else {
                 return None;
@@ -348,7 +431,7 @@ impl<'a> Resolver<'a> {
             if !self.brings(next, name) {
                 continue;
             }
-            match self.top_member(next, name) {
+            match self.top_member_ns(next, name, namespace) {
                 Outcome::Unresolved(Reason::NameNotInModule) => {}
                 found => return Some(found),
             }

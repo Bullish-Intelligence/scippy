@@ -50,7 +50,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::bindings::{Place, RawBinding, RawEnd};
 use crate::language::ProjectModel;
 use scippy_model::{
     Bound, Candidates, DeclKind, KeptBound, ReferenceKind, Scope, SourceAnchor, SymbolId,
@@ -95,6 +94,34 @@ pub(crate) enum BindingOutcome {
     Unresolved(UnresolvedReason),
     /// A work bound stopped the search. The set of ends is incomplete.
     Bounded(Bound),
+}
+
+/// The site of a definition node: a span in a project file or in an external asset.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Place {
+    pub anchor: SourceAnchor,
+    /// True when the span belongs to an external asset.
+    pub external: bool,
+}
+
+#[allow(dead_code)]
+/// The end of a binding path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct RawEnd {
+    pub place: Option<Place>,
+    pub syntax_type: Option<String>,
+    pub through: Vec<Place>,
+    pub echo: Vec<Place>,
+}
+
+#[allow(dead_code)]
+/// What the resolver found for one reference node.
+#[derive(Clone, Debug)]
+pub(crate) struct RawBinding {
+    pub reference: SourceAnchor,
+    pub ends: Vec<RawEnd>,
+    pub shadowed_ends: Vec<RawEnd>,
+    pub bound: Option<Bound>,
 }
 
 /// A declaration in the join table.
@@ -406,11 +433,13 @@ pub(crate) fn decide(
     }
 }
 
+#[allow(dead_code)]
 fn end_has_declaration(declarations: &DeclarationIndex, place: &Place) -> bool {
     declarations.entry(place).is_some()
 }
 
 /// The ends of one definition node. Paths with different routes reach one node.
+#[allow(dead_code)]
 struct EndGroup<'a> {
     place: Option<&'a Place>,
     syntax_type: &'a Option<String>,
@@ -420,6 +449,7 @@ struct EndGroup<'a> {
     echoes: Vec<&'a [Place]>,
 }
 
+#[allow(dead_code)]
 fn group_ends(ends: &BTreeSet<RawEnd>) -> Vec<EndGroup<'_>> {
     let mut groups: Vec<EndGroup> = Vec::new();
     for end in ends {
@@ -450,6 +480,7 @@ fn group_ends(ends: &BTreeSet<RawEnd>) -> Vec<EndGroup<'_>> {
 /// like the path to a member passes the definition of its object.
 /// `targeting` asks the language pack whether a reference can name a declaration.
 /// The result is sorted by span.
+#[allow(dead_code)]
 pub(crate) fn reconcile(
     declarations: &DeclarationIndex,
     bindings: Vec<RawBinding>,
@@ -593,7 +624,6 @@ pub(crate) fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::RawEnd;
     use crate::identity::{Descriptor, IdentityBuilder, Package};
     use scippy_model::{ProjectRelativePath, ReferenceKind};
 
@@ -1258,10 +1288,6 @@ mod tests {
     struct Refuser;
 
     impl ProjectModel for Refuser {
-        fn resolver_globals(&self, _: &ProjectRelativePath) -> Vec<(String, String)> {
-            Vec::new()
-        }
-
         fn identity(
             &self,
             _: &ProjectRelativePath,

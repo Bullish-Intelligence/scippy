@@ -4,12 +4,10 @@ use std::fs;
 use std::path::Path;
 
 use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, analyze};
-use scippy_loci::LociPack;
 use scippy_metalayer::{
     EdgeKind, Metalayer, PublishOptions, ReferenceKind, ReferenceQuery, RelationKind, StoredOutcome,
 };
-use scippy_python::PythonPack;
-use scippy_typescript::TypeScriptPack;
+use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -20,8 +18,8 @@ fn write(root: &Path, path: &str, text: &str) {
 fn publish(root: &Path, database: &Path) -> (AnalysisResult, Metalayer) {
     let mut request = IndexRequest::new(root, root.parent().unwrap().join("index.scip"));
     request.jobs = 2;
-    let snapshot = PreparedWorkspace::new(&request, &[&PythonPack, &TypeScriptPack, &LociPack])
-        .and_then(|workspace| analyze(&workspace, None))
+    let snapshot = PreparedWorkspace::new(&request, &[&PythonScippyPack])
+        .and_then(|workspace| analyze(&workspace))
         .unwrap();
     let mut layer = Metalayer::open(database).unwrap();
     layer
@@ -104,12 +102,6 @@ fn the_reference_kind_is_plain_member_or_keyword_and_none_for_a_native_pack() {
     let root = scratch.path().join("project");
     write(&root, "m.py", SOURCE);
     write(&root, "pyproject.toml", "[project]\nname = \"demo\"\n");
-    write(
-        &root,
-        ".loci/vault.toml",
-        "schema = 1\nid = \"01a08b81-648f-70e8-bb5f-cd8c53f0f305\"\n",
-    );
-    write(&root, "n.md", "# N\n\n[[n]]\n");
     let (_, mut layer) = publish(&root, &scratch.path().join("layer.sqlite"));
     let view = layer.view().unwrap().unwrap();
     let kind_at = |path: &str, text: &str, token: &str| {
@@ -132,19 +124,9 @@ fn the_reference_kind_is_plain_member_or_keyword_and_none_for_a_native_pack() {
         Some(ReferenceKind::Member)
     );
     assert_eq!(kind_at("m.py", "f(x=1)", "x"), Some(ReferenceKind::Keyword));
-    assert_eq!(kind_at("n.md", "[[n]]", "[[n]]"), None);
-    // Every reference of a stack-graphs pack has a kind.
+    // Every reference of the Python pack has a kind.
     let all = view.references(ReferenceQuery::default()).unwrap();
-    assert!(
-        all.iter()
-            .filter(|r| r.path == "m.py")
-            .all(|r| r.kind.is_some())
-    );
-    assert!(
-        all.iter()
-            .filter(|r| r.path == "n.md")
-            .all(|r| r.kind.is_none())
-    );
+    assert!(all.iter().all(|r| r.kind.is_some()));
     assert!(
         all.iter()
             .any(|r| matches!(r.outcome, StoredOutcome::Resolved { .. }))

@@ -11,11 +11,7 @@ use scippy_core::{
 };
 
 fn sha256_hex(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    scippy_model::sha256_hex(text.as_bytes())
 }
 
 /// A native pack that declares one heading for each file. While it analyzes, it rewrites the
@@ -27,9 +23,6 @@ struct Moving {
 struct Model;
 
 impl ProjectModel for Model {
-    fn resolver_globals(&self, _: &ProjectRelativePath) -> Vec<(String, String)> {
-        Vec::new()
-    }
     fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
         Some(Identity {
             reach: Reach::Global,
@@ -144,7 +137,7 @@ fn a_file_that_changes_during_the_run_keeps_its_first_content_and_is_stale() {
         seen: Default::default(),
     };
     let snapshot = PreparedWorkspace::new(&request, &[&pack])
-        .and_then(|workspace| analyze(&workspace, None))
+        .and_then(|workspace| analyze(&workspace))
         .unwrap();
     let report = snapshot.report().clone();
 

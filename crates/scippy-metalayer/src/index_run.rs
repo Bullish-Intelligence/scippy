@@ -99,7 +99,7 @@ pub fn index_and_publish(
     let workspace = PreparedWorkspace::new(request, packs)?;
     stages.add("prepare", mark);
     let mark = stages.start();
-    let result = analyze(&workspace, None)?;
+    let result = analyze(&workspace)?;
     stages.add("analyze", mark);
     // The check comes before any writer opens: a refusal writes no facts and no file.
     let mark = stages.start();

@@ -65,8 +65,11 @@ impl Resolver<'_> {
     }
 
     /// The members called `name` of a class: the first class in the order that declares one.
-    pub fn class_members(&self, class: DefId, name: &str, search: Search, depth: u32) -> Lookup {
-        let order = match self.class_order(class, depth) {
+    pub fn class_members(&self, class: DefId, name: &str, search: Search) -> Lookup {
+        if self.limit_hit() {
+            return Lookup::TooDeep;
+        }
+        let order = match self.class_order(class) {
             Ok(order) => order,
             Err(Failure::NoOrder) => return Lookup::NoOrder,
             Err(Failure::TooDeep) => return Lookup::TooDeep,

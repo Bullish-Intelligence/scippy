@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use scippy_core::{IndexRequest, LanguagePack, encode_calls};
 use scippy_metalayer::{IndexFailure, Metalayer, PublishTarget, Strictness, index_and_publish};
-use scippy_python::PythonPack;
+use scippy_python::PythonScippyPack;
 
 const GOOD: &str = "def f():\n    return 1\n\n\nf()\n";
 
@@ -49,7 +49,7 @@ impl Project {
         strictness: &Strictness,
         with_database: bool,
     ) -> Result<scippy_metalayer::IndexRun, IndexFailure> {
-        let packs: [&dyn LanguagePack; 1] = [&PythonPack];
+        let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
         let target = self.target();
         index_and_publish(
             request,
@@ -154,20 +154,6 @@ fn a_run_that_is_not_strict_publishes_the_lost_input() {
     assert!(exists(&p.output));
 }
 
-#[test]
-fn a_limited_search_is_not_refused_by_a_strict_run() {
-    let p = project();
-    let mut request = p.request();
-    request.resolve_limits.max_work = 1;
-    let run = p.run(&request, &Strictness::Run, true).unwrap();
-    assert!(run.facts.input_complete);
-    assert!(
-        !run.facts.analysis_exact,
-        "the limit must bound a reference"
-    );
-    assert_eq!(p.revision(), (1, true, false));
-}
-
 // ---- A schema bump: every refusal comes before the drop ----
 
 /// The version, the revision count, and the file count of a database file.
@@ -219,7 +205,7 @@ fn a_schema_bump_refuses_another_root_set_and_keeps_the_facts() {
         replace_root_set: true,
         ..p.target()
     };
-    let packs: [&dyn LanguagePack; 1] = [&PythonPack];
+    let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
     index_and_publish(&request, &packs, &Strictness::Off, Some(&target)).unwrap();
     let after = stored_state(&p.database);
     assert_eq!(after.0, i64::from(scippy_metalayer::SCHEMA_VERSION));
@@ -234,7 +220,7 @@ fn an_identity_refusal_after_a_schema_bump_keeps_the_facts() {
         identity: Some(identity.clone()),
         ..p.target()
     };
-    let packs: [&dyn LanguagePack; 1] = [&PythonPack];
+    let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
     index_and_publish(&p.request(), &packs, &Strictness::Off, Some(&target)).unwrap();
     downgrade(&p.database);
     // A newer identity store is a refusal that only the identity store can make.

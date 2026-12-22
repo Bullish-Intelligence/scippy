@@ -12,7 +12,7 @@ fn index_to_file(
     request: &IndexRequest,
     packs: &[&dyn LanguagePack],
 ) -> Result<IndexReport, ScippyError> {
-    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w))?;
     write_scip(&request.output, &result.encode_scip()?)?;
     Ok(result.into_report())
 }
@@ -62,7 +62,7 @@ fn the_files_of_a_pack_without_analysis_are_skipped_files_in_the_snapshot() {
     std::fs::write(root.join("b.stub"), "y\n").unwrap();
     let request = IndexRequest::new(&root, dir.path().join("index.scip"));
     let snapshot = PreparedWorkspace::new(&request, &[&StubPack])
-        .and_then(|workspace| analyze(&workspace, None))
+        .and_then(|workspace| analyze(&workspace))
         .unwrap();
     let rows: Vec<_> = snapshot
         .lost_files()

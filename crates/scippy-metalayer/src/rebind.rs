@@ -1,6 +1,6 @@
 //! The rebinding engine: give each declaration of a new run an old entity id or a new id.
 //!
-//! The design is in `METALAYER_IDENTITY.md`, sections 5 and 6. The engine runs in one
+//! The engine runs in one
 //! transaction of the identity store. It never reads or writes the facts store.
 //!
 //! The engine is generic over the family of the entities. A family supplies its items (the

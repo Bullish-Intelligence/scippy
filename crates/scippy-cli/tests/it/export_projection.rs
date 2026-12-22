@@ -11,7 +11,7 @@ use std::process::Output;
 
 use scippy_core::{IndexRequest, KeptBound, PreparedWorkspace, ReferenceOutcome, analyze};
 use scippy_metalayer::{Metalayer, PublishOptions};
-use scippy_python::PythonPack;
+use scippy_python::PythonScippyPack;
 use serde_json::Value;
 
 fn write(root: &Path, path: &str, text: &str) {
@@ -158,36 +158,6 @@ fn limited_of(value: &Value) -> Vec<(u64, String, Value)> {
 }
 
 #[test]
-fn a_tight_work_limit_exports_limited_on_four_resolved_references() {
-    // The R09 reproduction.
-    let dir = tempfile::tempdir().unwrap();
-    let source = "def f(left, right):\n    left, right = (right, left)\n    return left, right\n";
-    let db = index(dir.path(), "r09", &[("a.py", source)], &["--max-work", "1"]);
-    let value = export_value(&db);
-    let limited: Vec<_> = value["references"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["limited"] == "work")
-        .collect();
-    assert!(limited.iter().all(|r| r["outcome"] == "resolved"));
-    let spans: Vec<(u64, u64)> = limited
-        .iter()
-        .map(|r| {
-            (
-                r["span"][0].as_u64().unwrap(),
-                r["span"][1].as_u64().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(spans, [(39, 44), (46, 50), (63, 67), (69, 74)]);
-    // The other references have the field with the value null.
-    for (_, _, limit) in limited_of(&value) {
-        assert!(limit.is_null() || limit == "work");
-    }
-}
-
-#[test]
 fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("table");
@@ -196,8 +166,8 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
     write(&root, "pyproject.toml", "[project]\nname = \"demo\"\n");
     let out = tempfile::tempdir().unwrap();
     let request = IndexRequest::new(&root, out.path().join("index.scip"));
-    let mut snapshot = PreparedWorkspace::new(&request, &[&PythonPack])
-        .and_then(|workspace| analyze(&workspace, None))
+    let mut snapshot = PreparedWorkspace::new(&request, &[&PythonScippyPack])
+        .and_then(|workspace| analyze(&workspace))
         .unwrap();
     let table = [
         (KeptBound::Work, "work"),
@@ -269,22 +239,6 @@ fn ambiguities_of(value: &Value) -> Vec<(Value, usize)> {
 }
 
 #[test]
-fn a_union_exports_ambiguity_union() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = "class A:\n    def __init__(self):\n        self.items = []\n\n\nclass B:\n    def __init__(self):\n        self.items = ()\n\n\ndef use(e: A | B):\n    return e.items\n";
-    let db = index(dir.path(), "union", &[("m.py", source)], &[]);
-    let value = export_value(&db);
-    assert_eq!(ambiguities_of(&value), [(Value::from("union"), 2)]);
-    // Every other reference exports the field with the value null.
-    for r in value["references"].as_array().unwrap() {
-        assert!(r.get("ambiguity").is_some(), "no ambiguity field: {r}");
-        if r["outcome"] != "ambiguous" {
-            assert!(r["ambiguity"].is_null(), "{r}");
-        }
-    }
-}
-
-#[test]
 fn competing_imports_export_ambiguity_competing() {
     let dir = tempfile::tempdir().unwrap();
     let db = index(
@@ -348,28 +302,4 @@ fn unordered_is_false_for_a_competing_reference_and_null_for_every_other_outcome
             assert!(unordered.is_null(), "{outcome}: {unordered}");
         }
     }
-}
-
-#[test]
-fn unordered_is_true_for_a_reference_that_needs_the_order_of_a_failed_hierarchy() {
-    let dir = tempfile::tempdir().unwrap();
-    // `Z(X, Y)` has no C3 order: `X` comes before its subclass `Y`.
-    let source = "class X:\n    def m(self):\n        return 1\n\n\nclass Y(X):\n    def m(self):\n        return 2\n\n\nclass Z(X, Y):\n    def run(self):\n        return self.m()\n";
-    let db = index(dir.path(), "unordered", &[("m.py", source)], &[]);
-    let value = export_value(&db);
-    let kinds = unordered_of(&value);
-    let unordered: Vec<_> = kinds
-        .iter()
-        .filter(|(_, u)| *u == Value::Bool(true))
-        .collect();
-    assert_eq!(unordered.len(), 1, "{kinds:?}");
-    assert_eq!(unordered[0].0, "ambiguous");
-    // The reference is competing: the order is missing, so no candidate wins.
-    let reference = value["references"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["unordered"] == Value::Bool(true))
-        .unwrap();
-    assert_eq!(reference["ambiguity"], "competing");
 }

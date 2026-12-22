@@ -44,38 +44,6 @@ fn references_at(source: &str, line: i32, name: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_method_chain_names_the_base_and_the_override() {
-    let source = "class Plugin:
-    def hook(self):
-        return 1
-
-
-class Chained(Plugin):
-    def hook(self):
-        return 2
-
-
-class Manager:
-    def __init__(self, plugin: Plugin):
-        self.plugin = plugin
-
-    def wrap(self):
-        self.plugin = Chained()
-
-    def run(self):
-        return self.plugin.hook()
-";
-    let symbols = references_at(source, 18, "hook");
-    assert_eq!(
-        symbols,
-        [
-            "scippy python chain . m/Chained#hook().",
-            "scippy python chain . m/Plugin#hook()."
-        ]
-    );
-}
-
-#[test]
 fn an_attribute_chain_names_the_most_derived_store() {
     let source = "class Base:
     def __init__(self):

@@ -1,7 +1,7 @@
 //! The identity store: a second SQLite file with entities, locators, and annotations.
 //!
 //! The facts store drops its tables when its version changes. This store never drops a table.
-//! The design is in `METALAYER_IDENTITY.md`, sections 3 and 4. This file holds the tables, the
+//! This file holds the tables, the
 //! open rules, the record types, and the low-level helpers. The rebinding engine and the
 //! annotation API (`identity/ops.rs`) call the helpers.
 
@@ -30,7 +30,7 @@ pub(crate) const CONTAINER_SEPARATOR: char = '\u{1f}';
 /// escape inside a name. It also stands alone for the one empty name.
 pub(crate) const CONTAINER_ESCAPE: char = '\u{1e}';
 
-/// The tables. The design is in `METALAYER_IDENTITY.md`, section 4.
+/// The tables.
 pub(crate) const IDENTITY_DDL: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE entity (
@@ -250,7 +250,7 @@ impl EntityKind {
     }
 }
 
-/// The rebinding tier that bound an entity. `METALAYER_IDENTITY.md`, sections 6 and 7.
+/// The rebinding tier that bound an entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Tier {

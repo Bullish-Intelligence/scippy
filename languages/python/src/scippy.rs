@@ -10,31 +10,27 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use scippy_core::{
-    Analysis, DeclKind, Descriptor, Engine, EngineLanguage, ExternalIdentity, HeaderSupertype,
+    DeclKind, Descriptor, Engine, EngineLanguage, ExternalIdentity, HeaderSupertype,
     HierarchyFailure, InputProblem, LanguagePack, Manifest, NativeAnalysis, NativeInput,
     NativeOutput, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
     ProjectRelativePath, Redeclaration, RootMode, Scope, SymbolKind, analyze_with_engine,
 };
 use scippy_engine::{Claim, Grammar, Grammars, Listing, Outside, Pack, PackSource};
 
-use super::{BUILTINS_MODULE, PythonModel, PythonPack, STDLIB_MANAGER, describe, stub_version};
+use crate::data::BUILTINS_SOURCE;
+use crate::model::{self, BUILTINS_MODULE, PythonModel, STDLIB_MANAGER, describe, stub_version};
 
-/// The Python pack that uses the Scippy engine. `PythonPack` is the one that uses Stack Graphs.
+/// The Python pack that uses the Scippy engine.
 pub struct PythonScippyPack;
 
-/// The files of the pack, as the folder `pack` holds them.
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/pack_embedded.rs"));
+}
+
+/// The files of the pack, as the folder `pack` holds them. The build script reads the whole
+/// folder, so the list of query files exists once.
 fn pack_source() -> PackSource {
-    PackSource {
-        table: include_str!("../pack/pack.toml").to_owned(),
-        queries: [
-            ("declarations.scm", include_str!("../pack/declarations.scm")),
-            ("match.scm", include_str!("../pack/match.scm")),
-            ("scopes.scm", include_str!("../pack/scopes.scm")),
-            ("types.scm", include_str!("../pack/types.scm")),
-        ]
-        .map(|(name, text)| (name.to_owned(), text.to_owned()))
-        .into(),
-    }
+    embedded::pack_source()
 }
 
 /// The pack, loaded once. The message holds the reason when the embedded files do not load.
@@ -52,15 +48,15 @@ fn pack() -> Result<&'static Arc<Pack>, &'static str> {
 
 impl LanguagePack for PythonScippyPack {
     fn id(&self) -> &'static str {
-        PythonPack.id()
+        model::PACK_ID
     }
 
     fn scip_language(&self) -> &'static str {
-        PythonPack.scip_language()
+        model::SCIP_LANGUAGE
     }
 
     fn accepts(&self, path: &Path) -> bool {
-        PythonPack.accepts(path)
+        model::accepts(path)
     }
 
     fn engine(&self) -> Option<Engine<'_>> {
@@ -72,21 +68,20 @@ impl LanguagePack for PythonScippyPack {
             pack: self.id(),
             message: format!("the embedded pack does not load: {message}"),
         })?;
-        let stub = tree_sitter_stack_graphs_python::STACK_GRAPHS_BUILTINS_SOURCE;
         Ok(Box::new(Prepared {
             pack: Arc::clone(pack),
-            stdlib: PythonModel::stdlib(&stub_version(stub)),
+            stdlib: PythonModel::stdlib(&stub_version(BUILTINS_SOURCE)),
         }))
     }
 }
 
 impl NativeAnalysis for PythonScippyPack {
     fn default_package(&self) -> Package {
-        PythonPack.default_package()
+        model::default_package()
     }
 
     fn manifest_name(&self) -> Option<&'static str> {
-        PythonPack.manifest_name()
+        model::manifest_name()
     }
 
     fn project_model(
@@ -99,15 +94,15 @@ impl NativeAnalysis for PythonScippyPack {
     }
 
     fn hierarchy_failure(&self) -> HierarchyFailure {
-        PythonPack.hierarchy_failure()
+        model::hierarchy_failure()
     }
 
     fn redeclaration(&self) -> Redeclaration {
-        PythonPack.redeclaration()
+        model::redeclaration()
     }
 
     fn omitted_supertypes(&self, header: &[HeaderSupertype<'_>]) -> Vec<usize> {
-        PythonPack.omitted_supertypes(header)
+        model::omitted_supertypes(header)
     }
 
     fn input_problems(
@@ -116,7 +111,7 @@ impl NativeAnalysis for PythonScippyPack {
         files: &[ProjectRelativePath],
         manifests: &[Manifest],
     ) -> Vec<InputProblem> {
-        PythonPack.input_problems(root, files, manifests)
+        model::input_problems(root, files, manifests)
     }
 }
 
@@ -144,7 +139,7 @@ impl PreparedPack for Prepared {
 
 impl EngineLanguage for Prepared {
     fn repair_syntax(&self, source: &str) -> Option<String> {
-        PythonPack.repair_syntax(source)
+        model::repair_syntax(source)
     }
 
     fn builtin_identity(&self, name: &str, kind: DeclKind) -> ExternalIdentity {
@@ -226,8 +221,9 @@ mod tests {
     /// The embedded files are the files of the folder, so a new query file cannot be missed.
     #[test]
     fn the_embedded_pack_is_the_folder() {
-        let folder = PackSource::read_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("pack"))
-            .expect("the pack folder reads");
+        let folder =
+            PackSource::read_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/python"))
+                .expect("the pack folder reads");
         let embedded = pack_source();
         assert_eq!(embedded.table, folder.table);
         let mut queries = embedded.queries;

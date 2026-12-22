@@ -12,7 +12,7 @@ publishDir = "public"
 theme = ["siteman-default"]
 
 [params]
-  description = "Scippy builds SCIP indexes for source code and linked project notes."
+  description = "Scippy builds SCIP indexes for Python source trees."
 
 [markup.highlight]
   noClasses = false
@@ -28,8 +28,8 @@ theme = ["siteman-default"]
   docs_label = "Documentation"
 
 [params.siteman.hero]
-  eyebrow = "Code and notes indexer"
-  lede = "Build SCIP indexes from Python projects, experimental TypeScript packs, and Loci note vaults."
+  eyebrow = "Code indexer"
+  lede = "Build SCIP indexes from Python projects with one data-driven pack and one resolver."
 
 [[params.siteman.hero.actions]]
   text = "Quickstart"

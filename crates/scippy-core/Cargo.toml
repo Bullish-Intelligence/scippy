@@ -15,20 +15,14 @@ test-support = []
 
 [dependencies]
 scippy-model = { path = "../scippy-model" }
+scippy-scip = { path = "../scippy-scip" }
 scippy-engine = { path = "../scippy-engine" }
-stack-graphs = { workspace = true, features = ["serde", "bincode"] }
-tree-sitter-stack-graphs.workspace = true
 tree-sitter.workspace = true
 streaming-iterator = "0.1"
 protobuf.workspace = true
 scip.workspace = true
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
-rusqlite = { version = "0.28", features = ["bundled"] }
-sha2 = "0.10"
-bincode = "2"
-controlled-option = "0.4"
-zstd = "0.13"
 
 [dev-dependencies]
 tempfile.workspace = true

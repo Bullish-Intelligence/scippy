@@ -1363,3 +1363,318 @@ Review of the lost locations:
 The unit tests of `inherit.rs` cover the known receiver (MRO, diamond, the argparse shape, `object` last),
 a base-typed receiver with overrides (union, and ambiguous above 4), the attribute chain with an
 annotated base, and the scrapy shape. The language test `e2e.rs` has `a_base_class_in_a_class_body_gives_its_own_member`.
+
+## Run 2026-12-25: step 1 baseline, new engine (`--engine scippy`)
+
+Baseline commit: `d0cd21f5676b4db436b4a01a5a908d1b719c8074` (detached HEAD with the design and
+plan updates). Release binary saved at
+`/home/andrew/.local/state/scippy/step1/scippy-d0cd21f`, SHA-256
+`6dc50b230f0edf278b0e29b66a62df4e01758fe3b1ed9520de83ca7565f189af`. Build recipe:
+`devenv shell -- cargo build --locked --release -p scippy-cli --bin scippy` at that commit.
+Tool versions from the devenv shell: rustc 1.99.0, cargo 1.99.0, scip 0.10.0, Python 3.12.12,
+nix 2.34.8. Reference tool: scip-python 0.6.8. Corpora were fetched with
+`scripts/oracle/fetch_corpora.sh` at the pins in its header and each reference index was built
+with `scripts/oracle/run_tools.sh CORPUS CORPUS scip-python` into
+`ORACLE_DIR/ref/CORPUS.scip` (rich 100, mypy 187, stdlib 160, scrapy 171, celery 155,
+pydantic-ai 425 `.py` files).
+
+Artifacts are in `/home/andrew/.local/state/scippy/step1/`:
+`reference-d0cd21f/` (48 fixed reference inputs: 27 Python fixtures, 18 CLI identity fixtures,
+2 CLI mixed fixtures, rich; each has `index.scip`, `report.json`, `facts.db`, `export.json`,
+exit statuses, and `SHA256SUMS`; inputs snapshotted under `inputs/` with content hashes),
+`runs-new-engine/`, `runs-baseline-engine/`, `link-reports/` (`all.json`, `all.md` and one file
+per corpus), `consumer-smoke/`, and `score-*-*.txt`. The comparison script is
+`scripts/reference_set.py`; a self-check capture from the baseline commit compared 48 cases with
+0 differences (`reference-selfcheck.txt`). Oracle scripts now take `SCIPPY_ENGINE=scippy`.
+
+### New engine scores against scip-python 0.6.8
+
+Indexing options for the new engine: `--engine scippy`, default limits and jobs, `--package-name
+CORPUS`; `--trace` for the trace used by `analyze.py` (the reference index run uses no trace).
+No graph cache is started by the new engine. "Files" is the scip-python document count / corpus
+`.py` count / Scippy document count. Strict and covered are equal here because this baseline
+produces no multi-symbol occurrences.
+
+| Corpus | Files ref/corpus/Scippy | sp in-proj | Scippy in-proj | both | Strict recall | Strict precision | Covered recall | Covered precision | real wrong | scippy_missing |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| rich | 100/100/100 | 20,411 | 20,588 | 19,987 | 96.9820% (19,795/20,411) | 99.0394% (19,795/19,987) | 96.9820% (19,795/20,411) | 99.0394% (19,795/19,987) | 0 | 424 |
+| mypy | 187/187/187 | 154,016 | 146,824 | 143,094 | 89.2290% (137,427/154,016) | 96.0397% (137,427/143,094) | 89.2290% (137,427/154,016) | 96.0397% (137,427/143,094) | 0 | 10,922 |
+| stdlib | 160/160/160 | 59,960 | 63,082 | 58,241 | 96.5327% (57,881/59,960) | 99.3819% (57,881/58,241) | 96.5327% (57,881/59,960) | 99.3819% (57,881/58,241) | 0 | 1,719 |
+| scrapy | 171/171/171 | 17,374 | 18,113 | 17,294 | 96.8344% (16,824/17,374) | 97.2823% (16,824/17,294) | 96.8344% (16,824/17,374) | 97.2823% (16,824/17,294) | 0 | 80 |
+| celery | 155/155/155 | 33,120 | 33,739 | 32,843 | 97.6661% (32,347/33,120) | 98.4898% (32,347/32,843) | 97.6661% (32,347/33,120) | 98.4898% (32,347/32,843) | 1 | 277 |
+| pydantic-ai | 425/425/425 | 160,666 | 163,365 | 156,289 | 96.4131% (154,903/160,666) | 99.1132% (154,903/156,289) | 96.4131% (154,903/160,666) | 99.1132% (154,903/156,289) | 0 | 4,377 |
+| **all six** | | **445,547** | **445,711** | **427,748** | **94.0814% (419,177/445,547)** | **97.9963% (419,177/427,748)** | **94.0814% (419,177/445,547)** | **97.9963% (419,177/427,748)** | **1** | **17,799** |
+
+Coverage counts (Scippy references without a scip-python in-project reference) for the same runs:
+rich 455 none + 146 external, mypy 1,999 + 1,731, stdlib 118 + 4,723, scrapy 783 + 36,
+celery 735 + 161, pydantic-ai 3,564 + 3,512. These are references the reference tool cannot
+judge, separate from target disagreements. The `sp_wrong` positions (named scip-python coarse
+rules) are stdlib 9 and pydantic-ai 26; all other corpora are 0. Whole target sets differ from
+overlap counts; see the link-difference tables below.
+
+### Both engines with the baseline build (`stack-graphs` against `scippy`)
+
+The same baseline binary and same corpus roots were indexed with each engine (both runs with
+`--trace`; graph cache off for the Stack Graphs run). Stack Graphs keeps its graph-cache option
+enabled in its report; the new engine does not have that option.
+
+| Corpus | Engine | sp in-proj | both | Strict recall | Strict precision | Covered recall | Covered precision | multi-symbol | real wrong | scippy_missing |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| rich | stack-graphs | 20,411 | 20,126 | 97.6581% | 99.0410% | 97.6630% | 99.0411% | 1 | 0 | 284 |
+| rich | scippy | 20,411 | 19,987 | 96.9820% | 99.0394% | 96.9820% | 99.0394% | 0 | 0 | 424 |
+| mypy | stack-graphs | 154,016 | 151,951 | 94.3694% | 95.6519% | 94.4610% | 95.6220% | 217 | 0 | 1,870 |
+| mypy | scippy | 154,016 | 143,094 | 89.2290% | 96.0397% | 89.2290% | 96.0397% | 0 | 0 | 10,922 |
+| stdlib | stack-graphs | 59,960 | 59,287 | 98.1704% | 99.2848% | 98.1838% | 99.2849% | 11 | 0 | 665 |
+| stdlib | scippy | 59,960 | 58,241 | 96.5327% | 99.3819% | 96.5327% | 99.3819% | 0 | 0 | 1,719 |
+| scrapy | stack-graphs | 17,374 | 17,303 | 96.8862% | 97.2837% | 96.8919% | 97.2839% | 1 | 0 | 70 |
+| scrapy | scippy | 17,374 | 17,294 | 96.8344% | 97.2823% | 96.8344% | 97.2823% | 0 | 0 | 80 |
+| celery | stack-graphs | 33,120 | 32,928 | 97.8895% | 98.4603% | 97.9378% | 98.4610% | 16 | 1 | 176 |
+| celery | scippy | 33,120 | 32,843 | 97.6661% | 98.4898% | 97.6661% | 98.4898% | 0 | 1 | 277 |
+| pydantic-ai | stack-graphs | 160,666 | 156,075 | 96.3850% | 99.2202% | 96.4641% | 99.2183% | 131 | 0 | 4,460 |
+| pydantic-ai | scippy | 160,666 | 156,289 | 96.4131% | 99.1132% | 96.4131% | 99.1132% | 0 | 0 | 4,377 |
+| **all six** | stack-graphs | **445,547** | **437,670** | **96.1183%** | **97.8482%** | **96.1842% (428,546/445,547)** | **97.8366% (428,546/438,022)** | **377** | **1** | **7,525** |
+| **all six** | scippy | **445,547** | **427,748** | **94.0814%** | **97.9963%** | **94.0814%** | **97.9963%** | **0** | **1** | **17,799** |
+
+### Link-difference report
+
+`scripts/oracle/link_report.py` produced `step1/link-reports/all.md` and `all.json`. It reports,
+for each corpus and reference kind (`import`, `name`, `attribute`, `self_cls`), Scippy against
+scip-python and the two engines against each other. The engine comparison separates changed
+references that scip-python can judge (it has an in-project target) from those it cannot (no
+reference at that site, or only an external target), and compares whole target sets beside
+overlap so an extra or missing union member is visible. The new engine's 0 multi-symbol positions
+mean its strict and covered scores coincide; the Stack Graphs baseline has 377 multi-symbol
+positions across the six corpora.
+
+Full per-corpus and per-kind tables:
+
+## rich
+Files: corpus .py 100; scip-python docs 100; new engine docs 100; base docs 100; new/scip-python common 100.
+Aggregate: strict 96.9820% (19795/20411 recall), 99.0394% (19795/19987 precision); covered 96.9820% (19795/20411), 99.0394% (19795/19987); multi-symbol 0.
+
+New engine compared with scip-python, by reference kind. Sites: reference sites, Scippy sites, shared sites, reference sites missing in Scippy, Scippy-only sites. Targets at shared in-project sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets; reference target missing; Scippy extra target unjudgeable.
+| kind | ref sites | Sc sites | shared | ref missing | ref tgt missing (site) | Sc only | in-proj shared | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | ref tgt missing (shared) | extra unjudgeable |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 1393 | 1853 | 1393 | 0 | 0 | 460 | 749 | 634 | 6 | 109 | 109 | 115 | 0 | 10 |
+| name | 18452 | 17447 | 17407 | 1045 | 688 | 40 | 12708 | 11063 | 1645 | 0 | 0 | 1645 | 44 | 121 |
+| attribute | 4727 | 4831 | 4616 | 111 | 111 | 215 | 3296 | 2709 | 504 | 83 | 83 | 587 | 348 | 15 |
+| self_cls | 2467 | 2467 | 2467 | 0 | 0 | 0 | 2467 | 2467 | 0 | 0 | 0 | 0 | 0 | 0 |
+| total | 27039 | 26598 | 25883 | 1156 | 799 | 715 | 19220 | 16873 | 2155 | 192 | 192 | 2347 | 392 | 146 |
+
+Both engines compared on the same corpus, by reference kind. Sites: base/stack sites, new sites, missing in new, extra in new. Outcomes: shared positions whose outcome changed. Targets at shared target sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets. Judge split of changed positions against scip-python.
+| kind | base sites | new sites | missing in new | extra in new | outcome changed | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | cannot judge (no ref) | cannot judge (external) | can judge | agrees base | agrees new | agrees both | agrees neither |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 1856 | 1858 | 0 | 2 | 400 | 1335 | 0 | 121 | 121 | 121 | 17 | 501 | 5 | 5 | 0 | 0 | 0 |
+| name | 17366 | 17442 | 44 | 120 | 618 | 16073 | 2 | 341 | 343 | 341 | 41 | 958 | 129 | 38 | 86 | 2 | 3 |
+| attribute | 5383 | 4831 | 553 | 1 | 882 | 3168 | 68 | 9 | 77 | 9 | 446 | 589 | 491 | 235 | 66 | 66 | 124 |
+| self_cls | 2467 | 2467 | 0 | 0 | 0 | 2467 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| total | 27072 | 26598 | 597 | 123 | 1900 | 23043 | 70 | 471 | 541 | 471 | 504 | 2048 | 625 | 278 | 152 | 68 | 127 |
+
+Outcome transitions (base -> new, total): ambiguous_to_unresolved=2, resolved_to_resolved=23601, resolved_to_unresolved=686, unresolved_to_resolved=1212, unresolved_to_unresolved=948
+
+## mypy
+Files: corpus .py 187; scip-python docs 187; new engine docs 187; base docs 187; new/scip-python common 187.
+Aggregate: strict 89.2290% (137427/154016 recall), 96.0397% (137427/143094 precision); covered 89.2290% (137427/154016), 96.0397% (137427/143094); multi-symbol 0.
+
+New engine compared with scip-python, by reference kind. Sites: reference sites, Scippy sites, shared sites, reference sites missing in Scippy, Scippy-only sites. Targets at shared in-project sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets; reference target missing; Scippy extra target unjudgeable.
+| kind | ref sites | Sc sites | shared | ref missing | ref tgt missing (site) | Sc only | in-proj shared | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | ref tgt missing (shared) | extra unjudgeable |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 6717 | 7974 | 6717 | 0 | 0 | 1257 | 5384 | 4257 | 97 | 1030 | 1030 | 1127 | 0 | 19 |
+| name | 118957 | 114752 | 114701 | 4256 | 3969 | 51 | 89526 | 75401 | 13343 | 782 | 851 | 14068 | 579 | 553 |
+| attribute | 47349 | 47720 | 46305 | 1044 | 1006 | 1415 | 27314 | 16670 | 6789 | 3855 | 3856 | 10643 | 10129 | 1159 |
+| self_cls | 16110 | 16111 | 16108 | 2 | 2 | 3 | 16107 | 16104 | 3 | 0 | 0 | 3 | 0 | 0 |
+| total | 189133 | 186557 | 183831 | 5302 | 4977 | 2726 | 138331 | 112432 | 20232 | 5667 | 5737 | 25841 | 10708 | 1731 |
+
+Both engines compared on the same corpus, by reference kind. Sites: base/stack sites, new sites, missing in new, extra in new. Outcomes: shared positions whose outcome changed. Targets at shared target sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets. Judge split of changed positions against scip-python.
+| kind | base sites | new sites | missing in new | extra in new | outcome changed | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | cannot judge (no ref) | cannot judge (external) | can judge | agrees base | agrees new | agrees both | agrees neither |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 7965 | 7974 | 0 | 9 | 814 | 6907 | 0 | 244 | 244 | 244 | 23 | 1044 | 0 | 0 | 0 | 0 | 0 |
+| name | 114901 | 114752 | 234 | 85 | 3546 | 109143 | 0 | 769 | 769 | 769 | 228 | 3827 | 581 | 549 | 7 | 0 | 25 |
+| attribute | 49847 | 47720 | 2127 | 0 | 14184 | 28787 | 80 | 240 | 320 | 240 | 1246 | 5505 | 10012 | 7573 | 122 | 76 | 2241 |
+| self_cls | 16112 | 16111 | 1 | 0 | 0 | 16110 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| total | 188825 | 186557 | 2362 | 94 | 18544 | 160947 | 80 | 1253 | 1333 | 1253 | 1498 | 10376 | 10593 | 8122 | 129 | 76 | 2266 |
+
+Outcome transitions (base -> new, total): ambiguous_to_ambiguous=142, ambiguous_to_resolved=19, ambiguous_to_unresolved=64, resolved_to_ambiguous=3, resolved_to_resolved=162305, resolved_to_unresolved=12611, unresolved_to_resolved=5847, unresolved_to_unresolved=5472
+
+## stdlib
+Files: corpus .py 160; scip-python docs 160; new engine docs 160; base docs 160; new/scip-python common 160.
+Aggregate: strict 96.5327% (57881/59960 recall), 99.3819% (57881/58241 precision); covered 96.5327% (57881/59960), 99.3819% (57881/58241); multi-symbol 0.
+
+New engine compared with scip-python, by reference kind. Sites: reference sites, Scippy sites, shared sites, reference sites missing in Scippy, Scippy-only sites. Targets at shared in-project sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets; reference target missing; Scippy extra target unjudgeable.
+| kind | ref sites | Sc sites | shared | ref missing | ref tgt missing (site) | Sc only | in-proj shared | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | ref tgt missing (shared) | extra unjudgeable |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 1482 | 1757 | 1482 | 0 | 0 | 275 | 136 | 135 | 0 | 1 | 1 | 1 | 64 | 128 |
+| name | 53447 | 49399 | 49339 | 4108 | 3107 | 60 | 33423 | 25268 | 8146 | 9 | 26 | 8138 | 273 | 4498 |
+| attribute | 17647 | 23097 | 16688 | 959 | 907 | 6409 | 8663 | 5983 | 2330 | 350 | 350 | 2680 | 1244 | 60 |
+| self_cls | 12181 | 12162 | 12162 | 19 | 18 | 0 | 12125 | 11957 | 168 | 0 | 0 | 168 | 0 | 37 |
+| total | 84757 | 86415 | 79671 | 5086 | 4032 | 6744 | 54347 | 43343 | 10644 | 360 | 377 | 10987 | 1581 | 4723 |
+
+Both engines compared on the same corpus, by reference kind. Sites: base/stack sites, new sites, missing in new, extra in new. Outcomes: shared positions whose outcome changed. Targets at shared target sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets. Judge split of changed positions against scip-python.
+| kind | base sites | new sites | missing in new | extra in new | outcome changed | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | cannot judge (no ref) | cannot judge (external) | can judge | agrees base | agrees new | agrees both | agrees neither |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 1752 | 1765 | 0 | 13 | 771 | 371 | 0 | 606 | 606 | 606 | 168 | 1154 | 68 | 52 | 0 | 0 | 16 |
+| name | 49581 | 49391 | 258 | 68 | 2572 | 44823 | 0 | 1070 | 1070 | 1070 | 244 | 3414 | 308 | 210 | 53 | 0 | 45 |
+| attribute | 25347 | 23097 | 2250 | 0 | 5778 | 8353 | 233 | 587 | 817 | 590 | 1913 | 4828 | 2146 | 812 | 137 | 233 | 964 |
+| self_cls | 12162 | 12162 | 0 | 0 | 0 | 12162 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| total | 88842 | 86415 | 2508 | 81 | 9121 | 65709 | 233 | 2263 | 2493 | 2266 | 2325 | 9396 | 2522 | 1074 | 190 | 233 | 1025 |
+
+Outcome transitions (base -> new, total): ambiguous_to_ambiguous=3, ambiguous_to_unresolved=39, resolved_to_absent=3, resolved_to_ambiguous=4, resolved_to_resolved=68315, resolved_to_unresolved=4149, unresolved_to_resolved=4926, unresolved_to_unresolved=8886
+
+## scrapy
+Files: corpus .py 171; scip-python docs 171; new engine docs 171; base docs 171; new/scip-python common 171.
+Aggregate: strict 96.8344% (16824/17374 recall), 97.2823% (16824/17294 precision); covered 96.8344% (16824/17374), 97.2823% (16824/17294); multi-symbol 0.
+
+New engine compared with scip-python, by reference kind. Sites: reference sites, Scippy sites, shared sites, reference sites missing in Scippy, Scippy-only sites. Targets at shared in-project sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets; reference target missing; Scippy extra target unjudgeable.
+| kind | ref sites | Sc sites | shared | ref missing | ref tgt missing (site) | Sc only | in-proj shared | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | ref tgt missing (shared) | extra unjudgeable |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 2372 | 3465 | 2372 | 0 | 0 | 1093 | 1085 | 627 | 1 | 457 | 457 | 458 | 0 | 1 |
+| name | 14243 | 13883 | 13871 | 372 | 368 | 12 | 9794 | 8861 | 933 | 0 | 11 | 922 | 1 | 31 |
+| attribute | 4282 | 6749 | 4180 | 102 | 100 | 2569 | 2693 | 2440 | 240 | 13 | 13 | 253 | 74 | 4 |
+| self_cls | 3266 | 3260 | 3260 | 6 | 6 | 0 | 3253 | 3247 | 6 | 0 | 0 | 6 | 0 | 0 |
+| total | 24163 | 27357 | 23683 | 480 | 474 | 3674 | 16825 | 15175 | 1180 | 470 | 481 | 1639 | 75 | 36 |
+
+Both engines compared on the same corpus, by reference kind. Sites: base/stack sites, new sites, missing in new, extra in new. Outcomes: shared positions whose outcome changed. Targets at shared target sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets. Judge split of changed positions against scip-python.
+| kind | base sites | new sites | missing in new | extra in new | outcome changed | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | cannot judge (no ref) | cannot judge (external) | can judge | agrees base | agrees new | agrees both | agrees neither |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 3462 | 3465 | 0 | 3 | 1466 | 1922 | 0 | 74 | 74 | 74 | 339 | 1204 | 0 | 0 | 0 | 0 | 0 |
+| name | 13775 | 13883 | 43 | 151 | 1416 | 11460 | 0 | 131 | 131 | 131 | 41 | 1673 | 27 | 1 | 16 | 0 | 10 |
+| attribute | 7433 | 6749 | 705 | 21 | 921 | 2656 | 13 | 0 | 12 | 1 | 722 | 766 | 186 | 42 | 30 | 13 | 101 |
+| self_cls | 3260 | 3260 | 0 | 0 | 0 | 3253 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| total | 27930 | 27357 | 748 | 175 | 3803 | 19291 | 13 | 205 | 217 | 206 | 1102 | 3643 | 213 | 43 | 46 | 13 | 111 |
+
+Outcome transitions (base -> new, total): ambiguous_to_ambiguous=1, ambiguous_to_unresolved=2, resolved_to_resolved=19524, resolved_to_unresolved=401, unresolved_to_resolved=3400, unresolved_to_unresolved=3854
+
+## celery
+Files: corpus .py 155; scip-python docs 155; new engine docs 155; base docs 155; new/scip-python common 155.
+Aggregate: strict 97.6661% (32347/33120 recall), 98.4898% (32347/32843 precision); covered 97.6661% (32347/33120), 98.4898% (32347/32843); multi-symbol 0.
+
+New engine compared with scip-python, by reference kind. Sites: reference sites, Scippy sites, shared sites, reference sites missing in Scippy, Scippy-only sites. Targets at shared in-project sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets; reference target missing; Scippy extra target unjudgeable.
+| kind | ref sites | Sc sites | shared | ref missing | ref tgt missing (site) | Sc only | in-proj shared | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | ref tgt missing (shared) | extra unjudgeable |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 2748 | 3887 | 2748 | 0 | 0 | 1139 | 1225 | 840 | 7 | 378 | 378 | 385 | 0 | 35 |
+| name | 27370 | 26030 | 26029 | 1341 | 1105 | 1 | 18290 | 15179 | 3109 | 2 | 15 | 3100 | 16 | 99 |
+| attribute | 8258 | 12210 | 7844 | 414 | 398 | 4366 | 5422 | 4181 | 1125 | 116 | 124 | 1237 | 199 | 27 |
+| self_cls | 6578 | 6575 | 6575 | 3 | 3 | 0 | 6462 | 6451 | 11 | 0 | 5 | 6 | 0 | 0 |
+| total | 44954 | 48702 | 43196 | 1758 | 1506 | 5506 | 31399 | 26651 | 4252 | 496 | 522 | 4728 | 215 | 161 |
+
+Both engines compared on the same corpus, by reference kind. Sites: base/stack sites, new sites, missing in new, extra in new. Outcomes: shared positions whose outcome changed. Targets at shared target sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets. Judge split of changed positions against scip-python.
+| kind | base sites | new sites | missing in new | extra in new | outcome changed | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | cannot judge (no ref) | cannot judge (external) | can judge | agrees base | agrees new | agrees both | agrees neither |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 3877 | 3887 | 0 | 10 | 1749 | 2042 | 0 | 59 | 59 | 59 | 375 | 1443 | 0 | 0 | 0 | 0 | 0 |
+| name | 26184 | 26030 | 175 | 21 | 2095 | 21492 | 0 | 91 | 91 | 91 | 141 | 2181 | 59 | 8 | 17 | 0 | 34 |
+| attribute | 13349 | 12210 | 1139 | 0 | 1747 | 5407 | 23 | 0 | 10 | 13 | 1016 | 1348 | 571 | 119 | 25 | 23 | 404 |
+| self_cls | 6575 | 6575 | 0 | 0 | 6 | 6462 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 0 | 0 |
+| total | 49985 | 48702 | 1314 | 31 | 5597 | 35403 | 23 | 150 | 160 | 163 | 1532 | 4978 | 630 | 127 | 42 | 23 | 438 |
+
+Outcome transitions (base -> new, total): ambiguous_to_ambiguous=15, ambiguous_to_unresolved=9, resolved_to_resolved=35595, resolved_to_unresolved=1037, unresolved_to_resolved=4551, unresolved_to_unresolved=7464
+
+## pydantic-ai
+Files: corpus .py 425; scip-python docs 425; new engine docs 425; base docs 425; new/scip-python common 425.
+Aggregate: strict 96.4131% (154903/160666 recall), 99.1132% (154903/156289 precision); covered 96.4131% (154903/160666), 99.1132% (154903/156289); multi-symbol 0.
+
+New engine compared with scip-python, by reference kind. Sites: reference sites, Scippy sites, shared sites, reference sites missing in Scippy, Scippy-only sites. Targets at shared in-project sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets; reference target missing; Scippy extra target unjudgeable.
+| kind | ref sites | Sc sites | shared | ref missing | ref tgt missing (site) | Sc only | in-proj shared | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | ref tgt missing (shared) | extra unjudgeable |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 15006 | 19682 | 15006 | 0 | 0 | 4676 | 8943 | 7728 | 75 | 1140 | 1140 | 1215 | 0 | 181 |
+| name | 170223 | 163897 | 163848 | 6375 | 3673 | 49 | 104262 | 92877 | 11359 | 26 | 173 | 11249 | 542 | 3262 |
+| attribute | 36917 | 43072 | 35429 | 1488 | 1480 | 7643 | 23352 | 19886 | 3246 | 220 | 221 | 3465 | 3515 | 67 |
+| self_cls | 14901 | 14902 | 14900 | 1 | 1 | 2 | 14898 | 14892 | 6 | 0 | 0 | 6 | 0 | 2 |
+| total | 237047 | 241553 | 229183 | 7864 | 5154 | 12370 | 151455 | 135383 | 14686 | 1386 | 1534 | 15935 | 4057 | 3512 |
+
+Both engines compared on the same corpus, by reference kind. Sites: base/stack sites, new sites, missing in new, extra in new. Outcomes: shared positions whose outcome changed. Targets at shared target sites: whole set equal, overlap-only, disjoint; sites with missing/extra targets. Judge split of changed positions against scip-python.
+| kind | base sites | new sites | missing in new | extra in new | outcome changed | set eq | overlap only | disjoint | missing tgt sites | extra tgt sites | cannot judge (no ref) | cannot judge (external) | can judge | agrees base | agrees new | agrees both | agrees neither |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| import | 19511 | 19693 | 0 | 182 | 4142 | 13807 | 0 | 1193 | 1193 | 1193 | 513 | 4998 | 6 | 0 | 0 | 0 | 6 |
+| name | 165167 | 163886 | 1562 | 281 | 8255 | 138701 | 1 | 7340 | 7341 | 7340 | 1471 | 15002 | 994 | 385 | 477 | 1 | 131 |
+| attribute | 45499 | 43072 | 2428 | 1 | 9902 | 21126 | 206 | 198 | 369 | 233 | 1636 | 5450 | 5597 | 1996 | 1896 | 206 | 1499 |
+| self_cls | 14892 | 14902 | 0 | 10 | 0 | 14892 | 0 | 0 | 0 | 0 | 0 | 0 | 10 | 0 | 10 | 0 | 0 |
+| total | 245069 | 241553 | 3990 | 474 | 22299 | 188526 | 207 | 8731 | 8903 | 8766 | 3620 | 25450 | 6607 | 2381 | 2383 | 207 | 1636 |
+
+Outcome transitions (base -> new, total): ambiguous_to_ambiguous=98, ambiguous_to_resolved=12, ambiguous_to_unresolved=34, resolved_to_ambiguous=133, resolved_to_resolved=197613, resolved_to_unresolved=6134, unresolved_to_ambiguous=256, unresolved_to_resolved=15730, unresolved_to_unresolved=21056
+
+## Run 2026-12-25: step 7, after the refactor (steps 2 to 6)
+
+Candidate: `d0cd21f` with the uncommitted working tree of steps 2 to 6 and the fixes of the review
+(`docs/plan.md`). Release binary `~/.local/state/scippy/step7/bin/scippy`, SHA-256
+`a47b2088b4fe684adc05ce05d797427d94b5521f8280ffcd8b19aea0591aa0aa`, built with
+`devenv shell -- cargo build --locked --release -p scippy-cli --bin scippy`. Baseline: the step 1
+binary and runs of the section above. Corpora, reference indexes, scip-python 0.6.8 and rustc 1.99.0
+are the same. All six corpora ran, and no corpus or host was missing.
+
+```sh
+scippy index ROOT --output OUT.scip --trace OUT.trace --package-name CORPUS
+python3 -I scripts/oracle/score.py CORPUS RUNDIR
+python3 -I scripts/oracle/link_report.py CORPUS BASE_RUNDIR CANDIDATE_RUNDIR
+```
+
+Artifacts are in `~/.local/state/scippy/step7/`: `runs-new-engine/`, `logs/`, `scores/`,
+`link-reports/`, `diff-step1.txt`, `stdlib-determinism/`, `pyd-ab/`, `ab-small/`, `notes/`,
+`reference/`, `consumer-smoke/` and the scripts in `scripts/`.
+
+### Scores against scip-python 0.6.8
+
+Every number equals step 1, also the coverage counts and `sp_wrong`. A new score of the step 1 runs
+with the same scripts gives the same numbers.
+
+| Corpus | Files ref/corpus/Scippy | sp in-proj | Scippy in-proj | both | Strict recall | Strict precision | Covered recall | Covered precision | real wrong | scippy_missing |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| rich | 100/100/100 | 20,411 | 20,588 | 19,987 | 96.9820% (19,795/20,411) | 99.0394% (19,795/19,987) | 96.9820% (19,795/20,411) | 99.0394% (19,795/19,987) | 0 | 424 |
+| mypy | 187/187/187 | 154,016 | 146,824 | 143,094 | 89.2290% (137,427/154,016) | 96.0397% (137,427/143,094) | 89.2290% (137,427/154,016) | 96.0397% (137,427/143,094) | 0 | 10,922 |
+| stdlib | 160/160/160 | 59,960 | 63,082 | 58,241 | 96.5327% (57,881/59,960) | 99.3819% (57,881/58,241) | 96.5327% (57,881/59,960) | 99.3819% (57,881/58,241) | 0 | 1,719 |
+| scrapy | 171/171/171 | 17,374 | 18,113 | 17,294 | 96.8344% (16,824/17,374) | 97.2823% (16,824/17,294) | 96.8344% (16,824/17,374) | 97.2823% (16,824/17,294) | 0 | 80 |
+| celery | 155/155/155 | 33,120 | 33,739 | 32,843 | 97.6661% (32,347/33,120) | 98.4898% (32,347/32,843) | 97.6661% (32,347/33,120) | 98.4898% (32,347/32,843) | 1 | 277 |
+| pydantic-ai | 425/425/425 | 160,666 | 163,365 | 156,289 | 96.4131% (154,903/160,666) | 99.1132% (154,903/156,289) | 96.4131% (154,903/160,666) | 99.1132% (154,903/156,289) | 0 | 4,377 |
+| **all six** | | **445,547** | **445,711** | **427,748** | **94.0814% (419,177/445,547)** | **97.9963% (419,177/427,748)** | **94.0814% (419,177/445,547)** | **97.9963% (419,177/427,748)** | **1** | **17,799** |
+
+### Changes against step 1
+
+No reference changes between resolved, ambiguous and unresolved.
+
+| Corpus | SCIP bytes | Trace | Changes |
+|---|---|---|---|
+| rich | identical | differs | 12 reasons `receiver-unknown` to `member-not-found`, 2 the other way (step 3) |
+| mypy | identical | identical | none |
+| stdlib | **differ** | differs | 6 `self.x =` sites are declarations now, 1 new declaration, 4 references with other targets |
+| scrapy | identical | differs | 1 reason `receiver-unknown` to `member-not-found` |
+| celery | identical | identical | none |
+| pydantic-ai | identical | differs | 22 reasons `too-deep` to `receiver-unknown`, 1 `member-may-be-in-external-base` to `receiver-unknown` |
+
+The stdlib change is intended. A method that ends in `self = None` declared its fields or not by the
+order of a hash map. The step 1 binary gave at least 6 different indexes in 10 runs, and the new one
+gave the same index in 10 of 10 runs. scip-python counts the 6 sites as references, so of the per-kind
+numbers only stdlib `attribute` moves: whole target set equal 5,983 to 5,976, reference sites missing
+959 to 965. The cause of the one `external-base` reason in pydantic-ai (`exceptions.py:1070`) is not
+known.
+
+### Time and memory
+
+Medians of alternating runs of both binaries in one session: 3 runs for pydantic-ai, 5 for the others,
+no trace. A leftover test process used one of the 8 cores all the time, for both binaries.
+
+| Corpus | Step 1 | Step 7 |
+|---|---:|---:|
+| pydantic-ai (largest, 11 MB) | 13.55 s, 448,816 KB | 13.43 s, 302,296 KB |
+| pydantic-ai with `--trace` | 14.46 s, 516,564 KB | 14.61 s, 374,776 KB |
+| mypy | 8.86 s | 9.18 s |
+| rich | 2.23 s | 2.32 s |
+| scrapy | 1.83 s | 2.02 s |
+
+Peak memory is 27% to 38% lower. The small corpora take 4% to 10% more time.
+
+Single runs of the scored set, with trace: rich 2.54 s and 50,224 KB, mypy 10.33 s and 253,224 KB,
+stdlib 5.97 s and 153,348 KB, scrapy 2.07 s and 56,212 KB, celery 3.56 s and 91,540 KB, pydantic-ai
+14.97 s and 374,928 KB.
+
+### Fresh index and reindex of a project with notes and code
+
+A copy of this repository (6.7 MB: 164 Rust, 121 Python and 48 Markdown files) with `--metalayer`.
+Medians of 3 runs. Exit 3 comes from one fixture that is not UTF-8.
+
+| Run | Time | Peak memory |
+|---|---:|---:|
+| fresh | 7.15 s | 83,472 KB |
+| again, no change | 4.08 s | 80,220 KB |
+| one Python and one Markdown file edited | 4.46 s | 86,336 KB |
+
+Decision: no incremental index now. A full run after an edit takes under 5 s here and 13 s on the
+largest corpus, and the exponential and quadratic cases in `docs/plan.md` matter more.

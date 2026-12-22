@@ -5,9 +5,7 @@ use super::finish::{
 };
 use super::identities::{assign_identities, containers, identity_builder};
 use super::inputs::{ManifestTexts, read_claimed, read_manifests};
-use super::load::{read_source, skip_shadowed};
 use super::{Doc, PackOutput, PackRun, SCHEME};
-use crate::bindings::Place;
 use crate::emit::SymbolInfo;
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
@@ -17,18 +15,66 @@ use crate::language::{
     DependencyAlias, HeaderSupertype, NativeAnalysis, NativeDocument, NativeInput, NativeLink,
     NativeSource, NativeTarget, ReferenceRole, VirtualSymbol,
 };
-use crate::project::ProjectFile;
+use crate::project::{FoundFile, ProjectFile};
+use crate::reconcile::Place;
 use crate::reconcile::{
     BindingOutcome, DeclarationIndex, Evidence, Reconciled, Targeting, UnresolvedReason, decide,
 };
 use crate::report::IndexReport;
+use crate::source::SourceStore;
 use crate::stagelog::StageLog;
 use scippy_model::{
-    AnalysisEdge, DeclKind, Diagnostic, InputLoss, ProjectRelativePath, ReferenceKind, Scope,
-    Severity, SourceAnchor, Stage, SymbolId,
+    AnalysisEdge, DeclKind, Diagnostic, InputLoss, LossReason, ProjectRelativePath, ReferenceKind,
+    Scope, Severity, SourceAnchor, Stage, SymbolId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+
+/// Read the text of a file from the store. When the read fails, count the file as skipped, lose
+/// it, add a diagnostic, and return `None`.
+fn read_source(
+    store: &SourceStore,
+    file: &FoundFile,
+    report: &mut IndexReport,
+) -> Option<Arc<str>> {
+    match store.get(file) {
+        Ok(stored) => Some(Arc::clone(&stored.text)),
+        Err((reason, message)) => {
+            report.files_skipped += 1;
+            super::finish::lose(report, &file.path, *reason);
+            report.diagnostics.push(Diagnostic {
+                severity: Severity::Warning,
+                stage: Stage::Discover,
+                file: Some(file.path.as_str().to_string()),
+                range: None,
+                code: reason.code(),
+                message: message.clone(),
+            });
+            None
+        }
+    }
+}
+
+/// Skip a file that another file shadows: count it, lose it, and name the winner.
+fn skip_shadowed(
+    report: &mut IndexReport,
+    path: &ProjectRelativePath,
+    winner: &ProjectRelativePath,
+) {
+    report.files_shadowed += 1;
+    super::finish::lose(report, path, LossReason::ShadowedFile);
+    report.diagnostics.push(Diagnostic {
+        severity: Severity::Warning,
+        stage: Stage::Identity,
+        file: Some(path.as_str().to_string()),
+        range: None,
+        code: LossReason::ShadowedFile.code(),
+        message: format!(
+            "skipped: {} shadows this file, so no import reaches it",
+            winner.as_str()
+        ),
+    });
+}
 
 /// Index the files of a native pack: the pack declares and resolves, the core finishes.
 ///

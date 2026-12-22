@@ -1,0 +1,26 @@
+# The Notes pack, tier 1: any Markdown file becomes a note with sections, block anchors,
+# aliases and tags. It needs no vault configuration file.
+[pack]
+id = "notes"
+grammar = "markdown"
+tier = 1
+extensions = [".md"]
+skip_dirs = [".git", ".obsidian", "node_modules", "target"]
+queries = ["tags.scm"]
+
+[grammars.markdown]
+symbol = "markdown"
+
+[symbols]
+module = "from-paths"
+function = "namespace"
+class = "type"
+variable = "term"
+
+[paths]
+separator = "/"
+climb = "."
+templates = ["{path}", "{path}.md"]
+package_file = "index.md"
+steps = ["roots"]
+implicit_roots = [""]

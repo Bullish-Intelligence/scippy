@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate the entity rebinding of Scippy (METALAYER_IDENTITY.md section 9.C and 6 "Cost").
+"""Evaluate the entity rebinding of Scippy.
 
 Run it through scripts/identity-eval.sh. Two subcommands exist.
 

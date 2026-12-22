@@ -11,12 +11,10 @@ use scippy_metalayer::{
 };
 
 use index_output::RunOutput;
-use registry::{PythonEngine, registry};
+use registry::registry;
 
-mod cache_choice;
 mod index_output;
 mod metalayer;
-mod notes;
 mod registry;
 
 #[derive(Parser)]
@@ -39,8 +37,6 @@ enum Command {
     Index(Box<IndexArgs>),
     /// List the built-in language packs.
     Languages,
-    /// Resolve versioned note facts over JSON lines on standard input and output.
-    Notes,
     /// Query a metalayer database.
     Metalayer(metalayer::MetalayerArgs),
 }
@@ -53,14 +49,6 @@ struct IndexArgs {
     /// The SCIP file to write.
     #[arg(long, short, default_value = "index.scip")]
     output: PathBuf,
-    /// The engine that indexes Python. It changes Python only: TypeScript and notes do not
-    /// change. It is there to compare the two engines. With `scippy`, the flags of the Stack
-    /// Graphs path have no effect: `--graph-cache`, `--no-graph-cache`,
-    /// `--graph-cache-max-bytes`, `--no-reuse-unchanged-roots`, `--resolve-threads`,
-    /// `--build-threads`, `--memory-budget`, `--max-work`, `--max-queue-len`, and
-    /// `--max-arena-cells`.
-    #[arg(long, value_enum, default_value_t = PythonEngine::StackGraphs)]
-    engine: PythonEngine,
     /// Skip a file larger than this many bytes. The default is 1 MiB. In a vault, it is the
     /// largest `note_max_bytes`.
     #[arg(long)]
@@ -82,40 +70,6 @@ struct IndexArgs {
     /// the same for every value.
     #[arg(long, short, value_parser = clap::value_parser!(u64).range(1..))]
     jobs: Option<u64>,
-    /// Resolve the references of one shard on this many threads. The default is the value of
-    /// `--jobs` divided by the number of shards that run at once, at least 1. So the shard
-    /// threads times the resolve threads do not exceed `--jobs`. The output is the same for
-    /// every value.
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    resolve_threads: Option<u64>,
-    /// Build the graphs of the files of one shard on this many threads. The default is the value
-    /// of `--jobs` divided by the number of shards that run at once, at least 1, as for
-    /// `--resolve-threads`. More threads raise the peak memory. The output is the same for
-    /// every value, with the graph cache on or off.
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    build_threads: Option<u64>,
-    /// Start a shard only while the memory estimates of the running shards stay under this
-    /// size, such as `8G` or `512M`. A shard over the budget runs alone. The default is 50G.
-    #[arg(long, value_parser = parse_size)]
-    memory_budget: Option<u64>,
-    /// Reuse file graphs in this SQLite database. The default file is
-    /// `$XDG_CACHE_HOME/scippy/graph-cache.sqlite`, or `$HOME/.cache/scippy/graph-cache.sqlite`.
-    /// The variable `SCIPPY_GRAPH_CACHE` (a path, or `off`) replaces the default. This flag
-    /// replaces both. A failure of the cache file turns the cache off with one warning, and the
-    /// run goes on. The cache is disposable: delete the file at any time.
-    #[arg(long, conflicts_with = "no_graph_cache")]
-    graph_cache: Option<PathBuf>,
-    /// Run without the graph cache. This wins over `SCIPPY_GRAPH_CACHE`.
-    #[arg(long)]
-    no_graph_cache: bool,
-    /// Keep the graph cache file under this size, such as `1G` or `512M`. After a run, the cache
-    /// deletes its least recently used rows to fit. Zero means no cap. The default is 1G.
-    #[arg(long, value_parser = parse_size)]
-    graph_cache_max_bytes: Option<u64>,
-    /// Index every root again, and do not take the saved output of an unchanged root. Reuse is
-    /// otherwise on when the graph cache is on.
-    #[arg(long)]
-    no_reuse_unchanged_roots: bool,
     /// Publish the analysis to this metalayer SQLite database.
     #[arg(long)]
     metalayer: Option<PathBuf>,
@@ -138,20 +92,16 @@ struct IndexArgs {
     /// does, and the revision records `strict` as true.
     #[arg(long = "strict-scope", value_name = "PATH_PREFIX")]
     strict_scope: Vec<String>,
-    /// Index the project root only. Ignore every extra root: the `[[root]]` tables and the
-    /// `roots_file` of a Loci vault. The discovery rules and the ignore file of the vault still
-    /// apply to the project root. A link that would reach an extra root is missing. The
-    /// revision and the `--json` value record the flag. The root set key stays the project
-    /// root, so a later run without the flag needs no `--replace-root-set`.
+    /// Index the project root only. Ignore every extra root that a pack names. A link that
+    /// would reach an extra root is missing. The revision and the `--json` value record the
+    /// flag. The root set key stays the project root, so a later run without the flag needs no
+    /// `--replace-root-set`.
     #[arg(long, conflicts_with = "roots_links_only")]
     project_root_only: bool,
-    /// Index the project root and keep the extra roots as link targets. The run finds the roots
-    /// as a full run does, and the Loci pack resolves links against the file lists of the roots.
-    /// No Python or TypeScript file of a root is parsed or resolved. A link to a file of a root
-    /// resolves, and the file is a stub document. An anchor into such a file stays unresolved.
-    /// A Markdown note of a root is a note as usual. The revision and the `--json` value record
-    /// the flag. The root set key stays the project root. The flag excludes
-    /// `--project-root-only`.
+    /// Index the project root and keep the extra roots as link targets. No source file of a
+    /// root is parsed or resolved. A link to a file of a root resolves, and the file is a stub
+    /// document. The revision and the `--json` value record the flag. The root set key stays
+    /// the project root. The flag excludes `--project-root-only`.
     #[arg(long, conflicts_with = "project_root_only")]
     roots_links_only: bool,
     /// Print one JSON envelope to the standard output stream, in place of the text summary. A
@@ -170,37 +120,6 @@ struct IndexArgs {
     /// Publish without the identity store. The run does not rebind entities.
     #[arg(long, requires = "metalayer")]
     no_identity: bool,
-    /// Stop the search for one reference after this many units of work. The reference has no
-    /// target. The default is 2,000,000 (see `ResolveLimits`).
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    max_work: Option<u64>,
-    /// Stop the search for one reference when this many paths wait for extension.
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    max_queue_len: Option<u64>,
-    /// Stop the search for one reference after it adds this many cells to the path arenas.
-    /// This bounds the memory of one search. Each resolve thread runs one search at a time.
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    max_arena_cells: Option<u64>,
-}
-
-/// Read a size such as `8G`, `512M`, `64K`, or a plain number of bytes.
-fn parse_size(text: &str) -> Result<u64, String> {
-    let text = text.trim();
-    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = text[digits.len()..].to_ascii_lowercase();
-    let shift = match unit.as_str() {
-        "" | "b" => 0,
-        "k" | "kb" | "kib" => 10,
-        "m" | "mb" | "mib" => 20,
-        "g" | "gb" | "gib" => 30,
-        _ => return Err(format!("unknown size unit `{unit}`")),
-    };
-    let number: u64 = digits
-        .parse()
-        .map_err(|_| format!("`{text}` is not a size"))?;
-    number
-        .checked_mul(1 << shift)
-        .ok_or_else(|| format!("`{text}` is too large"))
 }
 
 /// Make a path absolute and resolve the links of its longest existing parent.
@@ -246,16 +165,13 @@ fn identity_path(args: &IndexArgs) -> Option<PathBuf> {
 
 /// Refuse two output paths that name the same file. A SQLite database also owns the
 /// `-wal`, `-shm`, and `-journal` files beside it.
-fn check_paths(args: &IndexArgs, cache: Option<&Path>) -> Result<(), String> {
+fn check_paths(args: &IndexArgs) -> Result<(), String> {
     let mut named: Vec<(&str, PathBuf)> = vec![("--output", resolve(&args.output))];
     if let Some(path) = &args.trace {
         named.push(("--trace", resolve(path)));
     }
     if let Some(path) = &args.metalayer {
         named.push(("--metalayer", resolve(path)));
-    }
-    if let Some(path) = cache {
-        named.push(("--graph-cache", resolve(path)));
     }
     if let Some(path) = identity_path(args) {
         named.push(("--identity", resolve(&path)));
@@ -271,7 +187,7 @@ fn check_paths(args: &IndexArgs, cache: Option<&Path>) -> Result<(), String> {
         }
     }
     for (database, base) in &named {
-        if !["--metalayer", "--graph-cache", "--identity"].contains(database) {
+        if !["--metalayer", "--identity"].contains(database) {
             continue;
         }
         for suffix in ["-wal", "-shm", "-journal"] {
@@ -290,19 +206,14 @@ fn check_paths(args: &IndexArgs, cache: Option<&Path>) -> Result<(), String> {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Languages => {
-            for pack in registry(PythonEngine::default()) {
+            for pack in registry() {
                 println!("{}", pack.id());
             }
             ExitCode::SUCCESS
         }
-        Command::Notes => notes::run(),
         Command::Metalayer(args) => metalayer::run(args),
         Command::Index(args) => {
-            let choice =
-                cache_choice::choose(args.graph_cache.clone(), args.no_graph_cache, &|name| {
-                    std::env::var_os(name)
-                });
-            if let Err(message) = check_paths(&args, cache_choice::explicit(&choice)) {
+            if let Err(message) = check_paths(&args) {
                 eprintln!("scippy: {message}");
                 return ExitCode::FAILURE;
             }
@@ -310,20 +221,12 @@ fn main() -> ExitCode {
             let IndexArgs {
                 project_root,
                 output,
-                engine,
                 max_file_bytes,
                 max_total_bytes,
                 package_name,
                 package_version,
                 trace,
                 jobs,
-                resolve_threads,
-                build_threads,
-                memory_budget,
-                graph_cache: _,
-                no_graph_cache: _,
-                graph_cache_max_bytes,
-                no_reuse_unchanged_roots,
                 metalayer,
                 strict,
                 strict_scope,
@@ -333,9 +236,6 @@ fn main() -> ExitCode {
                 replace_root_set,
                 identity: _,
                 no_identity: _,
-                max_work,
-                max_queue_len,
-                max_arena_cells,
             } = *args;
             // The clap rules keep the two root flags apart.
             let Some(root_mode) = RootMode::from_flags(project_root_only, roots_links_only) else {
@@ -353,29 +253,8 @@ fn main() -> ExitCode {
             request.package_name = package_name;
             request.package_version = package_version;
             request.trace = trace;
-            request.graph_cache = cache_choice::prepare(choice);
-            if let Some(bytes) = graph_cache_max_bytes {
-                request.graph_cache_max_bytes = bytes;
-            }
-            request.reuse_unchanged_roots = !no_reuse_unchanged_roots;
             if let Some(jobs) = jobs {
                 request.jobs = usize::try_from(jobs).unwrap_or(usize::MAX);
-            }
-            request.resolve_threads =
-                resolve_threads.map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-            request.build_threads = build_threads.map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-            let to_usize = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
-            if let Some(n) = max_work {
-                request.resolve_limits.max_work = to_usize(n);
-            }
-            if let Some(n) = max_queue_len {
-                request.resolve_limits.max_queue_len = to_usize(n);
-            }
-            if let Some(n) = max_arena_cells {
-                request.resolve_limits.max_arena_cells = to_usize(n);
-            }
-            if let Some(bytes) = memory_budget {
-                request.memory_budget = bytes;
             }
             // The library applies `--strict` itself, so that the CLI can print the diagnostics
             // first. Every run needs the snapshot flags for its exit code.
@@ -391,8 +270,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let indexed =
-                index_and_publish(&request, &registry(engine), &strictness, target.as_ref());
+            let indexed = index_and_publish(&request, &registry(), &strictness, target.as_ref());
             match indexed {
                 Ok(IndexRun {
                     report,

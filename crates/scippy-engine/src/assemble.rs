@@ -18,7 +18,7 @@ use crate::syntax::{DigestSpans, Tree};
 
 /// What the matches of the queries said about one file.
 #[derive(Default)]
-pub(crate) struct Drafts {
+pub struct Drafts {
     pub scopes: Vec<ScopeDraft>,
     pub defs: Vec<DefDraft>,
     pub imports: Vec<ImportDraft>,
@@ -45,7 +45,7 @@ pub(crate) struct Drafts {
     pub exports: Vec<ExportDraft>,
 }
 
-pub(crate) struct ScopeDraft {
+pub struct ScopeDraft {
     pub span: Span,
     pub inner: Option<Span>,
     pub hide_from_children: bool,
@@ -55,14 +55,14 @@ pub(crate) struct ScopeDraft {
 }
 
 /// A part of an assignment to the list of exported names.
-pub(crate) struct ExportDraft {
+pub struct ExportDraft {
     pub source: Span,
     pub sequence: bool,
     pub element: Option<Span>,
     pub item: Option<Span>,
 }
 
-pub(crate) struct DefDraft {
+pub struct DefDraft {
     pub kind: DeclKind,
     pub name_span: Span,
     pub extent: Span,
@@ -73,15 +73,34 @@ pub(crate) struct DefDraft {
     pub written: Written,
 }
 
-pub(crate) struct ImportDraft {
+pub struct ImportDraft {
     pub name_span: Span,
     pub whole: Span,
     pub module: String,
     pub item: Option<Span>,
 }
 
-/// Make the facts of a file of `text`.
-pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
+/// Make the facts of a file of `text` from its drafts and its syntax tree.
+pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree, separate_types: bool) -> FileFacts {
+    assemble_parts(text, drafts, Some(tree), separate_types)
+}
+
+/// Make immutable facts from drafts with no syntax tree. A hand-written producer uses this
+/// constructor: the same resolver reads the result as the facts of a parsed file.
+///
+/// The names of the declarations and imports and the module strings are part of the drafts, so
+/// this reads `text` only for names of references that the drafts left empty and for the
+/// exported list strings. No grammar and no syntax tree take part.
+pub fn assemble_drafts(text: &str, drafts: Drafts) -> FileFacts {
+    assemble_parts(text, drafts, None, false)
+}
+
+fn assemble_parts(
+    text: &str,
+    drafts: Drafts,
+    tree: Option<&Tree>,
+    separate_types: bool,
+) -> FileFacts {
     let scopes = scopes_of(drafts.scopes, text.len());
     let (owned, plain): (Vec<DefDraft>, Vec<DefDraft>) = merged(declarations(
         drafts.defs,
@@ -90,7 +109,7 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
     ))
     .into_iter()
     .partition(|d| d.owner.is_some());
-    let mut defs = declared(&scopes, text, plain);
+    let mut defs = declared(&scopes, text, plain, separate_types);
     defs.extend(drafts.imports.iter().map(|i| imported(&scopes, text, i)));
     for at in &drafts.unbind {
         let (name, here) = (slice(text, *at), scopes.at(at.start));
@@ -103,9 +122,11 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
     defs.sort_by_key(|d| (d.name_span, d.kind().map(|k| k.code())));
     order_bindings(&scopes, &mut defs, &drafts.loops);
     summarize(&mut defs, &drafts.decorated);
-    digest(tree, text, &mut defs);
+    if let Some(tree) = tree {
+        digest(tree, text, &mut defs);
+    }
     let imported_paths = imported_paths(&drafts.refs, &drafts.imports);
-    let refs = references(drafts.refs, &drafts.ignore, &defs, &drafts.imports);
+    let refs = references(text, drafts.refs, &drafts.ignore, &defs, &drafts.imports);
     let mut index = index_of(&scopes, &defs, &refs);
     index.bases = base_sites(&defs, &drafts.exprs);
     FileFacts {
@@ -120,8 +141,15 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
         deferred: disjoint(&drafts.deferred),
         exports: export_list(text, &drafts.exports),
         imported_paths,
-        syntax_error: tree.has_error(),
+        syntax_error: tree.is_some_and(Tree::has_error),
         index,
+    }
+}
+
+impl FileFacts {
+    /// Construct facts from drafts without a syntax tree.
+    pub fn from_drafts(text: &str, drafts: Drafts) -> Self {
+        assemble_drafts(text, drafts)
     }
 }
 
@@ -191,15 +219,16 @@ fn declarations(
         .collect()
 }
 
-/// One draft for each name and kind. Each query adds the facts that it knows.
+/// One draft for each name and kind, in the order of the file. Each query adds the facts that it
+/// knows. Later steps choose between equal bindings by their order, so it must not vary.
 fn merged(drafts: Vec<DefDraft>) -> Vec<DefDraft> {
-    let mut by_key: HashMap<(Span, DeclKind), DefDraft> = HashMap::new();
+    let mut by_key: BTreeMap<(Span, DeclKind), DefDraft> = BTreeMap::new();
     for d in drafts {
         match by_key.entry((d.name_span, d.kind)) {
-            std::collections::hash_map::Entry::Vacant(slot) => {
+            std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(d);
             }
-            std::collections::hash_map::Entry::Occupied(mut slot) => merge(slot.get_mut(), d),
+            std::collections::btree_map::Entry::Occupied(mut slot) => merge(slot.get_mut(), d),
         }
     }
     by_key.into_values().collect()
@@ -232,7 +261,7 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     }
 }
 
-fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>) -> Vec<Def> {
+fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>, separate_types: bool) -> Vec<Def> {
     drafts
         .into_iter()
         .map(|d| {
@@ -244,17 +273,35 @@ fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>) -> Vec<Def> {
                 from: visible.start,
                 repeat: None,
             };
-            def_of(text, d, scope, reach)
+            let namespace = if separate_types && type_kind(d.kind) {
+                1
+            } else {
+                0
+            };
+            def_of(text, d, scope, reach, namespace)
         })
         .collect()
 }
 
-fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach) -> Def {
+fn type_kind(kind: DeclKind) -> bool {
+    matches!(
+        kind,
+        DeclKind::Class
+            | DeclKind::Interface
+            | DeclKind::Enum
+            | DeclKind::TypeAlias
+            | DeclKind::TypeParameter
+            | DeclKind::Namespace
+    )
+}
+
+fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) -> Def {
     Def {
         name: slice(text, d.name_span).to_owned(),
         name_span: d.name_span,
         extent: d.extent,
         scope,
+        namespace,
         reach,
         binding: Binding::Declared(Decl {
             kind: d.kind,
@@ -286,12 +333,14 @@ fn members_of_receivers(
         .filter_map(|d| {
             let owner = d.owner?;
             let class = receiver_class(scopes, &by_name, slice(text, owner), owner)?;
-            Some(def_of(text, d, class, Reach::Member))
+            Some(def_of(text, d, class, Reach::Member, 0))
         })
         .collect()
 }
 
-/// The scope of the class whose method has the receiver that `name` names at `at`.
+/// The scope of the class whose method has the receiver that `name` names at `at`. Of several
+/// bindings in one scope, the last one before `at` counts: a method can clear its receiver at
+/// the end, as in `self = None`.
 fn receiver_class(
     scopes: &Scopes,
     by_name: &HashMap<&str, Vec<&Def>>,
@@ -299,11 +348,20 @@ fn receiver_class(
     at: Span,
 ) -> Option<ScopeId> {
     let seen = by_name.get(name)?.iter().filter_map(|d| match d.reach {
-        Reach::Lexical { visible, .. } if visible.holds(at.start) => Some((visible, *d)),
+        Reach::Lexical { visible, .. }
+            if visible.holds(at.start) && d.name_span.start <= at.start =>
+        {
+            Some((visible, *d))
+        }
         _ => None,
     });
-    let (_, binding) =
-        seen.max_by_key(|(visible, _)| (visible.start, std::cmp::Reverse(visible.end)))?;
+    let (_, binding) = seen.max_by_key(|(visible, d)| {
+        (
+            visible.start,
+            std::cmp::Reverse(visible.end),
+            d.name_span.start,
+        )
+    })?;
     binding.written()?.receiver?;
     let class = scopes.get(binding.scope).parent?;
     scopes.get(class).members.then_some(class)
@@ -316,6 +374,7 @@ fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
         name_span: draft.name_span,
         extent: draft.whole,
         scope,
+        namespace: 2,
         reach: Reach::Lexical {
             visible: scopes.get(scope).visible(),
             explicit: false,
@@ -414,6 +473,7 @@ fn imported_paths(refs: &[Ref], imports: &[ImportDraft]) -> HashSet<String> {
 /// import as a reference to what it imports. An import that a `global`-like statement cancels
 /// binds nothing, so its name stays a plain reference.
 fn references(
+    text: &str,
     drafts: Vec<Ref>,
     ignore: &[Span],
     defs: &[Def],
@@ -436,9 +496,17 @@ fn references(
             let exempt = matches!(r.kind, RefKind::Named { .. } | RefKind::PathSegment { .. });
             exempt || containing(&ignored, r.span).is_none()
         })
+        .map(|mut r| {
+            if r.name.is_empty() {
+                r.name = slice(text, r.span).to_owned();
+            }
+            r
+        })
         .collect();
     refs.extend(import_refs.into_iter().map(|(span, binding)| Ref {
         span,
+        name: slice(text, span).to_owned(),
+        namespace: 2,
         kind: RefKind::ImportName { binding },
     }));
     refs.sort_by_key(|r| r.span);

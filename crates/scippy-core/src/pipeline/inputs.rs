@@ -71,19 +71,6 @@ pub(super) fn read_support_inputs(
     )
 }
 
-/// Hash the files that each pack names with [`PreparedPack::support_inputs`], and no manifest.
-/// The fingerprint of a shard uses this list: the project model gives the manifest data that a
-/// shard reads, so a manifest needs no hash of its own there.
-pub(super) fn read_pack_inputs(
-    root: &Path,
-    languages: &[&dyn LanguagePack],
-    prepared: &[&dyn PreparedPack],
-    shards: &[ProjectRelativePath],
-    extra_files: &[ExtraFile],
-) -> Vec<AnalysisInput> {
-    hash_inputs(root, languages, prepared, shards, extra_files, None).inputs
-}
-
 fn hash_inputs(
     root: &Path,
     languages: &[&dyn LanguagePack],
@@ -101,13 +88,10 @@ fn hash_inputs(
     // The paths of the manifests, whose bytes the parser reads later.
     let mut manifest_paths: BTreeSet<String> = BTreeSet::new();
     for (pack, prepared) in languages.iter().zip(prepared) {
-        let manifest =
-            pack.analysis()
-                .and_then(|a| a.manifest_name())
-                .or_else(|| match pack.engine() {
-                    Some(Engine::Native(native)) => native.manifest_name(),
-                    _ => None,
-                });
+        let manifest = match pack.engine() {
+            Some(Engine::Native(native)) => native.manifest_name(),
+            None => None,
+        };
         if let Some(name) = manifest.filter(|_| manifest_files.is_some()) {
             let folders = std::iter::once("").chain(shards.iter().map(ProjectRelativePath::as_str));
             for folder in folders {

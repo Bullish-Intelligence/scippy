@@ -2,29 +2,35 @@
 resolver = "3"
 members = [
     "crates/scippy-model",
+    "crates/scippy",
+    "crates/scippy-scip",
+    "crates/scippy-store",
     "crates/scippy-engine",
     "crates/scippy-core",
     "crates/scippy-metalayer",
     "crates/scippy-cli",
     "languages/python",
-    "languages/typescript",
-    "languages/loci",
+    "languages/rust",
+    "languages/notes",
 ]
 default-members = [
     "crates/scippy-model",
+    "crates/scippy",
+    "crates/scippy-scip",
+    "crates/scippy-store",
     "crates/scippy-engine",
     "crates/scippy-core",
     "crates/scippy-metalayer",
     "crates/scippy-cli",
     "languages/python",
-    "languages/typescript",
-    "languages/loci",
+    "languages/rust",
+    "languages/notes",
 ]
 
 [workspace.package]
 version = "0.7.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.90"
 
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -34,23 +40,13 @@ tempfile = "3"
 serde_json = "1"
 regex = "1"
 toml = "1"
-saphyr-parser = "0.3"
-caseless = "0.2"
-unicode-normalization = "0.1"
-unicode-general-category = "1"
-percent-encoding = "2"
 uuid = { version = "1", features = ["v7"] }
 
-# The resolver engine is our fork of Stack Graphs. All four crates use one pin.
-# To bump the pin, change the `rev` of the four lines below to the same commit.
-stack-graphs = { git = "https://github.com/Bullish-Intelligence/stack-graphs", rev = "f051ca6f0f4f67786cb90f5907ef44c2052f0a8e" }
-tree-sitter-stack-graphs = { git = "https://github.com/Bullish-Intelligence/stack-graphs", rev = "f051ca6f0f4f67786cb90f5907ef44c2052f0a8e" }
-tree-sitter-stack-graphs-python = { git = "https://github.com/Bullish-Intelligence/stack-graphs", rev = "f051ca6f0f4f67786cb90f5907ef44c2052f0a8e" }
-tree-sitter-stack-graphs-typescript = { git = "https://github.com/Bullish-Intelligence/stack-graphs", rev = "f051ca6f0f4f67786cb90f5907ef44c2052f0a8e" }
-# Keep the same minor version as the fork.
-tree-sitter = "0.24"
-tree-sitter-python = "=0.23.5"
-tree-sitter-typescript = "=0.23.2"
+tree-sitter = "0.27"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24.2"
+tree-sitter-md = "0.5.4"
+tree-sitter-yaml = "0.7.2"
 
 # The resolver and the grammars are slow without optimization. The tests index real projects.
 [profile.dev.package."*"]
@@ -62,13 +58,8 @@ debug = false
 # Keep file and line numbers in backtraces. Drop variable debug info.
 debug = "line-tables-only"
 
-# The `gate` profile builds the tests. `cargo build`, `cargo check`, and clippy keep `dev`.
-# The gate profile has its own target subdir, so dev builds stay unoptimized.
-[profile.gate]
-# Start from the dev settings.
-inherits = "dev"
-
-# The core decodes the 13.8 MB builtins blob in each process. Unoptimized code needs 0.9 s for it.
-# The other workspace crates stay at opt-level 0, so a rebuild stays fast.
-[profile.gate.package.scippy-core]
-opt-level = 2
+# An optimized build for the edit loop, such as an index of a large project after an engine edit:
+# `cargo build --profile fast -p scippy-cli`. Measure and ship with `release`.
+[profile.fast]
+inherits = "release"
+incremental = true

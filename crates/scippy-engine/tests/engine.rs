@@ -19,7 +19,7 @@ fn grammars() -> Grammars {
 }
 
 fn pack_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../languages/python/pack")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/python")
 }
 
 fn pack_source() -> PackSource {
@@ -130,6 +130,42 @@ fn render(linked: &LinkedFacts<'_>, outcome: &Outcome) -> String {
 
 fn run(files: &[(&str, &str)]) -> Report {
     run_with(pack(), files)
+}
+
+fn run_in_order(files: &[(&str, &str)], reverse_refs: bool) -> Report {
+    let inventory = Inventory::new(pack(), raw(files)).expect("no path twice");
+    let mut order: Vec<_> = inventory.ids().collect();
+    order.reverse();
+    let linked = LinkedFacts::link_in_order(
+        inventory.parse().expect("every file parses"),
+        &order,
+        reverse_refs,
+    );
+    let mut rows = Vec::new();
+    for id in inventory.ids() {
+        for one in linked.references(id) {
+            let site = linked.site(id, one);
+            rows.push(Row {
+                path: inventory.file(id).path().to_string(),
+                text: site.text.to_owned(),
+                answer: render(&linked, one.outcome()),
+                route: one.route().map_or("-", |r| r.code()).to_owned(),
+                builtin: match one.outcome() {
+                    Outcome::Resolved(Target::Builtin(kind)) => Some(*kind),
+                    _ => None,
+                },
+                role: site.role,
+                base: site.base.map(|b| {
+                    let class = linked.declaration(b.class).expect("a class");
+                    (class.name.to_owned(), b.index, b.arguments)
+                }),
+            });
+        }
+    }
+    Report {
+        rows,
+        losses: linked.losses().len(),
+    }
 }
 
 fn run_with(pack: Arc<Pack>, files: &[(&str, &str)]) -> Report {
@@ -253,6 +289,43 @@ mod packs {
         assert!(matches!(error, PackError::Rule { .. }), "{error}");
         let used = "((identifier) @reference @_probe (#not-eq? @_probe \"x\"))\n(module) @scope";
         assert!(load(MINIMAL, &[("q.scm", used)]).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_predicate_or_directive_fails() {
+        for extra in [
+            "((module) @scope (#surprise? @scope \"x\"))",
+            "((module) @scope (#surprise! scope.members \"true\"))",
+            "((module) @scope (#is? local.scope))",
+        ] {
+            let error = extra_query(extra)
+                .err()
+                .unwrap_or_else(|| panic!("must fail: {extra}"));
+            assert!(
+                error.to_string().contains("unknown predicate or directive"),
+                "{extra}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grammar_reports_its_abi_range() {
+        let grammar = Grammar::new(tree_sitter_python::LANGUAGE);
+        grammar
+            .check("python", "python", "compiled-in")
+            .expect("the Python grammar loads");
+        let error = scippy_engine::GrammarError {
+            pack: "demo".into(),
+            grammar: "demo_grammar".into(),
+            source: "compiled-in",
+            abi_version: 99,
+            accepted_min: 13,
+            accepted_max: 15,
+            parseable: true,
+        };
+        let text = error.to_string();
+        assert!(text.contains("demo") && text.contains("demo_grammar"));
+        assert!(text.contains("13..=15") && text.contains("99"));
     }
 
     #[test]
@@ -1325,27 +1398,67 @@ mod limits {
     use super::*;
 
     #[test]
-    fn a_chain_of_assignments_deeper_than_the_limit_is_too_deep() {
+    fn a_chain_of_assignments_within_the_budget_resolves_and_one_over_reports_the_limit() {
         let mut code = String::from("class A:\n    def m(self): ...\nx0 = A()\n");
         for i in 1..=60 {
             code.push_str(&format!("x{i} = x{}\n", i - 1));
         }
         code.push_str("x60.m()\nx3.m()\n");
         let r = run(&[("m.py", &code)]);
-        assert_eq!(r.at("m.py", "m", 1), "unresolved too-deep");
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@2");
         assert_eq!(r.at("m.py", "m", 2), "m.py:m@2");
+
+        let mut deep = String::from("class A:\n    def m(self): ...\nx0 = A()\n");
+        for i in 1..=400 {
+            deep.push_str(&format!("x{i} = x{}\n", i - 1));
+        }
+        deep.push_str("x400.m()\n");
+        let r = run(&[("m.py", &deep)]);
+        assert_eq!(r.at("m.py", "m", 1), "unresolved too-deep");
     }
 
     #[test]
-    fn a_hierarchy_deeper_than_the_limit_is_too_deep() {
+    fn a_hierarchy_within_the_budget_resolves_and_one_over_reports_the_limit() {
         let mut code = String::from("class C0:\n    def m(self): ...\n");
         for i in 1..=60 {
             code.push_str(&format!("class C{i}(C{}): ...\n", i - 1));
         }
         code.push_str("def g(a: C60, b: C3):\n    a.m()\n    b.m()\n");
         let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@2");
+        assert_eq!(r.at("m.py", "m", 2), "m.py:m@2");
+
+        let mut deep = String::from("class C0:\n    def m(self): ...\n");
+        for i in 1..=400 {
+            deep.push_str(&format!("class C{i}(C{}): ...\n", i - 1));
+        }
+        deep.push_str("def g(a: C400, b: C3):\n    a.m()\n    b.m()\n");
+        let r = run(&[("m.py", &deep)]);
         assert_eq!(r.at("m.py", "m", 1), "unresolved too-deep");
         assert_eq!(r.at("m.py", "m", 2), "m.py:m@2");
+    }
+
+    #[test]
+    fn the_order_of_the_questions_does_not_change_an_answer_or_a_limit() {
+        let mut code = String::from("class A:\n    def m(self): ...\nx0 = A()\n");
+        for i in 1..=300 {
+            code.push_str(&format!("x{i} = x{}\n", i - 1));
+        }
+        code.push_str("x300.m()\nx3.m()\n");
+        let forward = run_in_order(&[("m.py", &code)], false);
+        let backward = run_in_order(&[("m.py", &code)], true);
+        let key = |r: &Report| {
+            let mut rows: Vec<_> = r
+                .rows
+                .iter()
+                .map(|row| (row.text.clone(), row.answer.clone(), row.route.clone()))
+                .collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(key(&forward), key(&backward));
+        assert_eq!(forward.at("m.py", "m", 1), "unresolved too-deep");
+        assert_eq!(forward.at("m.py", "m", 2), "m.py:m@2");
     }
 
     #[test]
@@ -1374,8 +1487,8 @@ mod limits {
             ("b.py", "from a import x\n"),
             ("c.py", "from a import x\n"),
         ]);
-        assert_eq!(r.at("a.py", "x", 1), "unresolved import-cycle");
-        assert_eq!(r.at("c.py", "x", 1), "unresolved import-cycle");
+        assert_eq!(r.at("a.py", "x", 1), "unresolved cyclic");
+        assert_eq!(r.at("c.py", "x", 1), "unresolved cyclic");
     }
 
     #[test]
@@ -1396,7 +1509,7 @@ mod limits {
             ("b.py", "from a import *\n"),
             ("c.py", "from a import q\n"),
         ]);
-        assert_eq!(r.at("c.py", "q", 1), "unresolved import-cycle");
+        assert_eq!(r.at("c.py", "q", 1), "unresolved cyclic");
     }
 
     #[test]
@@ -2786,6 +2899,179 @@ mod type_cycles {
         assert_eq!(third.at("m.py", "only", 1), "m.py:only@5");
         assert_eq!(third.at("m.py", "only", 2), "m.py:only@5");
         assert_eq!(third.at("m.py", "only", 3), "m.py:only@5");
+    }
+
+    #[test]
+    fn a_loop_over_an_iterator_that_gives_itself_ends_with_an_unknown_element() {
+        let named =
+            "class S:\n    def __iter__(self) -> \"S\": ...\nfor item in S():\n    item.value\n";
+        let own = "from typing import Self\nclass S:\n    def __iter__(self) -> Self: ...\nfor item in S():\n    item.value\nfor other in S():\n    other.value\n";
+        let awaited = "from typing import Self\nclass S:\n    def __aiter__(self) -> Self: ...\nasync def f():\n    async for item in S():\n        item.value\n";
+        let each_other = "class A:\n    def __iter__(self) -> \"B\": ...\nclass B:\n    def __iter__(self) -> A: ...\nfor item in A():\n    item.value\n";
+        for code in [named, own, awaited, each_other] {
+            let r = run(&[("m.py", code)]);
+            assert_eq!(
+                r.at("m.py", "value", 1),
+                "unresolved receiver-unknown",
+                "{code}"
+            );
+        }
+        let r = run(&[("m.py", own)]);
+        assert_eq!(r.at("m.py", "value", 2), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn the_unknown_element_of_an_iterator_stays_beside_another_binding() {
+        const CLASSES: &str =
+            "class B:\n    value: int\nclass S:\n    def __iter__(self) -> \"S\": ...\n";
+        for body in [
+            "def f():\n    for x in S():\n        pass\n    x = B()\n    x.value\n",
+            "def f():\n    x = B()\n    for x in S():\n        pass\n    x.value\n",
+        ] {
+            let code = format!("{CLASSES}{body}");
+            let r = run(&[("m.py", &code)]);
+            assert_eq!(
+                r.at("m.py", "value", 1),
+                "unresolved receiver-unknown",
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_that_wraps_its_own_type_again_ends_with_an_unknown_part() {
+        // Each round of the cycle gives a type that holds the one before. Only the bound on the
+        // rounds ends it.
+        let code = "class A:\n    def wrap(self) -> \"A[Self]\": ...\ndef f():\n    x = A()\n    while x:\n        x = x.wrap()\n    x.wrap()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "wrap", 1), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "wrap", 2), "unresolved receiver-unknown");
+    }
+
+    /// `count` classes, each of which gives the next one to a loop. The last one gives a list of
+    /// `C`.
+    fn iterator_chain(count: usize) -> String {
+        let mut code = String::from("class C:\n    value: int\n");
+        for i in 0..count {
+            let next = if i + 1 == count {
+                "list[C]".to_owned()
+            } else {
+                format!("I{}", i + 1)
+            };
+            code.push_str(&format!(
+                "class I{i}:\n    def __iter__(self) -> \"{next}\": ...\n"
+            ));
+        }
+        code.push_str("for item in I0():\n    item.value\n");
+        code
+    }
+
+    #[test]
+    fn a_chain_of_iterators_gives_its_element_up_to_the_limit() {
+        let r = run(&[("m.py", &iterator_chain(32))]);
+        assert_eq!(r.at("m.py", "value", 1), "m.py:value@2");
+        let r = run(&[("m.py", &iterator_chain(33))]);
+        assert_eq!(r.at("m.py", "value", 1), "unresolved too-deep");
+    }
+
+    #[test]
+    fn an_iterator_that_gives_a_new_instance_each_time_stops_at_the_limit() {
+        let code = "from typing import Self\nclass A:\n    def __iter__(self) -> \"A[list[Self]]\": ...\nfor item in A():\n    item.value\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "value", 1), "unresolved too-deep");
+    }
+
+    #[test]
+    fn the_elements_of_iterators_do_not_depend_on_the_order_of_questions_or_files() {
+        let classes = "from typing import Self\nclass C:\n    value: int\nclass S:\n    def __iter__(self) -> Self: ...\nclass A:\n    def __iter__(self) -> \"B | list[C]\": ...\nclass B:\n    def __iter__(self) -> A: ...\n";
+        let uses = "from m import A, B, C, S\ndef f():\n    for x in S():\n        x.value\n    x = C()\n    x.value\ndef g():\n    for p in A():\n        p.value\n    for q in B():\n        q.value\n";
+        let answers = |r: &Report| {
+            let mut all: Vec<_> = r
+                .rows
+                .iter()
+                .map(|row| (row.path.clone(), row.text.clone(), row.answer.clone()))
+                .collect();
+            all.sort();
+            all
+        };
+        let forward = run(&[("m.py", classes), ("n.py", uses)]);
+        let backward = run_in_order(&[("n.py", uses), ("m.py", classes)], true);
+        assert_eq!(answers(&forward), answers(&backward));
+        for nth in 1..=4 {
+            assert_eq!(
+                forward.at("n.py", "value", nth),
+                "unresolved receiver-unknown"
+            );
+        }
+    }
+}
+
+mod kernel_order {
+    use super::*;
+
+    /// (path, reference text, nth occurrence, answer, route) sorted, so equal source meaning
+    /// compares equal without depending on byte offsets.
+    fn key(r: &Report) -> Vec<(String, String, usize, String, String)> {
+        let mut seen: std::collections::HashMap<(String, String), usize> =
+            std::collections::HashMap::new();
+        let mut out = Vec::new();
+        for row in &r.rows {
+            let n = seen
+                .entry((row.path.clone(), row.text.clone()))
+                .or_default();
+            *n += 1;
+            out.push((
+                row.path.clone(),
+                row.text.clone(),
+                *n,
+                row.answer.clone(),
+                row.route.clone(),
+            ));
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn every_file_and_reference_visitation_order_gives_the_same_answers() {
+        let files = [
+            (
+                "a.py",
+                "from b import x\nclass A:\n    def m(self): ...\nclass B(A): ...\nclass C(A): ...\nx\n",
+            ),
+            ("b.py", "from a import x\nx = 1\n"),
+            ("c.py", "from a import missing\nprint(missing)\n"),
+        ];
+        let base = run(&files);
+        let base_key = key(&base);
+        assert!(base_key.iter().any(|r| r.3 == "unresolved partly-outside"));
+        assert!(
+            base_key
+                .iter()
+                .any(|r| r.3 == "unresolved name-not-in-module")
+        );
+        let mut ids: Vec<_> = {
+            let inventory = Inventory::new(pack(), raw(&files)).expect("inventory");
+            inventory.ids().collect()
+        };
+        ids.reverse();
+        let reverse = run_in_order(&files, true);
+        assert_eq!(base_key, key(&reverse));
+        // The same source with blank lines and a reordered import: references compare by
+        // meaning, not by byte offset.
+        let permuted = [
+            (
+                "a.py",
+                "from b import x\n\n\nclass A:\n    def m(self): ...\nclass B(A): ...\nclass C(A): ...\nx\n",
+            ),
+            ("b.py", "\nfrom a import x\n\nx = 1\n"),
+            ("c.py", "\nfrom a import missing\n\nprint(missing)\n"),
+        ];
+        assert_eq!(
+            base.rows.len(),
+            run(&permuted).rows.len(),
+            "same number of references"
+        );
     }
 }
 

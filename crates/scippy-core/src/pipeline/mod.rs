@@ -1,32 +1,24 @@
 //! The indexing pipeline: discover, parse, extract, bind, reconcile, identify, emit.
 //!
 //! - `run`: the orchestration of one run.
-//! - `stack`, `shard`, `load`, `parallel`, `memory`: the stack-graphs pack path.
 //! - `native`: the native pack path.
-//! - `identities`, `finish`: the stages that both paths share.
+//! - `identities`, `finish`: the stages that the native path shares with the core.
 //! - `inputs`: the manifests and the support files.
 
 mod finish;
 mod identities;
 mod inputs;
-mod load;
-mod memory;
 mod merge;
 mod native;
-mod parallel;
 mod run;
-mod shard;
-mod stack;
 
 pub use run::{PreparedWorkspace, analyze};
 
 use crate::IndexRequest;
-use crate::bindings::ResolveMemo;
-use crate::cache::CacheGate;
 use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
-use crate::language::{Engine, LanguagePack, PreparedPack, RootMode, WalkRules};
+use crate::language::{LanguagePack, PreparedPack, RootMode, WalkRules};
 use crate::project::ExtraFile;
 use crate::project::{self, FoundFile, Router};
 use crate::report::IndexReport;
@@ -44,7 +36,6 @@ pub(crate) const SCHEME: &str = "scippy";
 struct PackRoute<'a> {
     pack: &'a dyn LanguagePack,
     rules: WalkRules,
-    mode: RootMode,
 }
 
 impl Router for PackRoute<'_> {
@@ -56,9 +47,6 @@ impl Router for PackRoute<'_> {
     }
     /// In `LinksOnly` mode, a pack with a binding engine takes no file of an extra root.
     fn accepts_extra(&self, path: &Path) -> bool {
-        if self.mode.is_links_only() && matches!(self.pack.engine(), Some(Engine::StackGraphs(_))) {
-            return false;
-        }
         self.pack.accepts(path)
     }
     fn enter_ignored(&self, relative_dir: &str) -> bool {
@@ -128,15 +116,6 @@ struct PackOutput {
     capture: Capture,
 }
 
-/// The services that the packs of one run share: the graph cache gate and the stored resolve
-/// memo. Their counters are not facts of a pack, so a [`PackOutput`] does not hold them.
-struct Services {
-    cache: Arc<CacheGate>,
-    /// The memo that lives in the graph cache file. `None` when the run has no cache, the
-    /// request carries a memo of a session, or the user turned the memo off.
-    stored_memo: Option<ResolveMemo>,
-}
-
 /// Prepare every enabled pack for the project at `root`, in the order of `languages`.
 ///
 /// The preparation runs before discovery, so a malformed configuration fails the run whatever
@@ -182,7 +161,6 @@ pub fn discover_files(
         .map(|(p, prepared)| PackRoute {
             pack: *p,
             rules: prepared.walk_rules(),
-            mode,
         })
         .collect();
     let routers: Vec<&dyn Router> = routes.iter().map(|r| r as &dyn Router).collect();

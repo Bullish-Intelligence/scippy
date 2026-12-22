@@ -1,0 +1,33 @@
+# The Rust pack, tier 1. It resolves functions, structs, lets, parameters, `use a::b` and
+# `use crate::a::b` without type inference.
+[pack]
+id = "rust"
+grammar = "rust"
+tier = 1
+extensions = [".rs"]
+skip_dirs = [".git", "target"]
+queries = ["declarations.scm", "scopes.scm"]
+
+[grammars.rust]
+symbol = "rust"
+
+[symbols]
+module = "from-paths"
+function = "method"
+class = "type"
+variable = "term"
+
+[namespaces]
+split_types = true
+
+[paths]
+separator = "::"
+climb = "^"
+templates = ["{path}.rs", "{path}/mod.rs"]
+package_file = "mod.rs"
+steps = ["external", "roots"]
+implicit_roots = ["src"]
+external = ["std", "core", "alloc"]
+
+[types]
+class_order = "c3"

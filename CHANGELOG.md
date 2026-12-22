@@ -11,13 +11,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The analysis result keeps typed records from the pipeline to the SCIP encoder. Before, it turned them into text and parsed the text again to encode the index, and that step could fail with an error for an unknown role or kind. Now the encoder reads the typed values and cannot fail on them. The SCIP bytes, the publish key, and the rows do not change. Field types of the records change: `AnalysisDocument::path` is a `ProjectRelativePath`; `AnalysisOccurrence` has `symbol: SymbolId` and `role: Role`; `AnalysisSymbol` has `symbol: SymbolId`, `kind: SymbolKind`, and lists of `SymbolId`; `AnalysisSite` has `symbol: SymbolId` and `kind: DeclKind`; `AnalysisDiagnostic` has `severity: Severity` and `stage: Stage`. The text of each value stays: `Role::code`, `SymbolKind::name`, `DeclKind::code`, `Severity::code`, `Stage::code`, and the serde form give the same text as before. `SymbolId` and `Role` are new exports of `scippy-core`. `SymbolId::parse` checks the SCIP symbol grammar once. `Role::from_code` and `SymbolKind::from_name` are gone.
 - A run compiles the Stack Graphs rules of a pack only when a root needs a build. Before, each worker compiled them first, also when the run reused every root. A pack with rules that do not compile still fails the run, unless the run reuses all of its roots.
 
+- The tests build with the `dev` profile. The `gate` profile is gone. The new profile `fast` is an incremental optimized build for the edit loop.
+- An import cycle or alias cycle with no target has the reason `cyclic` (it was `import-cycle`).
+
+### Added
+
+- A Rust pack and a Notes pack (every `.md` file). Both are early. `docs/plan.md` lists their known defects.
+- The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. They are not ready for use, and the command line does not use them.
+
 ### Fixed
 
+- A loop over an instance whose `__iter__` or `__aiter__` returns the instance ends with an unknown element.
+- A method that returns its class with arguments that name the class, as in `A[Self, Self]`, no longer makes types that grow without end.
+- A method that clears its receiver, as in `self = None`, declares the same fields in every run.
 - Programs that open a new or an older metalayer database or identity store at the same moment now take turns. Before, one of them could fail at once with "database is locked" or "not a Scippy metalayer database".
 
 ### Removed
 
 - Remove the hidden flag `scippy index --reuse-unchanged-roots`. It changed nothing, because root reuse is on by default. A script that passes it now fails with a usage error. Delete the flag from the script.
+- Remove the Stack Graphs Python path and the four fork dependencies. The Scippy Python pack is now the only Python engine. Delete the `--engine` flag, the Python/TypeScript/Loci registry choices, the graph cache, root reuse, the resolve memo and `Session`, the resolver limits and their flags and environment switches, and the Stack Graphs binding engine, cache, scheduler and tests. The Python pack now owns its builtins and stub data under `packs/python/data`, its project model and symbol naming, and embeds the whole `packs/python` folder once.
+- Remove the TypeScript and Loci packs with their tests, fixtures and golden files, the `scippy notes` command, `docs/notes-protocol.md` and `scripts/loci-oracle.sh`. The note identity family and its unit tests remain.
+- Move to tree-sitter 0.27.3 and tree-sitter-python 0.25.0. An unknown query predicate or directive is now a load error, a grammar that the runtime rejects reports its pack, grammar and accepted ABI range, and the receiver queries handle leading comments with the newer grammar. Python 3.14 `except` lists and t-strings now parse without repair; the type-parameter default repair remains.
+- Replace the README with the design concept and current usage, remove `PORTFOLIO.md` and Loci/TypeScript documentation, remove references to documents that are not in the tree, and ignore `target*/` build output directories.
 
 ## [0.7.0] - 2026-12-20
 
@@ -247,7 +262,7 @@ This release has a break of the library API and two raises of the storage format
 - Python resolution with the Stack Graphs fork: cross-file names, packages, aliases, `isinstance` narrowing, class keyword arguments, container element types, and `Optional[...]` annotations.
 - Loci Markdown pack: notes, headings, blocks, links, and embeds, with the same states as `loci-core`.
 - Loci roots, `roots_file`, and the ignore list: one index over notes and code repositories.
-- TypeScript pack as a calibration guard (ADR-011). It is not supported.
+- TypeScript pack as a calibration guard. It is not supported.
 - Parallel shards with `--jobs` and `--memory-budget`.
 - Graph cache of file graphs, on by default.
 - Experimental metalayer (SQLite): facts of each run, with a status for each file.

@@ -22,7 +22,7 @@ fn index_to_file(
     request: &IndexRequest,
     packs: &[&dyn LanguagePack],
 ) -> Result<IndexReport, ScippyError> {
-    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w, None))?;
+    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w))?;
     write_scip(&request.output, &result.encode_scip()?)?;
     Ok(result.into_report())
 }
@@ -55,9 +55,6 @@ impl Probe {
 struct Model;
 
 impl ProjectModel for Model {
-    fn resolver_globals(&self, _: &ProjectRelativePath) -> Vec<(String, String)> {
-        Vec::new()
-    }
     fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
         Some(Identity {
             reach: Reach::Global,
@@ -256,7 +253,7 @@ fn snapshot_of(pack: &Probe) -> scippy_core::AnalysisResult {
     let dir = project(&[("n.txt", "head\n")]);
     let out = dir.path().join("index.scip");
     PreparedWorkspace::new(&IndexRequest::new(dir.path(), &out), &[pack])
-        .and_then(|workspace| analyze(&workspace, None))
+        .and_then(|workspace| analyze(&workspace))
         .unwrap()
 }
 
@@ -309,7 +306,7 @@ fn a_run_without_a_loss_is_complete() {
 
 fn files_over_the_limit(request: &IndexRequest, pack: &Probe) -> (usize, usize) {
     let result = PreparedWorkspace::new(request, &[pack])
-        .and_then(|w| analyze(&w, None))
+        .and_then(|w| analyze(&w))
         .unwrap();
     (result.documents().len(), result.lost_files().len())
 }

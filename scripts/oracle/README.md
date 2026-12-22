@@ -37,7 +37,13 @@ Setup of scip-python: see `run_all.sh`.
 
 ## Score a run
 
+The Scippy index scripts take `SCIPPY_ENGINE` (`scippy` or `stack-graphs`). They pass
+`--engine` only when the binary accepts the flag; current binaries have no such flag.
+
 A run folder holds `scippy.scip` and `scippy.trace` (made with `scippy index --trace`).
+`link_report.py CORPUS BASE_RUNDIR CAND_RUNDIR` (or `link_report.py CORPUS` with the stored
+baseline) writes the per-kind link-difference report: reference-site presence, outcome changes,
+whole target-set versus overlap comparisons, and whether scip-python can judge a difference.
 
     python3 -I scripts/oracle/score.py CORPUS RUNDIR [CMPNAME] [--label RUN]
 

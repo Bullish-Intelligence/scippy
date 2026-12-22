@@ -206,6 +206,7 @@ pub(super) fn record_inheritance(
 /// Resolve each ambiguous reference that is an attribute override chain, and mark each other
 /// ambiguous reference whose candidates are a union. Call it after the classes
 /// of every document are in `inheritance`: a candidate can belong to a class of another document.
+#[allow(dead_code)]
 pub(super) fn mark_unions(reconciled: &mut [Reconciled], inheritance: &Inheritance) {
     for r in reconciled {
         if let BindingOutcome::Ambiguous(candidates) = &r.resolution.outcome {
@@ -224,6 +225,7 @@ pub(super) fn mark_unions(reconciled: &mut [Reconciled], inheritance: &Inheritan
 /// a base class wins over the declaration that the rules found. Call it after the classes of
 /// every document are in `inheritance`, and before `mark_unions`. The language rules return the
 /// members of all base classes. The order between the bases is the MRO of the receiver class.
+#[allow(dead_code)]
 pub(super) fn order_by_mro(
     doc: &Doc,
     reconciled: &mut [Reconciled],
