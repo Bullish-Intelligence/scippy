@@ -254,7 +254,7 @@ impl DialectRules {
 /// Compiling the rules is costly: it takes about a second for each dialect. Three steps cut
 /// the cost.
 /// - The pipeline compiles the rules once for each worker and shares them with the engine of
-///   each shard.
+///   each shard. A worker that only reuses saved shards compiles nothing.
 /// - A dialect compiles when the first file of that dialect needs it. A project with no TSX
 ///   file never compiles the TSX rules.
 /// - A thread keeps the rules that it compiled. A second run on the same thread, for example
@@ -272,9 +272,8 @@ thread_local! {
 }
 
 impl CompiledRules {
-    /// Get the rules of a pack. Compile the primary dialect now, so that a pack with bad
-    /// rules fails at the start of the run.
-    pub fn new(pack: &'static str, analysis: &dyn Analysis) -> Result<Self, ScippyError> {
+    /// Get the rules of a pack. This compiles nothing. See [`CompiledRules::check`].
+    pub fn new(analysis: &dyn Analysis) -> Self {
         let rules = analysis.binding_rules();
         let extra = analysis.extra_dialects();
         // The sources are static text, so their addresses tell the rule sets apart.
@@ -283,7 +282,7 @@ impl CompiledRules {
             .map(|source| (source.as_ptr() as usize, source.len()))
             .collect();
         if let Some(found) = COMPILED.with(|cache| cache.borrow().get(&key).cloned()) {
-            return Ok(found);
+            return found;
         }
         let mut dialects = vec![DialectRules::new(
             analysis.grammar(),
@@ -297,17 +296,23 @@ impl CompiledRules {
                 dialect.tsg_source,
             ));
         }
-        if let Err(reason) = dialects[0].language() {
-            return Err(ScippyError::Pack {
-                pack,
-                reason: reason.to_owned(),
-            });
-        }
         let compiled = Self {
             dialects: Arc::new(dialects),
         };
         COMPILED.with(|cache| cache.borrow_mut().insert(key, compiled.clone()));
-        Ok(compiled)
+        compiled
+    }
+
+    /// Compile the primary dialect. Call this before a shard builds, so that a pack with bad
+    /// rules fails the run and not each file.
+    pub fn check(&self, pack: &'static str) -> Result<(), ScippyError> {
+        match self.dialects[0].language() {
+            Ok(_) => Ok(()),
+            Err(reason) => Err(ScippyError::Pack {
+                pack,
+                reason: reason.to_owned(),
+            }),
+        }
     }
 }
 

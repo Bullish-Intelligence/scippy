@@ -24,3 +24,5 @@ __pycache__/
 /.siteman/resources/
 /.siteman/.cache/
 /.siteman/ext/
+/.devman/*
+!/.devman/project.toml

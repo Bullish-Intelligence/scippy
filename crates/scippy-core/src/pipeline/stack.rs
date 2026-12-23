@@ -145,10 +145,7 @@ pub(super) fn index_pack(
         || None::<CompiledRules>,
         |compiled, estimate, n| {
             let (shard, group) = &groups[n];
-            let rules = match compiled {
-                Some(rules) => rules,
-                None => compiled.insert(CompiledRules::new(pack.id(), analysis)?),
-            };
+            let rules = compiled.get_or_insert_with(|| CompiledRules::new(analysis));
             let meter = log.then(MemoryMeter::start);
             let out = index_shard(&context, rules, *shard, group);
             if let Some(meter) = meter {
@@ -510,6 +507,7 @@ fn build_shard(
     shard: Option<&str>,
     group: &[usize],
 ) -> Result<ShardOutput, ScippyError> {
+    compiled.check(cx.pack.id())?;
     let mut report = IndexReport::default();
     let mut engine = BindingEngine::new(cx.pack.id(), cx.analysis, compiled, cx.cache)?;
     if let Some(memo) = &cx.request.memo
