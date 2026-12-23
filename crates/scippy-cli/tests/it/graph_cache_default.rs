@@ -106,27 +106,15 @@ fn roots_are_reused_by_default_and_the_opt_out_keeps_the_output() {
     let warm = ok(command(scratch, &root, "warm.scip").output().unwrap());
     assert!(stdout(&warm).contains("roots: 1 reused, 0 indexed"));
     assert_eq!(warnings(&warm), 0);
-    // The opt-out indexes every root. The old flag is accepted and gives the default.
+    // The opt-out indexes every root.
     let off = ok(command(scratch, &root, "off.scip")
         .arg("--no-reuse-unchanged-roots")
         .output()
         .unwrap());
     assert!(!stdout(&off).contains("roots:"));
-    let old = ok(command(scratch, &root, "old.scip")
-        .arg("--reuse-unchanged-roots")
-        .output()
-        .unwrap());
-    assert!(stdout(&old).contains("roots: 1 reused, 0 indexed"));
-    for name in ["cold", "warm", "off", "old"] {
+    for name in ["cold", "warm", "off"] {
         same(scratch, "clean.scip", &format!("{name}.scip"));
     }
-    // The two flags exclude each other.
-    let both = command(scratch, &root, "both.scip")
-        .arg("--reuse-unchanged-roots")
-        .arg("--no-reuse-unchanged-roots")
-        .output()
-        .unwrap();
-    assert!(!both.status.success());
 }
 
 #[test]

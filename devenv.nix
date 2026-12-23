@@ -88,7 +88,6 @@ in
         "AGENTS.md"
         "CLAUDE.md"
         ".gitignore"
-        ".tmuxp.yaml"
         "scripts/**"
         "flake.nix"
         "flake.lock"

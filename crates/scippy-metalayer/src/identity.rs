@@ -870,7 +870,7 @@ impl IdentityStore {
             .map_err(storage)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     /// Write one `meta` value.
     pub(crate) fn set_meta(&mut self, key: &str, value: &str) -> Result<(), ScippyError> {
         self.db
@@ -883,7 +883,7 @@ impl IdentityStore {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     /// The root set key that binds the store.
     pub(crate) fn root_key(&self) -> Result<Option<String>, ScippyError> {
         self.meta(META_ROOT_KEY)
@@ -894,13 +894,13 @@ impl IdentityStore {
         self.meta(META_BOUND_INPUT_DIGEST)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     /// Record the facts `input_digest` of the last rebinding.
     pub(crate) fn set_bound_input_digest(&mut self, digest: &str) -> Result<(), ScippyError> {
         self.set_meta(META_BOUND_INPUT_DIGEST, digest)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     /// Add an entity. An existing id is an error: an id is minted once.
     pub(crate) fn insert_entity(&mut self, entity: &Entity) -> Result<(), ScippyError> {
         self.db
@@ -933,7 +933,7 @@ impl IdentityStore {
 
     /// Make `locator` the current locator of its entity (seq 0). Older locators move up by
     /// one. The store keeps the newest [`LOCATOR_HISTORY`]. The `seq` of the argument is ignored.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn push_locator(&mut self, locator: &Locator) -> Result<(), ScippyError> {
         let tx = self.db.transaction().map_err(storage)?;
         push_locator_in(&tx, locator)?;
@@ -966,7 +966,7 @@ impl IdentityStore {
             .map_err(storage)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     /// Set the outcome of an entity. An existing row is replaced. `Matched` has no row:
     /// use [`IdentityStore::clear_outcome`].
     pub(crate) fn set_outcome(&mut self, row: &OutcomeRow) -> Result<(), ScippyError> {
@@ -1056,7 +1056,7 @@ impl IdentityStore {
         }))
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     /// Forbid a binding of an entity to a key. Repeating a veto does nothing.
     pub(crate) fn add_veto(&mut self, entity_id: &str, key: &str) -> Result<(), ScippyError> {
         self.db

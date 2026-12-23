@@ -183,6 +183,13 @@ fn fixture() -> &'static Fixture {
             (text("/root_set/key"), "<root_key>"),
             (
                 format!(
+                    "schema_version  {}",
+                    envelope.pointer("/schema_version").unwrap()
+                ),
+                "schema_version  <schema_version>",
+            ),
+            (
+                format!(
                     "scip_size  {}",
                     envelope.pointer("/revision/scip_size").unwrap()
                 ),
@@ -287,6 +294,9 @@ fn normalise(fixture: &Fixture, value: &mut Value) {
     // The SCIP file holds the project root, so its size depends on the path.
     set(value, "/revision/scip_size", json!(0));
     set(value, "/root_set/key", json!("<root_key>"));
+    // The golden files hide the database version, so a version bump changes no file. The schema
+    // wants an integer. The test `schema_version_is_current` in `show.rs` checks the real value.
+    set(value, "/schema_version", json!(0));
 }
 
 fn normalise_text(fixture: &Fixture, text: &str) -> String {

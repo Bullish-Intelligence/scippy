@@ -1,10 +1,21 @@
 //! Golden cases for `scippy metalayer show`.
 
-use crate::query_golden::harness::{golden, golden_db, golden_text, run, scratch_db};
+use crate::query_golden::harness::{fixture_db, golden, golden_db, golden_text, run, scratch_db};
 
 #[test]
 fn default() {
     golden("default", &["show"]);
+}
+
+/// The golden files hide the version of the database. This test is the one place that names it.
+/// Change the number here when `SCHEMA_VERSION` changes.
+#[test]
+fn schema_version_is_current() {
+    let db = fixture_db().to_str().unwrap();
+    let out = run(&["show", "--db", db, "--json"]);
+    assert_eq!(out.status, 0, "stderr: {}", out.stderr);
+    let envelope: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(envelope["schema_version"], 17);
 }
 
 #[test]

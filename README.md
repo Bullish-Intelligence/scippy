@@ -204,7 +204,7 @@ the graph build, and the resolution of that shard. The stages after the merge st
 every document: identities, aliases, reconcile, inheritance, and overrides. The output is the
 same with reuse on or off. Reuse needs the graph cache. With `--no-graph-cache`, the run indexes
 every root and prints no reuse line. Add `--no-reuse-unchanged-roots` to index every root with
-the graph cache on. The old flag `--reuse-unchanged-roots` is still accepted and changes nothing.
+the graph cache on.
 In the library, `IndexRequest::reuse_unchanged_roots` is `true` by default. It has an effect only
 with `graph_cache`, and not in a `Session` run.
 

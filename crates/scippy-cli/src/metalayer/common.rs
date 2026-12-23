@@ -106,7 +106,6 @@ impl CliError {
     }
 
     /// For a command that names a record that the database lacks.
-    #[allow(dead_code)]
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new("not-found", message)
     }
