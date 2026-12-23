@@ -5,7 +5,7 @@
 # This script is not the gate. `testee verify` is the gate.
 # Run `devenv shell -- testee verify` before you land.
 # The quick profile runs check:lint, check:format, and test:quick (library tests only).
-# It never reports GREEN. The Testee tasks in devenv.nix set up the scip CLI.
+# It never reports GREEN.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

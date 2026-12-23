@@ -1061,6 +1061,6 @@ devenv shell -- scripts/verify.sh
 ```
 
 The script runs `testee verify --profile quick`: lint, format, and the library tests.
-Set `SCIP_BIN_DIR` when `scip` is not in the default Testee tool path.
+The devenv shell provides the `scip` program that the tests call.
 Set `UPDATE_GOLDEN=1` to rewrite the golden snapshots in `languages/python/tests/golden` and
 `languages/typescript/tests/golden`, and `languages/loci/tests/golden`.

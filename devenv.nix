@@ -42,6 +42,8 @@ in
     pkgs.git
     pkgs.cargo-nextest
     pkgs.sccache
+    # The tests call the scip CLI.
+    pkgs.scip
   ];
   languages.rust.enable = true;
   enterShell = sccacheGuard;
@@ -121,10 +123,7 @@ in
       timeoutBench = 600;
       # The tests call the scip CLI. Make them fail, not skip, when it is missing.
       scipEnv = ''
-        scip_dir="''${SCIP_BIN_DIR:-$HOME/.local/state/scippy/tools/scip/v0.10.0/bin}"
-        PATH="$scip_dir:$PATH"
         export SCIPPY_REQUIRE_SCIP=1
-        command -v scip >/dev/null || { echo "scip CLI not found in $scip_dir" >&2; exit 1; }
       '';
     in
     {
