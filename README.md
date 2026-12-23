@@ -571,12 +571,12 @@ one file for each command in `crates/scippy-cli/schema/metalayer-v1/`. It allows
 properties. Every golden output must validate against it.
 
 The golden files are in `crates/scippy-cli/tests/golden/query/`. To update them, run
-`UPDATE_GOLDEN=1 cargo test -p scippy-cli --test query_golden`. A change in a golden file is a
+`UPDATE_GOLDEN=1 cargo test -p scippy-cli --test it query_golden`. A change in a golden file is a
 contract change: check the policy above first.
 
 A coding agent can use the three recipes of the skill `.agents/skills/scippy-metalayer/SKILL.md`:
 who imports a symbol, why a file depends on a symbol, and whether the index is fresh. The test
-`crates/scippy-cli/tests/query_golden/skill.rs` runs the recipes.
+`crates/scippy-cli/tests/it/query_golden/skill.rs` runs the recipes.
 
 ## Manifests
 
