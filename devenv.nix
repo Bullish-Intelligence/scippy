@@ -109,12 +109,14 @@ in
       # at load, and the task builds first. Limit 600 s = 400 s build + 66 s run + margin.
       # Updated 2026-11-16.
       # A timeout must not trip under the normal shared-host load (15 to 45 on 8 cores).
+      # Raised 2026-12-23: at load 50 to 60, a cold gate build took 28 min, and one test file
+      # with 9 tests took 16 min. The limits stop a hang only. They say nothing about speed.
       # When a measured time changes, update the limit and this comment.
       # Put benchmarks in an opt-in `bench:*` task, never in a check or test task.
       # Run one with `testee verify bench:<name>`. Its verdict never counts toward green.
-      timeoutFormat = 60;
-      timeoutCompile = 600;
-      timeoutFull = 800;
+      timeoutFormat = 600;
+      timeoutCompile = 3600;
+      timeoutFull = 10800;
       # The memo tests of the slow set add about 15 min on a quiet host: rich 150 s, mypy 10 min.
       timeoutSlow = 1800;
       timeoutBench = 600;

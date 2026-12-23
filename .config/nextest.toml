@@ -11,4 +11,5 @@ fail-fast = false
 failure-output = "immediate-final"
 success-output = "never"
 # Report a test as slow after 60 s. Terminate only far above the slowest test.
-slow-timeout = { period = "60s", terminate-after = 20 }
+# The slowest test took 10 min at load 60 (2026-12-23).
+slow-timeout = { period = "60s", terminate-after = 60 }
