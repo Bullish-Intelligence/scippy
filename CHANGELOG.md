@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A run compiles the Stack Graphs rules of a pack only when a root needs a build. Before, each worker compiled them first, also when the run reused every root. A pack with rules that do not compile still fails the run, unless the run reuses all of its roots.
 
+### Fixed
+
+- Programs that open a new or an older metalayer database or identity store at the same moment now take turns. Before, one of them could fail at once with "database is locked" or "not a Scippy metalayer database".
+
 ### Removed
 
 - Remove the hidden flag `scippy index --reuse-unchanged-roots`. It changed nothing, because root reuse is on by default. A script that passes it now fails with a usage error. Delete the flag from the script.

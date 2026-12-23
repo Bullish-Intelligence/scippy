@@ -1,9 +1,11 @@
 //! The tables, the views, and the version of the database.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use scippy_core::ScippyError;
 
 /// Marks a database file as a Scippy read model. The bytes spell "SCPY".
@@ -252,29 +254,50 @@ pub(crate) fn storage(error: rusqlite::Error) -> ScippyError {
     ScippyError::Storage(error.to_string())
 }
 
-/// The identity and the version of a database file.
-struct Header {
-    application_id: i32,
-    version: i32,
-    has_tables: bool,
+/// The time that an open waits for the lock of another connection.
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Switch a database to WAL mode. SQLite does not wait for the busy timeout when the switch
+/// needs a lock that another connection holds, so this function tries again until then.
+pub(crate) fn enable_wal(db: &Connection) -> Result<(), ScippyError> {
+    let start = Instant::now();
+    loop {
+        match db.execute_batch("PRAGMA journal_mode=WAL;") {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && start.elapsed() < BUSY_TIMEOUT =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result.map_err(storage),
+        }
+    }
 }
 
-fn header(db: &Connection) -> Result<Header, ScippyError> {
-    let number = |pragma: &str| -> Result<i32, ScippyError> {
-        db.query_row(&format!("PRAGMA {pragma}"), [], |r| r.get(0))
-            .map_err(storage)
-    };
-    Ok(Header {
-        application_id: number("application_id")?,
-        version: number("user_version")?,
-        has_tables: db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(storage)?,
-    })
+/// The identity and the version of a database file.
+pub(crate) struct Header {
+    pub(crate) application_id: i32,
+    pub(crate) version: i32,
+    pub(crate) has_tables: bool,
+}
+
+/// Read the header in one statement. Separate reads can mix two states of the file when
+/// another connection creates the tables between them.
+pub(crate) fn header(db: &Connection) -> Result<Header, ScippyError> {
+    db.query_row(
+        "SELECT (SELECT application_id FROM pragma_application_id), \
+         (SELECT user_version FROM pragma_user_version), \
+         EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')",
+        [],
+        |r| {
+            Ok(Header {
+                application_id: r.get(0)?,
+                version: r.get(1)?,
+                has_tables: r.get(2)?,
+            })
+        },
+    )
+    .map_err(storage)
 }
 
 /// Refuse a file that is not empty and not a Scippy database. The check reads only: it must
@@ -345,11 +368,12 @@ pub(crate) fn open(
     guard: Option<&RebuildGuard<'_>>,
 ) -> Result<Connection, ScippyError> {
     let mut db = Connection::open(path).map_err(storage)?;
-    db.busy_timeout(Duration::from_secs(30)).map_err(storage)?;
+    db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
     // Check the application id first. The WAL pragma writes the header of the file.
     refuse_foreign(&header(&db)?)?;
+    enable_wal(&db)?;
     // A rebuild drops tables in one step. The foreign keys must wait until it ends.
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=OFF;")
+    db.execute_batch("PRAGMA foreign_keys=OFF;")
         .map_err(storage)?;
     // An immediate transaction makes concurrent first opens take turns.
     let tx = db
@@ -401,7 +425,7 @@ pub(crate) fn newer_message(version: i32) -> String {
 pub(crate) fn open_read_only(path: &Path) -> Result<Connection, ScippyError> {
     let db =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
-    db.busy_timeout(Duration::from_secs(30)).map_err(storage)?;
+    db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
     let found = header(&db)?;
     if found.application_id != APPLICATION_ID {
         return Err(ScippyError::Storage(

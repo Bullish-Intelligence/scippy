@@ -16,7 +16,7 @@ use rusqlite::{
 };
 use scippy_core::ScippyError;
 
-use crate::schema::storage;
+use crate::schema::{BUSY_TIMEOUT, Header, enable_wal, header, storage};
 
 /// Marks a database file as a Scippy identity store. The bytes spell "SCID".
 pub(crate) const IDENTITY_APPLICATION_ID: i32 = 0x5343_4944;
@@ -510,31 +510,6 @@ impl fmt::Debug for IdentityStore {
     }
 }
 
-/// The identity and the version of a database file.
-struct Header {
-    application_id: i32,
-    version: i32,
-    has_tables: bool,
-}
-
-fn header(db: &Connection) -> Result<Header, ScippyError> {
-    let number = |pragma: &str| -> Result<i32, ScippyError> {
-        db.query_row(&format!("PRAGMA {pragma}"), [], |r| r.get(0))
-            .map_err(storage)
-    };
-    Ok(Header {
-        application_id: number("application_id")?,
-        version: number("user_version")?,
-        has_tables: db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(storage)?,
-    })
-}
-
 fn not_identity() -> ScippyError {
     ScippyError::Storage("the file is not a Scippy identity store".into())
 }
@@ -597,8 +572,7 @@ fn write_backup(path: &Path, version: i32) -> Result<(), ScippyError> {
     {
         let from =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
-        from.busy_timeout(Duration::from_secs(30))
-            .map_err(storage)?;
+        from.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
         let mut copy = Connection::open(&partial).map_err(storage)?;
         let run = rusqlite::backup::Backup::new(&from, &mut copy).map_err(storage)?;
         // A busy or locked step can repeat. Wait a little, and give up after about 30 seconds.
@@ -638,7 +612,7 @@ impl IdentityStore {
         let path = path.as_ref();
         let db =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
-        db.busy_timeout(Duration::from_secs(30)).map_err(storage)?;
+        db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
         let found = header(&db)?;
         if found.application_id != IDENTITY_APPLICATION_ID {
             return Err(not_identity());
@@ -667,10 +641,11 @@ impl IdentityStore {
         steps: &[Migration],
     ) -> Result<Self, ScippyError> {
         let mut db = Connection::open(path).map_err(storage)?;
-        db.busy_timeout(Duration::from_secs(30)).map_err(storage)?;
+        db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
         // Check the application id first. The WAL pragma writes the header of the file.
         refuse_foreign(&header(&db)?)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=OFF;")
+        enable_wal(&db)?;
+        db.execute_batch("PRAGMA foreign_keys=OFF;")
             .map_err(storage)?;
 
         // An immediate transaction makes concurrent first opens take turns.

@@ -786,6 +786,29 @@ fn a_shard_change_publishes_without_a_flag_and_rewrites_the_members() {
     assert_eq!(count(&layer, "root_member"), 2);
 }
 
+/// First opens that race on one new file: each one switches the file to WAL mode.
+#[test]
+fn concurrent_first_opens_all_succeed() {
+    use std::sync::{Arc, Barrier};
+    for _ in 0..4 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layer.sqlite");
+        let start = Arc::new(Barrier::new(6));
+        let opens: Vec<_> = (0..6)
+            .map(|_| {
+                let (path, start) = (path.clone(), Arc::clone(&start));
+                std::thread::spawn(move || {
+                    start.wait();
+                    Metalayer::open(&path).map(drop)
+                })
+            })
+            .collect();
+        for open in opens {
+            open.join().unwrap().unwrap();
+        }
+    }
+}
+
 #[test]
 fn eight_concurrent_publishers_all_succeed_with_distinct_revisions() {
     use std::sync::{Arc, Barrier};
