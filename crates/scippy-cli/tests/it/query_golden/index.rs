@@ -4,7 +4,9 @@ use std::fs;
 
 use serde_json::Value;
 
-use crate::query_golden::harness::{golden_index, project_root, run_index, scratch_db, scratch_dir};
+use crate::query_golden::harness::{
+    golden_index, project_root, run_index, scratch_db, scratch_dir,
+};
 
 #[test]
 fn incomplete_run() {
@@ -45,7 +47,8 @@ fn json_run_reports_the_same_flags_as_the_database() {
     );
     assert_eq!(out.status, 3, "{}", out.stderr);
     let envelope: Value = serde_json::from_str(&out.stdout).unwrap();
-    let shown = crate::query_golden::harness::run(&["show", "--json", "--db", db.to_str().unwrap()]);
+    let shown =
+        crate::query_golden::harness::run(&["show", "--json", "--db", db.to_str().unwrap()]);
     let shown: Value = serde_json::from_str(&shown.stdout).unwrap();
     assert_eq!(envelope["input_complete"], shown["input_complete"]);
     assert_eq!(envelope["analysis_exact"], shown["analysis_exact"]);

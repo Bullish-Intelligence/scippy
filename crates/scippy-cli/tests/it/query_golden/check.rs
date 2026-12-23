@@ -6,7 +6,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::common::copy_tree;
-use crate::query_golden::harness::{Run, golden, golden_db, golden_text, project_root, run, scratch_db};
+use crate::query_golden::harness::{
+    Run, golden, golden_db, golden_text, project_root, run, scratch_db,
+};
 
 /// An indexed copy of the fixture project that a test may change.
 pub struct Copy {
