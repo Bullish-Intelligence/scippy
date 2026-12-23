@@ -14,6 +14,7 @@ path = "src/lib.rs"
 test-support = []
 
 [dependencies]
+scippy-model = { path = "../scippy-model" }
 stack-graphs = { workspace = true, features = ["serde", "bincode"] }
 tree-sitter-stack-graphs.workspace = true
 tree-sitter.workspace = true

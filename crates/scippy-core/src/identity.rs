@@ -11,33 +11,9 @@ use scip::types::{
     Descriptor as ScipDescriptor, Package as ScipPackage, Symbol, descriptor::Suffix,
 };
 
+use scippy_model::{SourceAnchor, SymbolId};
+
 use crate::error::ScippyError;
-use crate::extract::SourceAnchor;
-
-/// A valid SCIP symbol string. Only this module creates one.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct SymbolId(String);
-
-impl SymbolId {
-    /// A symbol that is visible in one document only.
-    pub fn local(id: u32) -> Self {
-        Self(format_symbol(Symbol::new_local(id as usize)))
-    }
-
-    /// The symbol with this text. The text comes from a symbol that this module made, as an
-    /// analysis result keeps it.
-    pub fn from_text(text: &str) -> Self {
-        Self(text.to_owned())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub fn is_local(&self) -> bool {
-        scip::symbol::is_local_symbol(&self.0)
-    }
-}
 
 /// The package part of a global symbol. An empty field means "not set".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,7 +137,7 @@ impl IdentityBuilder {
                 "the symbol does not parse back to its parts",
             ));
         }
-        Ok(SymbolId(formatted))
+        SymbolId::parse(&formatted).map_err(|e| fail(&formatted, &e.reason))
     }
 
     /// Build the symbol and record `owner` as its declaration.
@@ -177,7 +153,7 @@ impl IdentityBuilder {
         let symbol = self.symbol(descriptors)?;
         match self.owners.get(&symbol) {
             Some(first) if first.path != owner.path => Err(ScippyError::SymbolCollision {
-                symbol: symbol.0,
+                symbol: symbol.as_str().to_owned(),
                 detail: format!(
                     "declared at {}:{}..{} and at {}:{}..{}",
                     first.path.as_str(),
@@ -200,7 +176,7 @@ impl IdentityBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::ProjectRelativePath;
+    use scippy_model::ProjectRelativePath;
 
     fn builder() -> IdentityBuilder {
         IdentityBuilder::new(

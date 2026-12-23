@@ -7,25 +7,27 @@ use super::load::load_file;
 use super::memory::{MemoryMeter, shard_estimate};
 use super::parallel::load_parallel;
 use super::shard::{dependency_closure, shard_groups, shard_of};
-use super::stagelog::StageLog;
 use super::{Doc, PackOutput, PackRun};
+use crate::stagelog::StageLog;
 mod reuse;
 use crate::IndexRequest;
 use crate::bindings::{BindingEngine, CompiledRules, RawBinding};
 use crate::cache::CacheGate;
 use crate::error::ScippyError;
-use crate::extract::{Extractor, SourceAnchor};
-use crate::identity::{IdentityBuilder, SymbolId};
+use crate::extract::Extractor;
+use crate::identity::IdentityBuilder;
 use crate::inherit::Inheritance;
-use crate::language::{
-    Analysis, DeclKind, DependencyAlias, ExtraFile, LanguagePack, ProjectModel, Scope,
-};
-use crate::loss::{InputProblem, LossReason};
-use crate::project::{FoundFile, ProjectRelativePath};
+use crate::language::{Analysis, DependencyAlias, LanguagePack, ProjectModel};
+use crate::project::ExtraFile;
+use crate::project::FoundFile;
 use crate::reconcile::{DeclarationIndex, Reconciled, Targeting, reconcile};
-use crate::report::{Diagnostic, IndexReport, Severity, Stage};
+use crate::report::IndexReport;
 use crate::schedule;
 use crate::source::SourceStore;
+use scippy_model::{
+    DeclKind, Diagnostic, InputProblem, LossReason, ProjectRelativePath, Scope, Severity,
+    SourceAnchor, Stage, SymbolId,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;

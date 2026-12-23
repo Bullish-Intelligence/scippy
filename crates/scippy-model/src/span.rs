@@ -1,12 +1,22 @@
-//! Convert byte spans to SCIP ranges.
+//! Spans: a byte span in a document, and the conversion of byte spans to SCIP ranges.
 //!
 //! All positions are 0-based. A range is half-open: `[start, end)`.
 //! A column is a count of UTF-8 bytes from the start of the line.
 //! Only `\n` ends a line, as in Tree-sitter. A `\r` before it stays in the line.
 
+use crate::path::ProjectRelativePath;
+
+/// A byte span in one document. It is a join key, not a semantic record.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode)]
+pub struct SourceAnchor {
+    pub path: ProjectRelativePath,
+    pub start_byte: u32,
+    pub end_byte: u32,
+}
+
 /// A range with line numbers and UTF-8 byte columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Range {
+pub struct Range {
     pub start_line: u32,
     pub start_character: u32,
     pub end_line: u32,
@@ -14,7 +24,7 @@ pub(crate) struct Range {
 }
 
 /// Line start offsets of one source text.
-pub(crate) struct LineIndex<'a> {
+pub struct LineIndex<'a> {
     text: &'a str,
     line_starts: Vec<usize>,
 }

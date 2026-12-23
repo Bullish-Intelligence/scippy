@@ -17,44 +17,11 @@ use scip::types::{
     SymbolRole, TextEncoding, ToolInfo, occurrence::Typed_range, symbol_information::Kind,
 };
 
+use scippy_model::{
+    AnalysisSite, DeclRecord, LineIndex, ProjectRelativePath, Range, Role, SymbolId, SymbolKind,
+};
+
 use crate::error::ScippyError;
-use crate::identity::SymbolId;
-use crate::positions::{LineIndex, Range};
-use crate::project::ProjectRelativePath;
-use crate::result::AnalysisResult;
-
-/// Why an occurrence exists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Role {
-    Reference,
-    Definition,
-    Import,
-    /// The occurrence reads the content of the symbol, as an embed does.
-    ReadAccess,
-}
-
-impl Role {
-    /// The stable text of the role, as the analysis result keeps it.
-    pub(crate) fn code(self) -> &'static str {
-        match self {
-            Self::Reference => "reference",
-            Self::Definition => "definition",
-            Self::Import => "import",
-            Self::ReadAccess => "read",
-        }
-    }
-
-    /// The role with this text, or `None` for an unknown text.
-    pub(crate) fn from_code(code: &str) -> Option<Self> {
-        match code {
-            "reference" => Some(Self::Reference),
-            "definition" => Some(Self::Definition),
-            "import" => Some(Self::Import),
-            "read" => Some(Self::ReadAccess),
-            _ => None,
-        }
-    }
-}
 
 /// A symbol occurrence. The span is in bytes of the document source.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,82 +30,6 @@ pub(crate) struct Occurrence {
     pub end_byte: u32,
     pub symbol: SymbolId,
     pub role: Role,
-}
-
-/// The kind of a symbol. Use `Unspecified` when the language pack does not know.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SymbolKind {
-    Unspecified,
-    Module,
-    Class,
-    Function,
-    Method,
-    Variable,
-    Constant,
-    Field,
-    Parameter,
-    Interface,
-    Enum,
-    EnumMember,
-    TypeAlias,
-    Namespace,
-    TypeParameter,
-    Property,
-    File,
-    Key,
-}
-
-impl SymbolKind {
-    /// Every kind, in declaration order.
-    const ALL: [SymbolKind; 18] = [
-        Self::Unspecified,
-        Self::Module,
-        Self::Class,
-        Self::Function,
-        Self::Method,
-        Self::Variable,
-        Self::Constant,
-        Self::Field,
-        Self::Parameter,
-        Self::Interface,
-        Self::Enum,
-        Self::EnumMember,
-        Self::TypeAlias,
-        Self::Namespace,
-        Self::TypeParameter,
-        Self::Property,
-        Self::File,
-        Self::Key,
-    ];
-
-    /// The stable name of the kind. It is the name of the variant.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Unspecified => "Unspecified",
-            Self::Module => "Module",
-            Self::Class => "Class",
-            Self::Function => "Function",
-            Self::Method => "Method",
-            Self::Variable => "Variable",
-            Self::Constant => "Constant",
-            Self::Field => "Field",
-            Self::Parameter => "Parameter",
-            Self::Interface => "Interface",
-            Self::Enum => "Enum",
-            Self::EnumMember => "EnumMember",
-            Self::TypeAlias => "TypeAlias",
-            Self::Namespace => "Namespace",
-            Self::TypeParameter => "TypeParameter",
-            Self::Property => "Property",
-            Self::File => "File",
-            Self::Key => "Key",
-        }
-    }
-
-    /// The kind with this name, or `None` for an unknown name.
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
-    }
 }
 
 /// Metadata of a symbol that the document defines.
@@ -153,7 +44,7 @@ pub(crate) struct SymbolInfo {
     /// The symbols that this symbol refers to, sorted. An alias refers to its document.
     pub references: Vec<SymbolId>,
     /// The identity facts. The SCIP output ignores them.
-    pub decl: Option<crate::snapshot::DeclRecord>,
+    pub decl: Option<DeclRecord>,
 }
 
 /// One source file.
@@ -168,7 +59,7 @@ pub(crate) struct Document {
     pub occurrences: Vec<Occurrence>,
     pub symbols: Vec<SymbolInfo>,
     /// The definition sites of the global symbols. The SCIP output ignores them.
-    pub sites: Vec<crate::snapshot::AnalysisSite>,
+    pub sites: Vec<AnalysisSite>,
 }
 
 /// What the encoder reads. [`AnalysisResult::encode_scip`] builds it from the result, and it
@@ -187,11 +78,6 @@ pub(crate) fn encode(index: ScipInput) -> Result<Vec<u8>, ScippyError> {
     build(index)?
         .write_to_bytes()
         .map_err(|e| ScippyError::Serialize(e.to_string()))
-}
-
-/// Encode the SCIP index of an analysis result.
-pub(crate) fn encode_result(result: &AnalysisResult) -> Result<Vec<u8>, ScippyError> {
-    encode(result.scip_input()?)
 }
 
 /// Write SCIP bytes to `output` through a temporary file and a rename.

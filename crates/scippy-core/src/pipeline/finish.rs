@@ -2,17 +2,16 @@
 
 use super::{Declared, Doc, PackOutput};
 use crate::IndexRequest;
-use crate::bindings::Bound;
-use crate::emit::{Document, Occurrence, Role, SymbolInfo};
-use crate::identity::SymbolId;
+use crate::emit::{Document, Occurrence, SymbolInfo};
 use crate::inherit::{Inheritance, Selection};
-use crate::language::{Analysis, DeclKind, HeaderSupertype, Redeclaration, ReferenceKind};
-use crate::loss::LossReason;
-use crate::positions::LineIndex;
-use crate::project::ProjectRelativePath;
+use crate::language::{Analysis, HeaderSupertype, Redeclaration};
 use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
-use crate::report::{IndexReport, LostFile, MultiTargetStats};
-use crate::snapshot::{AnalysisEdge, AnalysisReference, Capture};
+use crate::report::{IndexReport, MultiTargetStats};
+use crate::snapshot::{Capture, reference_record};
+use scippy_model::{
+    AnalysisEdge, Bound, DeclKind, LineIndex, LossReason, LostFile, ProjectRelativePath,
+    ReferenceKind, Role, SymbolId,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A method that can override or be overridden: a function that a class directly holds,
@@ -381,7 +380,7 @@ impl<'a> Finisher<'a> {
             count(&mut out.report, r);
             out.capture
                 .references
-                .push(AnalysisReference::from_reconciled(r, self.native));
+                .push(reference_record(r, self.native));
             if let BindingOutcome::Resolved(symbol) = &r.resolution.outcome
                 && let Some(info) = self.externals.get(symbol)
             {

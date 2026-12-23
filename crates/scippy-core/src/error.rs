@@ -4,13 +4,15 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+use scippy_model::PathError;
+
 /// A fatal error. Non-fatal problems use [`crate::Diagnostic`] instead.
 #[derive(Debug)]
 pub enum ScippyError {
     /// The project root is missing, unreadable, or not a directory.
     InvalidRoot { path: PathBuf, reason: String },
     /// A document path breaks the SCIP path rules.
-    InvalidPath { path: String, reason: &'static str },
+    InvalidPath(PathError),
     /// A symbol breaks the SCIP symbol grammar.
     InvalidSymbol { symbol: String, reason: String },
     /// A byte span does not fit the source text of its document.
@@ -37,7 +39,7 @@ pub enum ScippyError {
     /// The request has options that exclude each other.
     InvalidRequest(String),
     /// A language pack could not read a required configuration. The run reads and writes nothing.
-    Prepare(crate::language::PrepareError),
+    Prepare(PrepareError),
     /// The metalayer database holds another root set. Use `--replace-root-set` to replace it.
     RootSetMismatch { stored: String, requested: String },
 }
@@ -48,9 +50,7 @@ impl fmt::Display for ScippyError {
             Self::InvalidRoot { path, reason } => {
                 write!(f, "invalid project root {}: {reason}", path.display())
             }
-            Self::InvalidPath { path, reason } => {
-                write!(f, "invalid document path {path:?}: {reason}")
-            }
+            Self::InvalidPath(error) => write!(f, "{error}"),
             Self::InvalidSymbol { symbol, reason } => {
                 write!(f, "invalid symbol {symbol:?}: {reason}")
             }
@@ -91,3 +91,25 @@ impl std::error::Error for ScippyError {
         }
     }
 }
+
+impl From<PathError> for ScippyError {
+    fn from(error: PathError) -> Self {
+        Self::InvalidPath(error)
+    }
+}
+
+/// A pack could not read a required configuration. The message names the cause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareError {
+    /// The id of the pack.
+    pub pack: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the {} pack cannot prepare: {}", self.pack, self.message)
+    }
+}
+
+impl std::error::Error for PrepareError {}

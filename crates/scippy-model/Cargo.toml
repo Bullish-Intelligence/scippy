@@ -1,0 +1,19 @@
+[package]
+name = "scippy-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "scippy_model"
+path = "src/lib.rs"
+
+# The model depends on no crate of the workspace.
+[dependencies]
+bincode = "2"
+scip.workspace = true
+serde = { version = "1", features = ["derive", "rc"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+serde_json.workspace = true

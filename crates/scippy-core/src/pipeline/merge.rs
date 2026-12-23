@@ -5,10 +5,9 @@ use super::PackOutput;
 use super::run::PackResults;
 use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
-use crate::identity::SymbolId;
-use crate::project::ProjectRelativePath;
 use crate::report::IndexReport;
 use crate::snapshot::Capture;
+use scippy_model::{ProjectRelativePath, SymbolId};
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
 
 /// Order the results of the packs by pack position, whatever the order in which the packs
@@ -113,9 +112,13 @@ fn merge_stubs(documents: &mut Vec<Document>, stubs: Vec<Document>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emit::{Occurrence, Role, SymbolKind};
-    use crate::project::ProjectRelativePath;
-    use crate::report::{Diagnostic, Severity, Stage};
+    use crate::emit::Occurrence;
+    use scippy_model::{Diagnostic, ProjectRelativePath, Role, Severity, Stage, SymbolKind};
+
+    /// A valid symbol with this name.
+    fn sym(name: &str) -> SymbolId {
+        SymbolId::parse(&format!("scippy . . . {name}.")).unwrap()
+    }
 
     fn document(path: &str, language: &str, symbols: &[&str]) -> Document {
         Document {
@@ -127,7 +130,7 @@ mod tests {
                 .map(|s| Occurrence {
                     start_byte: 0,
                     end_byte: 0,
-                    symbol: SymbolId::from_text(s),
+                    symbol: sym(s),
                     role: Role::Definition,
                 })
                 .collect(),
@@ -138,7 +141,7 @@ mod tests {
 
     fn external(symbol: &str, name: &str) -> SymbolInfo {
         SymbolInfo {
-            symbol: SymbolId::from_text(symbol),
+            symbol: sym(symbol),
             kind: SymbolKind::Function,
             display_name: name.to_owned(),
             implements: Vec::new(),
@@ -361,11 +364,9 @@ mod tests {
     #[test]
     fn an_external_symbol_with_equal_content_merges() {
         let mut one = PackOutput::default();
-        one.external_symbols
-            .insert(SymbolId::from_text("x"), external("x", "same"));
+        one.external_symbols.insert(sym("x"), external("x", "same"));
         let mut two = PackOutput::default();
-        two.external_symbols
-            .insert(SymbolId::from_text("x"), external("x", "same"));
+        two.external_symbols.insert(sym("x"), external("x", "same"));
         let (merged, _, _) = merged(vec![one, two]).unwrap();
         assert_eq!(merged.external_symbols.len(), 1);
     }
@@ -374,12 +375,14 @@ mod tests {
     fn an_external_symbol_with_different_content_is_an_internal_error() {
         let mut one = PackOutput::default();
         one.external_symbols
-            .insert(SymbolId::from_text("x"), external("x", "first"));
+            .insert(sym("x"), external("x", "first"));
         let mut two = PackOutput::default();
         two.external_symbols
-            .insert(SymbolId::from_text("x"), external("x", "second"));
+            .insert(sym("x"), external("x", "second"));
         match merged(vec![one, two]) {
-            Err(ScippyError::SymbolCollision { symbol, .. }) => assert_eq!(symbol, "x"),
+            Err(ScippyError::SymbolCollision { symbol, .. }) => {
+                assert_eq!(symbol, "scippy . . . x.")
+            }
             other => panic!("expected a collision, got {:?}", other.map(|_| ())),
         }
     }

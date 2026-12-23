@@ -34,13 +34,16 @@ use crate::IndexRequest;
 use crate::bindings::RawBinding;
 use crate::cache::{decode_value, encode_value};
 use crate::extract::Facts;
-use crate::language::{Analysis, ExtraFile, LanguagePack, PreparedPack};
-use crate::loss::{InputLoss, LossReason, LossScope};
+use crate::language::{Analysis, LanguagePack, PreparedPack};
 use crate::pipeline::Doc;
 use crate::pipeline::inputs::read_pack_inputs;
 use crate::pipeline::shard::{dependency_closure, shard_of};
-use crate::project::ProjectRelativePath;
-use crate::report::{Diagnostic, IndexReport, LostFile, RootReuse, SearchWork, Severity, Stage};
+use crate::project::ExtraFile;
+use crate::report::{IndexReport, RootReuse};
+use scippy_model::{
+    Diagnostic, InputLoss, LossReason, LossScope, LostFile, ProjectRelativePath, SearchWork,
+    Severity, Stage,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;

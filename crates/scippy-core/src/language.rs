@@ -14,140 +14,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use scippy_model::{
+    DeclKind, Diagnostic, IdentityFamily, InputLoss, InputProblem, OutlineRecord,
+    ProjectRelativePath, ReferenceKind, Scope, SymbolKind,
+};
+
+use crate::error::PrepareError;
 use crate::identity::{Descriptor, Package};
-use crate::loss::{InputLoss, InputProblem};
-use crate::project::{InputLimits, ProjectRelativePath};
-use crate::report::Diagnostic;
+use crate::project::{ExtraFile, InputLimits, ProjectFile};
 
-/// What a declaration is, in terms that every language shares.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode,
-)]
-pub enum DeclKind {
-    Class,
-    Function,
-    Variable,
-    Parameter,
-    Field,
-    /// An interface: a type that classes implement. It holds members like a class.
-    Interface,
-    /// An enumeration. It holds its members.
-    Enum,
-    /// A name for a type: `type A = B`.
-    TypeAlias,
-    /// A namespace that holds declarations. It is not the module of a document.
-    Namespace,
-    /// A type parameter. Only the document that declares it can address it.
-    TypeParameter,
-    /// The module of a document. The core gives it an empty anchor at the start of the module node.
-    Module,
-    /// A titled part of a document, such as a heading.
-    Section,
-    /// A named point inside a document, such as a block marker.
-    Anchor,
-    /// A second name of a document or an entity.
-    Alias,
-}
-
-impl DeclKind {
-    /// Parse the part after `definition.` in a capture name.
-    pub(crate) fn from_capture(name: &str) -> Option<Self> {
-        Some(match name {
-            "class" => Self::Class,
-            "function" => Self::Function,
-            "variable" => Self::Variable,
-            "parameter" => Self::Parameter,
-            "field" => Self::Field,
-            "interface" => Self::Interface,
-            "enum" => Self::Enum,
-            "type" => Self::TypeAlias,
-            "namespace" => Self::Namespace,
-            "typeparameter" => Self::TypeParameter,
-            _ => return None,
-        })
-    }
-
-    /// The stable name of the kind in lower snake case, for the snapshot and the database.
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Class => "class",
-            Self::Function => "function",
-            Self::Variable => "variable",
-            Self::Parameter => "parameter",
-            Self::Field => "field",
-            Self::Interface => "interface",
-            Self::Enum => "enum",
-            Self::TypeAlias => "type_alias",
-            Self::Namespace => "namespace",
-            Self::TypeParameter => "type_parameter",
-            Self::Module => "module",
-            Self::Section => "section",
-            Self::Anchor => "anchor",
-            Self::Alias => "alias",
-        }
-    }
-
-    /// A container can hold other declarations.
-    pub(crate) fn is_container(self) -> bool {
-        matches!(
-            self,
-            Self::Class
-                | Self::Function
-                | Self::Interface
-                | Self::Enum
-                | Self::Namespace
-                | Self::TypeAlias
-        )
-    }
-
-    /// A class-like declaration holds methods that other class-likes override or implement.
-    pub fn is_class_like(self) -> bool {
-        matches!(self, Self::Class | Self::Interface)
-    }
-}
-
-/// How a reference names its target, in terms that every language shares.
-///
-/// The pack marks a reference as a member with the `@member` capture, and a reference as a
-/// keyword with the `@keyword` capture. Every other reference is plain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReferenceKind {
-    /// A name that stands alone, such as the `x` in `f(x)`.
-    Plain,
-    /// A name that selects a member of a value, such as the `x` in `a.x`.
-    Member,
-    /// A name that selects a parameter of a callee, such as the `x` in `f(x=1)`.
-    Keyword,
-}
-
-impl ReferenceKind {
-    /// The stable name of the kind, for the snapshot and the database.
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Plain => "plain",
-            Self::Member => "member",
-            Self::Keyword => "keyword",
-        }
-    }
-
-    /// The kind with this stable name, or `None` for an unknown name.
-    pub fn from_code(code: &str) -> Option<Self> {
-        match code {
-            "plain" => Some(Self::Plain),
-            "member" => Some(Self::Member),
-            "keyword" => Some(Self::Keyword),
-            _ => None,
-        }
-    }
-}
-
-/// One step of the declaration chain: the kind and the name of a declaration.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scope {
-    pub kind: DeclKind,
-    pub name: String,
-}
+/// The name that the rules use for the builtins file.
+pub(crate) const BUILTINS_NAME: &str = "<builtins>";
 
 /// How far a symbol is visible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,7 +45,7 @@ pub struct Identity {
     pub reach: Reach,
     /// The full descriptor path. For a `Document` reach it is only a key.
     pub descriptors: Vec<Descriptor>,
-    pub kind: crate::emit::SymbolKind,
+    pub kind: SymbolKind,
     pub display_name: String,
 }
 
@@ -182,7 +59,7 @@ pub struct Identity {
 pub struct ExternalIdentity {
     pub package: Package,
     pub descriptors: Vec<Descriptor>,
-    pub kind: crate::emit::SymbolKind,
+    pub kind: SymbolKind,
     pub display_name: String,
 }
 
@@ -375,7 +252,7 @@ impl BindingRules {
     /// Every external asset: the builtins first, then the other assets.
     pub(crate) fn external_assets(&self) -> Vec<ExternalAsset> {
         let builtins = self.builtins.iter().map(|b| ExternalAsset {
-            name: crate::bindings::BUILTINS_NAME.to_string(),
+            name: BUILTINS_NAME.to_string(),
             path: b.path,
             source: b.source,
             globals: Vec::new(),
@@ -502,22 +379,6 @@ pub trait LanguagePack: Send + Sync {
     }
 }
 
-/// A pack could not read a required configuration. The message names the cause.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrepareError {
-    /// The id of the pack.
-    pub pack: &'static str,
-    pub message: String,
-}
-
-impl std::fmt::Display for PrepareError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the {} pack cannot prepare: {}", self.pack, self.message)
-    }
-}
-
-impl std::error::Error for PrepareError {}
-
 /// A pack with the configuration of one run already read. It owns the parsed settings.
 ///
 /// The core builds one for each enabled pack before discovery. Every method answers from the
@@ -565,27 +426,6 @@ struct Unconfigured;
 
 impl PreparedPack for Unconfigured {}
 
-/// The kind of identity that the entities of a pack have.
-///
-/// The metalayer reads this value and nothing else to choose the rules that bind an entity
-/// again after an edit, a move, or a rename.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IdentityFamily {
-    /// Declarations in source code. The identity follows the symbol and the digests.
-    #[default]
-    Code,
-    /// Documents with sections and blocks. The identity follows the external id or the path.
-    Notes,
-}
-
-impl IdentityFamily {
-    /// True for [`IdentityFamily::Code`]. The snapshot leaves out the default value.
-    pub fn is_code(&self) -> bool {
-        *self == Self::Code
-    }
-}
-
 /// Which roots of a project a run reads.
 ///
 /// A pack can name extra roots: the code repositories of a notes workspace. In
@@ -624,16 +464,6 @@ impl RootMode {
     pub fn is_links_only(self) -> bool {
         self == Self::LinksOnly
     }
-}
-
-/// A file that the project owns but that lies outside its root.
-#[derive(Clone, Debug)]
-pub struct ExtraFile {
-    /// The virtual path of the file in the project.
-    pub path: ProjectRelativePath,
-    /// Where the core reads the file.
-    pub real: PathBuf,
-    pub size: u64,
 }
 
 /// An explicit alias from a dependency name to a root. It settles a name that two roots share.
@@ -713,13 +543,6 @@ pub enum Engine<'a> {
     Native(&'a dyn NativeAnalysis),
 }
 
-/// A regular file that the walker saw. A native pack sees all of them, not only its own.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectFile {
-    pub path: ProjectRelativePath,
-    pub size: u64,
-}
-
 /// A file that the core read for a native pack.
 #[derive(Clone, Debug)]
 pub struct NativeSource {
@@ -757,7 +580,7 @@ pub struct NativeDeclaration {
     /// The symbol records a reference to the module.
     pub of_module: bool,
     /// The facts that the identity store needs, for a section or a block id.
-    pub outline: Option<crate::snapshot::OutlineRecord>,
+    pub outline: Option<OutlineRecord>,
     /// The span that a summary of the declaration covers, in bytes. A section covers its heading
     /// line and its body. `None`: the site covers its `span`.
     pub extent: Option<(u32, u32)>,
@@ -802,7 +625,7 @@ pub struct NativeDocument {
     /// The document has a module. The module has the empty span `(0, 0)`.
     pub module: bool,
     /// The facts that the identity store needs, for the document itself.
-    pub outline: Option<crate::snapshot::OutlineRecord>,
+    pub outline: Option<OutlineRecord>,
     pub declarations: Vec<NativeDeclaration>,
     pub references: Vec<NativeReference>,
 }

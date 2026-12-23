@@ -8,8 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::project::ProjectRelativePath;
-use crate::report::{Diagnostic, Severity, Stage};
+use crate::diagnostic::{Diagnostic, Severity, Stage};
+use crate::path::ProjectRelativePath;
 
 /// Where a loss lies.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -235,7 +235,7 @@ impl InputProblem {
         &self.loss
     }
 
-    pub(crate) fn into_parts(self) -> (Diagnostic, InputLoss) {
+    pub fn into_parts(self) -> (Diagnostic, InputLoss) {
         (self.diagnostic, self.loss)
     }
 }

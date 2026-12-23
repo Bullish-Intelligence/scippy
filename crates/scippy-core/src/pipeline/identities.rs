@@ -4,13 +4,15 @@ use super::{Declared, Doc, SCHEME};
 use crate::IndexRequest;
 use crate::emit::SymbolInfo;
 use crate::error::ScippyError;
-use crate::extract::{DeclarationFact, Extractor, SourceAnchor};
-use crate::identity::{Descriptor, IdentityBuilder, Package, SymbolId};
-use crate::language::{Analysis, DeclKind, ExternalAsset, ProjectModel, Reach, Scope};
-use crate::project::ProjectRelativePath;
+use crate::extract::{DeclarationFact, Extractor};
+use crate::identity::{Descriptor, IdentityBuilder, Package};
+use crate::language::{Analysis, ExternalAsset, ProjectModel, Reach};
 use crate::reconcile::DeclarationIndex;
-use crate::report::{Diagnostic, IndexReport, Severity, Stage};
-use crate::snapshot::{AnalysisSite, DeclRecord};
+use crate::report::IndexReport;
+use scippy_model::{
+    AnalysisSite, DeclKind, DeclRecord, Diagnostic, ProjectRelativePath, Scope, Severity,
+    SourceAnchor, Stage, SymbolId,
+};
 use std::collections::{BTreeMap, HashMap};
 
 /// The scope that a node without a name gives to the declarations inside it.
@@ -320,12 +322,13 @@ pub(super) fn assign_identities(
         };
         global[i] = identity.reach == Reach::Global;
         let carries = !matches!(fact.kind, DeclKind::TypeParameter | DeclKind::Parameter);
-        let decl = (global[i] && carries).then(|| DeclRecord {
-            container: scopes.iter().map(|s| s.name.clone()).collect(),
-            sig_digest: fact.digests.as_ref().map(|d| d.sig.clone()),
-            body_digest: fact.digests.as_ref().map(|d| d.body.clone()),
-            body_tokens: fact.digests.as_ref().map(|d| d.body_tokens),
-            ..DeclRecord::default()
+        let decl = (global[i] && carries).then(|| {
+            let mut decl = DeclRecord::default();
+            decl.container = scopes.iter().map(|s| s.name.clone()).collect();
+            decl.sig_digest = fact.digests.as_ref().map(|d| d.sig.clone());
+            decl.body_digest = fact.digests.as_ref().map(|d| d.body.clone());
+            decl.body_tokens = fact.digests.as_ref().map(|d| d.body_tokens);
+            decl
         });
         out.push(Declared {
             fact: fact.clone(),
@@ -350,15 +353,14 @@ pub(super) fn assign_identities(
             continue;
         }
         let parent = out[first + holder].symbol.as_str().to_owned();
-        out[first + i].decl = Some(DeclRecord {
-            container: out[first + i]
-                .scopes
-                .iter()
-                .map(|s| s.name.clone())
-                .collect(),
-            parent: Some(parent),
-            ..DeclRecord::default()
-        });
+        let mut decl = DeclRecord::default();
+        decl.container = out[first + i]
+            .scopes
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        decl.parent = Some(parent);
+        out[first + i].decl = Some(decl);
     }
     Ok(out)
 }
@@ -470,7 +472,7 @@ pub(super) fn declare_asset(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emit::SymbolKind;
+    use scippy_model::SymbolKind;
 
     fn declared(n: usize, kind: DeclKind, extent: (u32, u32)) -> Declared {
         let anchor = SourceAnchor {
@@ -489,7 +491,7 @@ mod tests {
                 extra_anchors: Vec::new(),
                 digests: None,
             },
-            symbol: SymbolId::from_text(&format!("scippy . . . a.md/d{n}.")),
+            symbol: SymbolId::parse(&format!("scippy . . . `a.md`/d{n}.")).unwrap(),
             kind: SymbolKind::Unspecified,
             display_name: format!("d{n}"),
             scopes: Vec::new(),

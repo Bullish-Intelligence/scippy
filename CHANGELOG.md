@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The shared types moved to the new crate `scippy-model`, which depends on no other crate of the workspace. `scippy-core` re-exports them, so each path `scippy_core::X` stays. Output does not change. Two details of the API change: `ProjectRelativePath::new` returns `PathError` (it returned `ScippyError`), and `ScippyError::InvalidPath` holds that `PathError` with the same message. `Bound` is no longer `#[non_exhaustive]`.
 - A run compiles the Stack Graphs rules of a pack only when a root needs a build. Before, each worker compiled them first, also when the run reused every root. A pack with rules that do not compile still fails the run, unless the run reuses all of its roots.
 
 ### Fixed

@@ -1,10 +1,8 @@
 //! The manifests and the support files of a run.
 
-use crate::language::{DependencyAlias, ExtraFile, LanguagePack, Manifest, PreparedPack};
-use crate::loss::{InputProblem, LossReason};
-use crate::project::ProjectRelativePath;
-use crate::report::{Severity, Stage};
-use crate::snapshot::AnalysisInput;
+use crate::language::{DependencyAlias, LanguagePack, Manifest, PreparedPack};
+use crate::project::ExtraFile;
+use scippy_model::{AnalysisInput, InputProblem, LossReason, ProjectRelativePath, Severity, Stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
@@ -130,7 +128,7 @@ fn hash_inputs(
             let sha256 = read
                 .as_ref()
                 .ok()
-                .map(|bytes| crate::snapshot::sha256_hex(bytes));
+                .map(|bytes| scippy_model::sha256_hex(bytes));
             if manifest_paths.contains(&path) {
                 manifests.0.insert(path.clone(), read);
             }

@@ -1,12 +1,13 @@
-//! Project discovery: the file walker and the document path type.
+//! Project discovery: the file walker and the file records.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use scippy_model::{
+    Diagnostic, InputLoss, InputProblem, LossReason, LostFile, ProjectRelativePath, Severity, Stage,
+};
+
 use crate::error::ScippyError;
-use crate::language::{ExtraFile, ProjectFile};
-use crate::loss::{InputLoss, InputProblem, LossReason};
-use crate::report::{Diagnostic, LostFile, Severity, Stage};
 
 /// What the walker needs from a language pack: the name and the file test.
 pub(crate) trait Router {
@@ -89,65 +90,21 @@ const IGNORED_DIRS: &[&str] = &[
     "target",
 ];
 
-/// A canonical document path: UTF-8, `/` separators, no empty, `.` or `..` segment.
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    bincode::Encode,
-    bincode::Decode,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[serde(try_from = "String", into = "String")]
-pub struct ProjectRelativePath(String);
-
-impl TryFrom<String> for ProjectRelativePath {
-    type Error = ScippyError;
-
-    fn try_from(path: String) -> Result<Self, ScippyError> {
-        Self::new(&path)
-    }
+/// A file that the project owns but that lies outside its root.
+#[derive(Clone, Debug)]
+pub struct ExtraFile {
+    /// The virtual path of the file in the project.
+    pub path: ProjectRelativePath,
+    /// Where the core reads the file.
+    pub real: PathBuf,
+    pub size: u64,
 }
 
-impl From<ProjectRelativePath> for String {
-    fn from(path: ProjectRelativePath) -> Self {
-        path.0
-    }
-}
-
-impl ProjectRelativePath {
-    pub fn new(path: &str) -> Result<Self, ScippyError> {
-        let reason = if path.is_empty() {
-            Some("path is empty")
-        } else if path.starts_with('/') {
-            Some("path is absolute")
-        } else if path.contains('\\') {
-            Some("path has a backslash")
-        } else if path
-            .split('/')
-            .any(|s| s.is_empty() || s == "." || s == "..")
-        {
-            Some("path has an empty, `.` or `..` segment")
-        } else {
-            None
-        };
-        match reason {
-            Some(reason) => Err(ScippyError::InvalidPath {
-                path: path.to_string(),
-                reason,
-            }),
-            None => Ok(Self(path.to_string())),
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+/// A regular file that the walker saw. A native pack sees all of them, not only its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectFile {
+    pub path: ProjectRelativePath,
+    pub size: u64,
 }
 
 /// A file that the walker accepted.
@@ -576,26 +533,6 @@ mod tests {
         let path = root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "").unwrap();
-    }
-
-    #[test]
-    fn path_rules() {
-        for good in ["a.py", "src/a.py", "src/café/ü.py", "a b/c.py"] {
-            assert!(ProjectRelativePath::new(good).is_ok(), "{good}");
-        }
-        for bad in [
-            "",
-            "/a.py",
-            "a//b.py",
-            "./a.py",
-            "a/./b.py",
-            "../a.py",
-            "a/../b.py",
-            "a/",
-            "a\\b.py",
-        ] {
-            assert!(ProjectRelativePath::new(bad).is_err(), "{bad}");
-        }
     }
 
     #[test]

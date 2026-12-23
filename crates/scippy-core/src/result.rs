@@ -13,18 +13,17 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use crate::emit::{self, Document, Occurrence, Role, ScipInput, SymbolInfo, SymbolKind};
-use crate::error::ScippyError;
-use crate::identity::SymbolId;
-use crate::language::RootMode;
-use crate::loss::{self, InputLoss};
-use crate::project::ProjectRelativePath;
-use crate::report::IndexReport;
-use crate::snapshot::{
+use scippy_model::{
     AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisOccurrence, AnalysisReference, AnalysisSymbol, Capture, RunContext, lost_input,
-    sha256_hex, symbol_info,
+    AnalysisOccurrence, AnalysisReference, AnalysisSymbol, InputLoss, ProjectRelativePath, Role,
+    SymbolId, SymbolKind, input_complete, sha256_hex,
 };
+
+use crate::emit::{self, Document, Occurrence, ScipInput, SymbolInfo};
+use crate::error::ScippyError;
+use crate::language::RootMode;
+use crate::report::IndexReport;
+use crate::snapshot::{Capture, RunContext, lost_input, symbol_info};
 
 /// The facts and the diagnostics of one completed analysis run.
 #[derive(Clone, Debug)]
@@ -117,7 +116,7 @@ impl AnalysisResult {
         report: IndexReport,
         context: RunContext,
     ) -> Self {
-        let mut stages = crate::pipeline::StageLog::new();
+        let mut stages = crate::stagelog::StageLog::new();
         let mark = stages.start();
         let stale: std::collections::HashSet<&str> =
             report.stale_files.iter().map(String::as_str).collect();
@@ -250,7 +249,7 @@ impl AnalysisResult {
     /// change it. A bounded search does not change it: see
     /// [`analysis_exact`](Self::analysis_exact).
     pub fn input_complete(&self) -> bool {
-        loss::input_complete(&self.lost_input)
+        input_complete(&self.lost_input)
     }
 
     /// False when a reference search stopped at a limit, or when a reference needs the order of
@@ -385,7 +384,7 @@ impl AnalysisResult {
     pub fn encode_scip(&self) -> Result<Vec<u8>, ScippyError> {
         #[cfg(any(test, feature = "test-support"))]
         support::count_encode(&self.project_root);
-        emit::encode_result(self)
+        emit::encode(self.scip_input()?)
     }
 
     /// The input of the SCIP encoder.

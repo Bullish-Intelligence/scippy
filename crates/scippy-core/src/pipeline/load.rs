@@ -5,10 +5,10 @@ use super::finish::lose;
 use crate::bindings::{BindingEngine, BuildFailure};
 use crate::extract::{Extractor, Facts};
 use crate::language::{Analysis, ProjectModel};
-use crate::loss::LossReason;
 use crate::project::FoundFile;
-use crate::report::{Diagnostic, IndexReport, Severity, Stage};
+use crate::report::IndexReport;
 use crate::source::SourceStore;
+use scippy_model::{Diagnostic, LossReason, Severity, Stage};
 use std::sync::Arc;
 
 /// Read the text of a file from the store. When the read fails, count the file as skipped, lose

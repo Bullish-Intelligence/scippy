@@ -6,9 +6,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use crate::loss::LossReason;
 use crate::project::FoundFile;
-use crate::snapshot::sha256_hex;
+use scippy_model::{LossReason, sha256_hex};
 
 /// A function that the run calls with the path of a project file after it reads the file.
 /// It serves tests: a test counts the reads, or changes the file after its first read.

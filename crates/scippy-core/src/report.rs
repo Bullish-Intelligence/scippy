@@ -1,74 +1,9 @@
-//! Diagnostics and the outcome counts of an indexing run.
+//! The outcome counts of an indexing run.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::loss::LossReason;
-
-/// How serious a diagnostic is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
-pub enum Severity {
-    Error,
-    Warning,
-    Info,
-}
-
-/// The pipeline stage that raised a diagnostic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
-pub enum Stage {
-    Discover,
-    Parse,
-    Extract,
-    Bind,
-    Reconcile,
-    Identity,
-    Emit,
-}
-
-/// A non-fatal problem. The index can still be valid.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Diagnostic {
-    pub severity: Severity,
-    pub stage: Stage,
-    /// Project-relative path of the file, when the problem belongs to one file.
-    pub file: Option<String>,
-    /// Byte span in the file, when the problem belongs to one span.
-    pub range: Option<(u32, u32)>,
-    /// Stable machine-readable identifier, for example `symlink-skipped`.
-    pub code: &'static str,
-    pub message: String,
-}
-
-impl fmt::Display for Diagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let severity = match self.severity {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-            Severity::Info => "info",
-        };
-        write!(f, "{severity}[{}]", self.code)?;
-        if let Some(file) = &self.file {
-            write!(f, " {file}")?;
-        }
-        write!(f, ": {}", self.message)
-    }
-}
-
-/// A file that the run accepted for indexing and did not index.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LostFile {
-    /// The project-relative path.
-    pub path: String,
-    /// The id of the language pack that accepts the file, when one pack does.
-    pub pack: Option<String>,
-    /// Where the run read a file that lies outside the project root.
-    pub real_path: Option<String>,
-    /// Why the run did not index the file. The code of the reason is the code of the diagnostic
-    /// that reports it.
-    pub reason: LossReason,
-    /// The SHA-256 of the bytes that the run read, when it read them.
-    pub sha256: Option<String>,
-}
+use scippy_model::{Diagnostic, InputLoss, InputProblem, LostFile, SearchWork};
 
 /// What the policy made of the references that had two or more raw ends.
 ///
@@ -112,46 +47,6 @@ pub struct BoundedCounts {
     pub arena_cells: usize,
     /// The search failed or panicked.
     pub failed: usize,
-}
-
-/// The cost of the searches of one run, from the counters of the stitcher.
-///
-/// The counts hold no time. They are the same for each run of the same input and the same
-/// limits, with any number of jobs: sums and maxima do not depend on the order of the searches.
-/// A search that failed or panicked gives no counters, so it is not in these counts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bincode::Encode, bincode::Decode)]
-pub struct SearchWork {
-    /// The number of searches that returned counters. One search runs for each reference node.
-    pub searches: usize,
-    /// The work of all searches, added. One unit is one path that a search extends or one
-    /// candidate that it tries.
-    pub work_total: usize,
-    /// The work of the largest search.
-    pub work_max: usize,
-    /// The longest queue of paths that waited for extension in one search.
-    pub queue_length_max: usize,
-    /// The most cells that one search added to the path arenas.
-    pub arena_cells_max: usize,
-}
-
-impl SearchWork {
-    /// Count one search with its counters.
-    pub fn record(&mut self, work: usize, queue_length: usize, arena_cells: usize) {
-        self.searches += 1;
-        self.work_total += work;
-        self.work_max = self.work_max.max(work);
-        self.queue_length_max = self.queue_length_max.max(queue_length);
-        self.arena_cells_max = self.arena_cells_max.max(arena_cells);
-    }
-
-    /// Add the counts of another set of searches: sum the totals, take the maxima.
-    pub fn merge(&mut self, other: &SearchWork) {
-        self.searches += other.searches;
-        self.work_total += other.work_total;
-        self.work_max = self.work_max.max(other.work_max);
-        self.queue_length_max = self.queue_length_max.max(other.queue_length_max);
-        self.arena_cells_max = self.arena_cells_max.max(other.arena_cells_max);
-    }
 }
 
 /// What the run did with the saved output of one shard (`IndexRequest::reuse_unchanged_roots`).
@@ -224,7 +119,7 @@ pub struct IndexReport {
     /// The input that producers lost and that no lost file row records, such as a manifest that
     /// does not parse or a root that the pack cannot list. The snapshot adds the lost files.
     /// Only [`IndexReport::lose`] adds one, so each loss has its diagnostic.
-    pub(crate) losses: Vec<crate::loss::InputLoss>,
+    pub(crate) losses: Vec<InputLoss>,
     /// The indexed files whose content on disk differs, at the end of the run, from the content
     /// that the run read once and indexed. The facts of such a file stay. Sorted by path.
     pub stale_files: Vec<String>,
@@ -319,7 +214,7 @@ impl IndexReport {
 
     /// Record input that a producer lost. The diagnostic and the loss of `problem` both go into
     /// the report.
-    pub fn lose(&mut self, problem: crate::loss::InputProblem) {
+    pub fn lose(&mut self, problem: InputProblem) {
         let (diagnostic, loss) = problem.into_parts();
         self.diagnostics.push(diagnostic);
         self.losses.push(loss);
@@ -426,53 +321,6 @@ impl fmt::Display for IndexReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn no_search_gives_zero_counts() {
-        let work = SearchWork::default();
-        assert_eq!(work.searches, 0);
-        assert_eq!(work.work_total, 0);
-        assert_eq!(work.work_max, 0);
-        assert_eq!(work.queue_length_max, 0);
-        assert_eq!(work.arena_cells_max, 0);
-        let mut empty = SearchWork::default();
-        empty.merge(&SearchWork::default());
-        assert_eq!(empty, SearchWork::default());
-    }
-
-    #[test]
-    fn record_sums_the_work_and_keeps_the_maxima() {
-        let mut work = SearchWork::default();
-        work.record(10, 3, 100);
-        work.record(40, 2, 50);
-        work.record(5, 9, 70);
-        assert_eq!(work.searches, 3);
-        assert_eq!(work.work_total, 55);
-        assert_eq!(work.work_max, 40);
-        assert_eq!(work.queue_length_max, 9);
-        assert_eq!(work.arena_cells_max, 100);
-        assert!(work.work_max <= work.work_total);
-    }
-
-    #[test]
-    fn merge_is_the_same_as_recording_every_search_in_any_order() {
-        let searches = [(10, 3, 100), (40, 2, 50), (5, 9, 70), (0, 0, 0)];
-        let part = |items: &[(usize, usize, usize)]| {
-            let mut work = SearchWork::default();
-            for &(w, q, a) in items {
-                work.record(w, q, a);
-            }
-            work
-        };
-        let all = part(&searches);
-        let (first, second) = (part(&searches[..1]), part(&searches[1..]));
-        let mut forward = first;
-        forward.merge(&second);
-        let mut backward = second;
-        backward.merge(&first);
-        assert_eq!(forward, all);
-        assert_eq!(backward, all);
-    }
 
     #[test]
     fn display_prints_the_summary_lines() {

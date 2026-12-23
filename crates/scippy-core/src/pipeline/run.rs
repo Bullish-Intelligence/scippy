@@ -5,22 +5,24 @@ use super::inputs::{ManifestTexts, SupportInputs, read_support_inputs};
 use super::merge::{Merged, in_registry_order, merge_outputs};
 use super::native::index_native_pack;
 use super::stack::index_pack;
-use super::stagelog::StageLog;
 use super::{PackOutput, PackRoute, PackRun, Services, prepare_packs, run_limits};
 use crate::IndexRequest;
 use crate::bindings::ResolveMemo;
 use crate::cache::CacheGate;
 use crate::emit::Document;
 use crate::error::ScippyError;
-use crate::language::{
-    DependencyAlias, Engine, ExtraFile, IdentityFamily, LanguagePack, PreparedPack,
-};
-use crate::loss::{InputLoss, LossReason};
-use crate::project::{self, Discovery, FoundFile, ProjectRelativePath, Router};
-use crate::report::{Diagnostic, IndexReport, Severity, Stage};
+use crate::language::{DependencyAlias, Engine, LanguagePack, PreparedPack};
+use crate::project::ExtraFile;
+use crate::project::{self, Discovery, FoundFile, Router};
+use crate::report::IndexReport;
 use crate::result::AnalysisResult;
-use crate::snapshot::{AnalysisInput, Capture, RunContext};
+use crate::snapshot::{Capture, RunContext};
 use crate::source::SourceStore;
+use crate::stagelog::StageLog;
+use scippy_model::{
+    AnalysisInput, Diagnostic, IdentityFamily, InputLoss, LossReason, ProjectRelativePath,
+    Severity, Stage,
+};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;

@@ -1547,6 +1547,7 @@ dependencies = [
  "protobuf",
  "rusqlite",
  "scip",
+ "scippy-model",
  "serde",
  "serde_json",
  "sha2",
@@ -1592,6 +1593,17 @@ dependencies = [
  "sha2",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "scippy-model"
+version = "0.7.0"
+dependencies = [
+ "bincode",
+ "scip",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

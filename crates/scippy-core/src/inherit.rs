@@ -21,8 +21,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use crate::identity::SymbolId;
 use crate::language::HierarchyFailure;
+use scippy_model::SymbolId;
 
 /// The classes of a project: their supertypes and their methods.
 pub(crate) struct Inheritance {

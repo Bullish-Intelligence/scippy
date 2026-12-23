@@ -50,11 +50,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::bindings::{Bound, KeptBound, Place, RawBinding, RawEnd};
-use crate::candidates::Candidates;
-use crate::extract::SourceAnchor;
-use crate::identity::SymbolId;
-use crate::language::{DeclKind, ProjectModel, ReferenceKind, Scope};
+use crate::bindings::{Place, RawBinding, RawEnd};
+use crate::language::ProjectModel;
+use scippy_model::{
+    Bound, Candidates, DeclKind, KeptBound, ReferenceKind, Scope, SourceAnchor, SymbolId,
+};
 
 /// Why a reference has no target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -225,7 +225,7 @@ impl DeclarationIndex {
 #[cfg(test)]
 fn test_scope() -> Scope {
     Scope {
-        kind: crate::language::DeclKind::Variable,
+        kind: scippy_model::DeclKind::Variable,
         name: "x".to_string(),
     }
 }
@@ -581,8 +581,7 @@ mod tests {
     use super::*;
     use crate::bindings::RawEnd;
     use crate::identity::{Descriptor, IdentityBuilder, Package};
-    use crate::language::ReferenceKind;
-    use crate::project::ProjectRelativePath;
+    use scippy_model::{ProjectRelativePath, ReferenceKind};
 
     fn anchor(path: &str, start: u32) -> SourceAnchor {
         SourceAnchor {
@@ -1088,7 +1087,7 @@ mod tests {
 
     #[test]
     fn a_module_on_the_path_is_not_a_value_flow() {
-        use crate::language::DeclKind;
+        use scippy_model::DeclKind;
         let module = |name: &str| Scope {
             kind: DeclKind::Module,
             name: name.to_string(),
@@ -1271,7 +1270,6 @@ mod tests {
     }
 
     fn refusing_index() -> DeclarationIndex {
-        use crate::language::DeclKind;
         let scope = |name: &str| Scope {
             kind: DeclKind::Variable,
             name: name.to_string(),
@@ -1286,7 +1284,7 @@ mod tests {
         let containers = vec![(
             (0, 100),
             Scope {
-                kind: crate::language::DeclKind::Function,
+                kind: scippy_model::DeclKind::Function,
                 name: "f".to_string(),
             },
         )];
@@ -1327,7 +1325,7 @@ mod tests {
     #[test]
     fn the_containers_of_a_reference_reach_the_pack() {
         let scope = |name: &str| Scope {
-            kind: crate::language::DeclKind::Class,
+            kind: scippy_model::DeclKind::Class,
             name: name.to_string(),
         };
         let targeting = Targeting::new(

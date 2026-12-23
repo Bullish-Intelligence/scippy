@@ -17,10 +17,8 @@ mod parallel;
 mod run;
 mod shard;
 mod stack;
-mod stagelog;
 
 pub use run::{PreparedWorkspace, analyze};
-pub use stagelog::{Mark, StageLog};
 
 use crate::IndexRequest;
 use crate::bindings::ResolveMemo;
@@ -28,12 +26,13 @@ use crate::cache::CacheGate;
 use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
-use crate::identity::SymbolId;
-use crate::language::{Engine, ExtraFile, LanguagePack, PreparedPack, RootMode, Scope, WalkRules};
-use crate::project::{self, FoundFile, ProjectRelativePath, Router};
+use crate::language::{Engine, LanguagePack, PreparedPack, RootMode, WalkRules};
+use crate::project::ExtraFile;
+use crate::project::{self, FoundFile, Router};
 use crate::report::IndexReport;
-use crate::snapshot::{Capture, DeclRecord};
+use crate::snapshot::Capture;
 use crate::source::SourceStore;
+use scippy_model::{DeclRecord, ProjectRelativePath, Scope, SymbolId};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -89,7 +88,7 @@ struct Doc {
 struct Declared {
     fact: DeclarationFact,
     symbol: SymbolId,
-    kind: crate::emit::SymbolKind,
+    kind: scippy_model::SymbolKind,
     display_name: String,
     /// The enclosing declarations and the declaration itself, for the target policy of the pack.
     scopes: Vec<Scope>,

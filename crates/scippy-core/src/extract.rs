@@ -9,16 +9,26 @@ use sha2::{Digest, Sha256};
 use streaming_iterator::StreamingIterator;
 use tree_sitter::{Parser, Query, QueryCursor, Tree};
 
-use crate::error::ScippyError;
-use crate::language::{Analysis, DeclKind};
-use crate::project::ProjectRelativePath;
+use scippy_model::{DeclKind, ProjectRelativePath, SourceAnchor};
 
-/// A byte span in one document. It is a join key, not a semantic record.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode)]
-pub(crate) struct SourceAnchor {
-    pub path: ProjectRelativePath,
-    pub start_byte: u32,
-    pub end_byte: u32,
+use crate::error::ScippyError;
+use crate::language::Analysis;
+
+/// The kind of declaration that the part after `definition.` of a capture name names.
+fn decl_kind_of_capture(name: &str) -> Option<DeclKind> {
+    Some(match name {
+        "class" => DeclKind::Class,
+        "function" => DeclKind::Function,
+        "variable" => DeclKind::Variable,
+        "parameter" => DeclKind::Parameter,
+        "field" => DeclKind::Field,
+        "interface" => DeclKind::Interface,
+        "enum" => DeclKind::Enum,
+        "type" => DeclKind::TypeAlias,
+        "namespace" => DeclKind::Namespace,
+        "typeparameter" => DeclKind::TypeParameter,
+        _ => return None,
+    })
 }
 
 /// A declaration that the pack query found.
@@ -181,7 +191,7 @@ impl Extractor {
                 "hidden" => hidden = Some(index),
                 other => {
                     if let Some(kind) = other.strip_prefix("definition.") {
-                        let kind = DeclKind::from_capture(kind)
+                        let kind = decl_kind_of_capture(kind)
                             .ok_or_else(|| bad(format!("unknown declaration kind `{other}`")))?;
                         definitions.push((index, kind));
                     }

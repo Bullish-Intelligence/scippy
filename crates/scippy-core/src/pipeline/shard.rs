@@ -1,7 +1,8 @@
 //! Shards: the grouping of files and the dependencies between shards.
 
 use crate::language::ProjectModel;
-use crate::project::{FoundFile, ProjectRelativePath};
+use crate::project::FoundFile;
+use scippy_model::ProjectRelativePath;
 use std::collections::{HashMap, HashSet};
 
 /// The shards that `shard` depends on, directly or through another dependency, in the order

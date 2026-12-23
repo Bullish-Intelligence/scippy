@@ -19,16 +19,13 @@
 
 mod bindings;
 mod cache;
-mod candidates;
 mod emit;
 mod error;
 mod extract;
 mod identity;
 mod inherit;
 mod language;
-mod loss;
 mod pipeline;
-mod positions;
 mod project;
 mod reconcile;
 mod report;
@@ -37,46 +34,44 @@ mod schedule;
 mod session;
 mod snapshot;
 mod source;
+mod stagelog;
 
-pub use snapshot::{
+/// The shared vocabulary lives in `scippy-model`. These re-exports keep the paths of this crate.
+pub use scippy_model::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSymbol, DeclRecord, OutlineKind,
-    OutlineRecord, ReferenceOutcome,
+    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSymbol, Bound, Candidates,
+    DeclKind, DeclRecord, Diagnostic, IdentityFamily, InputLoss, InputProblem, KeptBound,
+    LossReason, LossScope, LostFile, OutlineKind, OutlineRecord, ProjectRelativePath,
+    ReferenceKind, ReferenceOutcome, Scope, SearchWork, Severity, Stage, SymbolKind,
+    TooFewCandidates, input_complete, lost_inside,
 };
 
 use bindings::ResolveMemo;
-pub use bindings::{
-    Bound, KeptBound, ResolveLimits, ResolveMemo as Memo, ShardRun, prebuild_assets,
-};
-pub use candidates::{Candidates, TooFewCandidates};
-pub use emit::{SymbolKind, write_scip};
-pub use error::ScippyError;
+pub use bindings::{ResolveLimits, ResolveMemo as Memo, ShardRun, prebuild_assets};
+pub use emit::write_scip;
+pub use error::{PrepareError, ScippyError};
 pub use identity::{Descriptor, Package};
 pub use language::{
-    Analysis, BindingRules, Builtins, DeclKind, DependencyAlias, Dialect, Engine, ExternalAsset,
-    ExternalIdentity, ExtraFile, ExtraFiles, ExtractionSpec, HeaderSupertype, HierarchyFailure,
-    Identity, IdentityFamily, LanguagePack, Manifest, NativeAnalysis, NativeDeclaration,
-    NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference, NativeSource,
-    NativeTarget, PrepareError, PreparedPack, ProjectFile, ProjectModel, Reach, Redeclaration,
-    ReferenceKind, ReferenceRole, RootMode, Scope, SupportFile, VirtualSymbol, WalkRules,
+    Analysis, BindingRules, Builtins, DependencyAlias, Dialect, Engine, ExternalAsset,
+    ExternalIdentity, ExtraFiles, ExtractionSpec, HeaderSupertype, HierarchyFailure, Identity,
+    LanguagePack, Manifest, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput,
+    NativeLink, NativeOutput, NativeReference, NativeSource, NativeTarget, PreparedPack,
+    ProjectModel, Reach, Redeclaration, ReferenceRole, RootMode, SupportFile, VirtualSymbol,
+    WalkRules,
 };
-pub use loss::{InputLoss, InputProblem, LossReason, LossScope, input_complete, lost_inside};
-/// The stage timers, for the other crates of the workspace. They print only when
-/// `SCIPPY_SHARD_LOG` is set.
-#[doc(hidden)]
-pub use pipeline::{Mark as StageMark, StageLog};
 pub use pipeline::{PreparedWorkspace, analyze, discover_files};
-pub use project::{InputLimits, LimitOverrides, ProjectRelativePath};
-pub use report::{
-    BoundedCounts, Diagnostic, IndexReport, LostFile, MultiTargetStats, RootReuse, SearchWork,
-    Severity, Stage,
-};
+pub use project::{ExtraFile, InputLimits, LimitOverrides, ProjectFile};
+pub use report::{BoundedCounts, IndexReport, MultiTargetStats, RootReuse};
 #[cfg(feature = "test-support")]
 pub use result::encode_calls;
 pub use result::{AnalysisParts, AnalysisResult};
 pub use session::Session;
 #[doc(hidden)]
 pub use source::ReadHook;
+/// The stage timers, for the other crates of the workspace. They print only when
+/// `SCIPPY_SHARD_LOG` is set.
+#[doc(hidden)]
+pub use stagelog::{Mark as StageMark, StageLog};
 
 use std::path::PathBuf;
 

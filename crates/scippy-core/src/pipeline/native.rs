@@ -3,23 +3,26 @@
 use super::finish::Finisher;
 use super::identities::{assign_identities, identity_builder};
 use super::load::read_source;
-use super::stagelog::StageLog;
 use super::{Doc, PackOutput, PackRun, SCHEME};
 use crate::bindings::Place;
 use crate::emit::SymbolInfo;
 use crate::error::ScippyError;
-use crate::extract::{DeclarationFact, Facts, SourceAnchor};
-use crate::identity::{IdentityBuilder, SymbolId};
+use crate::extract::{DeclarationFact, Facts};
+use crate::identity::IdentityBuilder;
 use crate::language::{
-    DeclKind, NativeAnalysis, NativeDocument, NativeInput, NativeLink, NativeSource, NativeTarget,
-    ProjectFile, ReferenceKind, ReferenceRole, Scope, VirtualSymbol,
+    NativeAnalysis, NativeDocument, NativeInput, NativeLink, NativeSource, NativeTarget,
+    ReferenceRole, VirtualSymbol,
 };
-use crate::project::ProjectRelativePath;
+use crate::project::ProjectFile;
 use crate::reconcile::{
     BindingOutcome, DeclarationIndex, Evidence, Reconciled, Targeting, UnresolvedReason, decide,
 };
-use crate::report::{Diagnostic, IndexReport, Severity, Stage};
-use crate::snapshot::AnalysisEdge;
+use crate::report::IndexReport;
+use crate::stagelog::StageLog;
+use scippy_model::{
+    AnalysisEdge, DeclKind, Diagnostic, ProjectRelativePath, ReferenceKind, Scope, Severity,
+    SourceAnchor, Stage, SymbolId,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -185,7 +188,7 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
 
 /// Join the outline records of a document and its declarations to the declarations, by span.
 fn join_outlines(doc: &mut Doc, native_doc: &NativeDocument) {
-    let outlines: HashMap<(u32, u32), &crate::snapshot::OutlineRecord> = native_doc
+    let outlines: HashMap<(u32, u32), &scippy_model::OutlineRecord> = native_doc
         .declarations
         .iter()
         .filter_map(|d| d.outline.as_ref().map(|n| (d.span, n)))

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/scippy-model",
     "crates/scippy-core",
     "crates/scippy-metalayer",
     "crates/scippy-cli",
@@ -9,6 +10,7 @@ members = [
     "languages/loci",
 ]
 default-members = [
+    "crates/scippy-model",
     "crates/scippy-core",
     "crates/scippy-metalayer",
     "crates/scippy-cli",

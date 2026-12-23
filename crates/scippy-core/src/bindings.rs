@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use stack_graphs::arena::Handle;
 use stack_graphs::graph::{File, Node, SourceInfo, StackGraph, Symbol};
@@ -21,19 +20,15 @@ use stack_graphs::stitching::{
 };
 use tree_sitter_stack_graphs::{BuildError, NoCancellation, StackGraphLanguage, Variables};
 
+use scippy_model::{Bound, ProjectRelativePath, SearchWork, SourceAnchor};
+
 use crate::cache::{CacheGate, CachedGraph, GraphCache, decode, encode};
 use crate::error::ScippyError;
-use crate::extract::SourceAnchor;
 use crate::language::{Analysis, BindingRules, SupportFile};
-use crate::project::ProjectRelativePath;
-use crate::report::SearchWork;
 
 mod memo;
 pub use memo::ResolveMemo;
 pub use memo::ShardRun;
-
-/// The name that the rules use for the builtins file.
-pub(crate) const BUILTINS_NAME: &str = "<builtins>";
 
 /// Limits for the work on one reference.
 ///
@@ -68,98 +63,6 @@ impl Default for ResolveLimits {
             max_work: 2_000_000,
             max_queue_len: 2_000,
             max_arena_cells: 20_000_000,
-        }
-    }
-}
-
-/// Why a search stopped before it finished. A bounded result can lack ends.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    bincode::Encode,
-    bincode::Decode,
-)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum Bound {
-    Work,
-    QueueLength,
-    ArenaCells,
-    /// The search panicked. The adapter caught the panic.
-    Failed,
-}
-
-impl Bound {
-    /// The stable name of the bound, for the trace, the snapshot, and the database.
-    pub fn code(self) -> &'static str {
-        match self {
-            Bound::Work => "work",
-            Bound::QueueLength => "queue-length",
-            Bound::ArenaCells => "arena-cells",
-            Bound::Failed => "failed",
-        }
-    }
-
-    /// The bound with this stable name, or `None` for an unknown name.
-    pub fn from_code(code: &str) -> Option<Self> {
-        match code {
-            "work" => Some(Bound::Work),
-            "queue-length" => Some(Bound::QueueLength),
-            "arena-cells" => Some(Bound::ArenaCells),
-            "failed" => Some(Bound::Failed),
-            _ => None,
-        }
-    }
-
-    /// The same bound as a [`KeptBound`], or `None` for [`Bound::Failed`].
-    pub fn kept(self) -> Option<KeptBound> {
-        match self {
-            Bound::Work => Some(KeptBound::Work),
-            Bound::QueueLength => Some(KeptBound::QueueLength),
-            Bound::ArenaCells => Some(KeptBound::ArenaCells),
-            Bound::Failed => None,
-        }
-    }
-}
-
-/// A bound that stopped the search of a resolved reference. The result is the nearest binding,
-/// and other targets can exist.
-///
-/// A panic ([`Bound::Failed`]) gives no such guarantee, so it is not a kept bound. A search that
-/// panicked has the outcome `Bounded`, never `Resolved`. This type makes the other case
-/// impossible: `Resolved { limit: Some(Bound::Failed) }` cannot be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum KeptBound {
-    Work,
-    QueueLength,
-    ArenaCells,
-}
-
-impl KeptBound {
-    /// The stable name of the bound. It is the name of the same [`Bound`].
-    pub fn code(self) -> &'static str {
-        Bound::from(self).code()
-    }
-
-    /// The kept bound with this stable name, or `None` for an unknown name, and for `failed`.
-    pub fn from_code(code: &str) -> Option<Self> {
-        Bound::from_code(code)?.kept()
-    }
-}
-
-impl From<KeptBound> for Bound {
-    fn from(bound: KeptBound) -> Self {
-        match bound {
-            KeptBound::Work => Bound::Work,
-            KeptBound::QueueLength => Bound::QueueLength,
-            KeptBound::ArenaCells => Bound::ArenaCells,
         }
     }
 }
@@ -1101,25 +1004,6 @@ fn end_of(
 mod tests {
     use super::*;
     use crate::language::{Builtins, ExternalAsset};
-
-    #[test]
-    fn only_a_search_that_did_not_panic_is_a_kept_bound() {
-        for bound in [Bound::Work, Bound::QueueLength, Bound::ArenaCells] {
-            let kept = bound.kept().expect("a kept bound");
-            assert_eq!(Bound::from(kept), bound);
-            assert_eq!(kept.code(), bound.code());
-            assert_eq!(KeptBound::from_code(bound.code()), Some(kept));
-        }
-        assert_eq!(Bound::Failed.kept(), None);
-        assert_eq!(KeptBound::from_code("failed"), None);
-        assert_eq!(KeptBound::from_code("no-such-bound"), None);
-        // The text form of a reference rejects `failed` as a limit.
-        assert!(serde_json::from_str::<KeptBound>(r#""failed""#).is_err());
-        assert_eq!(
-            serde_json::from_str::<KeptBound>(r#""arena-cells""#).unwrap(),
-            KeptBound::ArenaCells
-        );
-    }
 
     /// A tiny rule set. Each file defines one symbol, named as the file, and joins it to the root.
     const TSG: &str = r#"global FILE_PATH
