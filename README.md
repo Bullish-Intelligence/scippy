@@ -14,7 +14,8 @@ distinct classes (`e: A | B` then `e.items`, or `isinstance(x, (A, B))`, or an o
 the index has one occurrence for each candidate, all at one range. SCIP allows several
 occurrences at one range. An attribute override chain is no union: it gets one target (the
 annotated declaration, else the most derived store).
-`scippy languages` lists the built-in language packs.
+`scippy languages` lists the built-in language packs. `scippy notes` resolves versioned note facts
+over JSON lines on standard input and output.
 
 The Loci pack (Gate 5) indexes a notes vault: a project root that has `.loci/vault.toml`.
 Without that file, the pack is off and `.md` files belong to no pack. A `.loci/vault.toml` that is
@@ -101,7 +102,7 @@ the link. The check reads the manifests only. The aliases are part of the vault 
 change to them changes the input digest. The alias works for the Python pack. The option
 `--project-root-only` ignores it, because it reads no root.
 
-## Support matrix (v0.1)
+## Support matrix (v0.7.0)
 
 This table says only what the tests cover.
 
@@ -144,8 +145,8 @@ project, through the `.loci` link):
 
 ## Metalayer (experimental)
 
-The metalayer is an experimental part of v0.1. Its goal is one index over notes and code for agent
-consumers. It makes no stability promise for entity IDs or for the schema in v0.1.
+The metalayer is an experimental part of Scippy. Its goal is one index over notes and code for agent
+consumers. It makes no stability promise for entity IDs or for the schema.
 
 Scippy can persist the facts of a run and reuse file graphs in two SQLite databases. With
 `--metalayer`, it also keeps entity IDs in an identity store beside the metalayer database (see
@@ -234,8 +235,8 @@ The metalayer is a set of typed SQLite tables of the facts of the latest run. Th
 stays the canonical output. The database is derived from the same run and a version change
 rebuilds it.
 
-- One database holds one root set. The key of the root set is the canonical path of the project
-  root. The shards of a run are recorded in `root_member` and rewritten on each publish.
+- One database holds one root set. The key of the root set is the SHA-256 digest of the project
+  root path. The shards of a run are recorded in `root_member` and rewritten on each publish.
   A run on another project root fails and keeps the database. Add `--replace-root-set` to
   replace the root set. `--project-root-only` and `--roots-links-only` do not change the key, so a run with a flag and
   a run without it share one database. The next run rewrites `root_member`.
@@ -394,7 +395,7 @@ rebuilds it.
 options of the run (so the input digest) carry it, and `index --json` and `metalayer show --json`
 print `value.roots_links_only`. The flags exclude each other.
 
-The identity store keeps entity IDs across edits, moves, and renames. v0.1 makes no stability
+The identity store keeps entity IDs across edits, moves, and renames. There is no stability
 promise for these IDs or for the schema. The metalayer has no history, watcher, or query language.
 The CLI publishes first and then writes the SCIP file. A failed SCIP write reports the
 revision that the database already committed.
@@ -442,8 +443,8 @@ nothing. A script that accepts an incomplete run tests for the codes 0 and 3.
 
 ## Metalayer queries
 
-`scippy metalayer <command> --db PATH [--json] [--limit N]` reads a metalayer database. It never
-writes. The design and the JSON contract are in `METALAYER_QUERY.md`.
+`scippy metalayer <command> --db PATH [--json] [--limit N]` reads a metalayer database. Only
+`annotate` writes, and it writes the identity store, not the database. The design and the JSON contract are in `METALAYER_QUERY.md`.
 
 - `show` prints the revision, the root set, the flags, and the counts.
 - `files` lists the input manifest. Filters: `--status`, `--language`, `--prefix`.
@@ -456,6 +457,11 @@ writes. The design and the JSON contract are in `METALAYER_QUERY.md`.
   `--discover`. The old name `--root` stays as a hidden alias for `--project-root`.
 - `export` prints the whole revision as one object: the files, the definition sites, the
   references, and the edges. See "The export" below. It has no `--limit`.
+- `entity LOCATOR` prints one entity of the identity store: its id, locator history, outcome,
+  vetoes, and annotations. It reads the identity store only.
+- `annotate` adds, lists, and removes annotations on entities (`add`, `list`, `rm`). It reviews
+  moved, ambiguous, and orphaned entities (`status`, `accept`, `reject`). `add`, `rm`, `accept`, and
+  `reject` write the identity store. `list` and `status` only read it.
 
 ### The export
 
@@ -542,8 +548,8 @@ Compatibility policy (`METALAYER_QUERY.md`, section 5):
 - A breaking change raises `format_version`: the removal, rename, or retyping of a field; a
   change of the meaning or unit of a field, or of a sort order; an optional field that becomes
   required; a change of the meaning of an exit code.
-- After a bump, the tool accepts `--format-version N` for the previous version for two minor
-  releases. The changelog names each step.
+- After a bump, the changelog names the step. The tool has no `--format-version` flag, so a reader
+  must move to the new version with the tool.
 - A reader must ignore unknown fields and unknown enum values. It treats an unknown value as an
   opaque string.
 
