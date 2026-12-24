@@ -1,8 +1,5 @@
 //! Check that a run reads each input file once, and that a file that changes in the run is stale.
 
-#[path = "../../../../test-support/copy_tree.rs"]
-mod copy_tree;
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +10,7 @@ use scippy_loci::LociPack;
 use scippy_metalayer::{Metalayer, PublishOptions};
 use scippy_python::PythonPack;
 
-use copy_tree::copy_tree;
+use crate::common::copy_tree;
 
 const EDITED: &str = "src/base/types.py";
 
