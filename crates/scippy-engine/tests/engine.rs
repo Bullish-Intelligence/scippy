@@ -633,6 +633,24 @@ mod paths {
     }
 
     #[test]
+    fn a_dependency_name_matches_the_import_name_in_any_spelling() {
+        let manifest = "[project]\nname = \"x\"\ndependencies = [\"My-Pkg[extra]>=1; python_version>'3'\"]\n";
+        let r = run(&[
+            ("pyproject.toml", manifest),
+            ("scripts/my_pkg.py", "x = 1\n"),
+            ("scripts/run.py", "import my_pkg\n"),
+        ]);
+        assert_eq!(r.at("scripts/run.py", "my_pkg", 1), "unresolved module-not-found");
+    }
+
+    #[test]
+    fn a_declared_root_outside_the_project_is_ignored() {
+        let manifest = "[tool.pytest.ini_options]\npythonpath = [\"../elsewhere\"]\n";
+        let r = run(&[("pyproject.toml", manifest), ("tests/test_a.py", "import app\n")]);
+        assert_eq!(r.at("tests/test_a.py", "app", 1), "unresolved module-not-found");
+    }
+
+    #[test]
     fn the_source_layout_is_a_root() {
         let r = run(&[
             ("src/app/__init__.py", ""),
