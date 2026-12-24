@@ -388,6 +388,18 @@ struct PythonModel {
     stdlib_version: String,
     /// The stub modules of the standard library, by the file name of the asset.
     stubs: BTreeMap<String, Stub>,
+    targets: Targets,
+}
+
+/// Who says which declarations a reference can name.
+enum Targets {
+    /// The rules of `accepts_target` filter the ends that the graph search found. The search does
+    /// not know the scope rules of Python.
+    Filtered,
+    /// The engine read each name in the scope of its code, so each answer stands. A rule that
+    /// filters it would only be a second reading of the scope: it refuses the default value of
+    /// a method that names a class variable, which Python reads in the class scope.
+    AsGiven,
 }
 
 /// A stub module as the project model sees it.
@@ -461,6 +473,15 @@ impl PythonModel {
                 .iter()
                 .map(|stub| (stub.file_name(), Stub::new(stub)))
                 .collect(),
+            targets: Targets::Filtered,
+        }
+    }
+
+    /// The model for the Scippy engine: it refuses no declaration of an answer.
+    fn as_given(self) -> Self {
+        Self {
+            targets: Targets::AsGiven,
+            ..self
         }
     }
 
@@ -635,6 +656,9 @@ impl ProjectModel for PythonModel {
         scopes: &[Scope],
         declaration: &Scope,
     ) -> bool {
+        if matches!(self.targets, Targets::AsGiven) {
+            return true;
+        }
         if reference == ReferenceKind::Keyword {
             // The name in `f(name=v)` names a parameter. The default value of the parameter,
             // or any value that the callee holds, is no target. A class variable is a target:
