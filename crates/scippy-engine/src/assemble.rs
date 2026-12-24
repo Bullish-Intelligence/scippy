@@ -11,7 +11,7 @@ use crate::binding_order::order_bindings;
 use crate::exports::export_list;
 use crate::facts::{
     BaseSite, Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach,
-    Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, Written,
+    Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, TypeParam, Written,
 };
 use crate::span::{Span, containing, disjoint};
 use crate::syntax::{DigestSpans, Tree};
@@ -34,6 +34,7 @@ pub(crate) struct Drafts {
     pub not_receivers: Vec<Span>,
     pub exprs: BTreeMap<Span, Expr>,
     pub narrows: Vec<Narrow>,
+    pub type_params: Vec<TypeParam>,
     pub globs: Vec<Glob>,
     /// Loops: their code can run again.
     pub loops: Vec<Span>,
@@ -114,6 +115,8 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
         globs: drafts.globs,
         exprs: drafts.exprs,
         narrows: drafts.narrows,
+        type_params: drafts.type_params,
+        loops: disjoint(&drafts.loops),
         deferred: disjoint(&drafts.deferred),
         exports: export_list(text, &drafts.exports),
         imported_paths,
@@ -218,7 +221,11 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     a.positional_only |= b.positional_only;
     a.is_async |= b.is_async;
     a.property |= b.property;
-    for (mine, theirs) in [(&mut a.values, b.values), (&mut a.bases, b.bases)] {
+    for (mine, theirs) in [
+        (&mut a.values, b.values),
+        (&mut a.bases, b.bases),
+        (&mut a.bounds, b.bounds),
+    ] {
         mine.extend(theirs);
         mine.sort();
         mine.dedup();

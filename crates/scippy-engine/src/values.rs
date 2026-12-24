@@ -3,12 +3,12 @@
 //! A call gives the declared return type of its function, or the instance of its class. A
 //! function with no written return type gives `Unknown`.
 
-use crate::facts::{Expr, RefKind};
+use crate::facts::{Def, Expr, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
-use crate::resolver::Resolver;
-use crate::span::Span;
+use crate::resolver::{Resolver, in_own_value};
+use crate::span::{Span, containing};
 use crate::typing::{
     Atom, MAX_TYPE_DEPTH, Ty, extend_unique, pick, too_deep, unknown, unknown_after,
 };
@@ -70,6 +70,7 @@ impl Resolver<'_> {
             .narrows
             .iter()
             .filter(|n| n.name == name && n.range.contains(span))
+            .filter(|n| !self.bound_again(file, name, n.range, span))
             .min_by_key(|n| n.range.len());
         if let Some(narrow) = narrowed {
             return self.ty_of_annotation(file, narrow.ty, None, depth + 1);
@@ -79,6 +80,36 @@ impl Resolver<'_> {
             Outcome::Resolved(Target::Builtin(_)) => vec![Atom::Ext(name.to_owned(), Vec::new())],
             other => self.ty_of_outcome(&other, depth),
         }
+    }
+
+    /// The name binds again in the range of a test, before the code at `at`, or in a loop that
+    /// holds the code and not the test. The test then shows nothing about the name there.
+    fn bound_again(&self, file: FileId, name: &str, range: Span, at: Span) -> bool {
+        let facts = self.facts(file);
+        let scopes: Vec<_> = match self.plain(file, name, at.start).outcome {
+            Outcome::Resolved(Target::Entity(entity)) => entity.sites().to_vec(),
+            Outcome::Ambiguous(candidates) => candidates
+                .iter()
+                .flat_map(|e| e.sites().iter().copied())
+                .collect(),
+            _ => Vec::new(),
+        }
+        .iter()
+        .map(|site| self.def(*site).scope)
+        .collect();
+        let again_in_loop = |def: &Def| {
+            containing(&facts.loops, def.name_span)
+                .is_some_and(|l| l.holds(at.start) && !l.holds(range.start))
+        };
+        facts
+            .defs_named(name)
+            .iter()
+            .map(|l| facts.def(*l))
+            .filter(|def| scopes.contains(&def.scope) && range.holds(def.name_span.start))
+            .any(|def| {
+                let before = def.name_span.start < at.start && !in_own_value(def, at.start);
+                before || again_in_loop(def)
+            })
     }
 
     /// The type of a call. `callee` is the span of the called expression.

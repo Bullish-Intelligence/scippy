@@ -127,6 +127,8 @@ pub(crate) struct Written {
     pub ty: Option<Span>,
     /// The expressions that the code assigns to the name.
     pub values: Vec<Span>,
+    /// The bound of the type that the name stands for, or one of its constraints.
+    pub bounds: Vec<Span>,
     /// `for x in <iter>`: the name is an element of this expression.
     pub iter: Option<Span>,
     /// `with <enter> as x`: the name is what the context manager enters.
@@ -248,6 +250,14 @@ pub(crate) struct Narrow {
     pub range: Span,
 }
 
+/// A type parameter of a function or a class: inside `range`, the name stands for its bound.
+#[derive(Clone, Debug)]
+pub(crate) struct TypeParam {
+    pub name: String,
+    pub bound: Span,
+    pub range: Span,
+}
+
 /// An expression node that a pattern named. Plain names are references, not expressions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Expr {
@@ -271,6 +281,9 @@ pub struct FileFacts {
     pub(crate) globs: Vec<Glob>,
     pub(crate) exprs: BTreeMap<Span, Expr>,
     pub(crate) narrows: Vec<Narrow>,
+    pub(crate) type_params: Vec<TypeParam>,
+    /// The loops, outermost only: their code can run again.
+    pub(crate) loops: Vec<Span>,
     /// Spans of code that run later than their place in the text says.
     pub(crate) deferred: Vec<Span>,
     /// The module paths that the code imports: each segment of the path of an import statement.

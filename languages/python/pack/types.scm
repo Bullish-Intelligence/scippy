@@ -21,6 +21,23 @@
 (for_in_clause left: (identifier) @name @definition.variable right: (_) @iter)
 (with_item value: (as_pattern (_) @enter alias: (as_pattern_target (identifier) @name @definition.variable)))
 
+; A type variable stands for its bound, or for one of its constraints. A name that no bound
+; limits says nothing. The bound is a type, so it can be a quoted name that reads every binding.
+((assignment left: (identifier) @name @definition.variable
+    right: (call function: [(identifier) (attribute)] @_ctor
+      arguments: (argument_list (keyword_argument name: (identifier) @_key value: (_) @bound))))
+  (#match? @_ctor "(^|\\.)TypeVar$")
+  (#eq? @_key "bound"))
+((assignment left: (identifier) @name @definition.variable
+    right: (call function: [(identifier) (attribute)] @_ctor
+      arguments: (argument_list . (_) [(identifier) (attribute) (string) (subscript) (binary_operator)] @bound)))
+  (#match? @_ctor "(^|\\.)TypeVar$"))
+
+; A type parameter that the head of a function or of a class writes: inside the definition, the
+; name stands for its bound or for its constraints.
+(_ type_parameters: (type_parameter
+    (type (constrained_type . (type (identifier) @type-param.name) . (type (_) @type-param.bound))))) @type-param.range
+
 ; Functions: the written return type, async, and properties.
 (function_definition name: (identifier) @name return_type: (type (_) @returns)) @definition.function
 ((function_definition "async" name: (identifier) @name) @definition.function
@@ -98,6 +115,11 @@
   consequence: (_) @narrow.range)
   (#eq? @_fn "isinstance"))
 
+; assert isinstance(x, T): x has type T in the rest of the block.
+((_ (assert_statement (call function: (identifier) @_fn
+    arguments: (argument_list . (identifier) @narrow.name . (_) @narrow.type .)) ) @narrow.after) @narrow.range
+  (#eq? @_fn "isinstance"))
+
 ; type X = ...   (the alias is a name that holds a type)
 (type_alias_statement . (type . (identifier) @name @definition.variable) . (type (_) @value))
 (type_alias_statement . (type (generic_type . (identifier) @name @definition.variable)) . (type (_) @value))
@@ -116,6 +138,23 @@
   (#not-match? @_head "(^|\\.)(Literal|Annotated)$"))
 (type (binary_operator [left: (string (string_content) @embedded) right: (string (string_content) @embedded)]))
 (type (binary_operator left: (binary_operator [left: (string (string_content) @embedded) right: (string (string_content) @embedded)])))
+
+; The bound of a type variable can be a quoted name. It reads every binding.
+((assignment right: (call function: [(identifier) (attribute)] @_ctor
+    arguments: (argument_list (keyword_argument name: (identifier) @_key value: (_) @deferred))))
+  (#match? @_ctor "(^|\\.)TypeVar$")
+  (#eq? @_key "bound"))
+((assignment right: (call function: [(identifier) (attribute)] @_ctor
+    arguments: (argument_list . (_) [(identifier) (attribute) (string) (subscript) (binary_operator)] @deferred)))
+  (#match? @_ctor "(^|\\.)TypeVar$"))
+((assignment right: (call function: [(identifier) (attribute)] @_ctor
+    arguments: (argument_list (keyword_argument name: (identifier) @_key value: (string (string_content) @embedded)))))
+  (#match? @_ctor "(^|\\.)TypeVar$")
+  (#eq? @_key "bound"))
+((assignment right: (call function: [(identifier) (attribute)] @_ctor
+    arguments: (argument_list . (_) (string (string_content) @embedded))))
+  (#match? @_ctor "(^|\\.)TypeVar$"))
+(constrained_type (type (string (string_content) @embedded)))
 
 ; A static method has no receiver, whatever other decorators the method has.
 ((decorated_definition (decorator (_) @_decor)

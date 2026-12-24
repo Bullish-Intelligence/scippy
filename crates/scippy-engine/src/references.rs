@@ -147,6 +147,15 @@ impl Resolver<'_> {
         let mut groups: Vec<Entity> = Vec::new();
         let mut limit = None;
         let callee_ty = self.ty_of_expr(file, callee, depth + 1);
+        if callee_ty.contains(&Atom::TooDeep) {
+            return Answer::unresolved(Reason::TooDeep);
+        }
+        // A callee that is partly unknown names no parameter: the unknown part has its own.
+        let part_unknown =
+            |a: &Atom| matches!(a, Atom::Unknown | Atom::Inst(..) | Atom::OutsideModule(_));
+        if callee_ty.iter().any(part_unknown) {
+            return Answer::unresolved(Reason::CalleeUnknown);
+        }
         let known = !callee_ty.is_empty()
             && callee_ty
                 .iter()

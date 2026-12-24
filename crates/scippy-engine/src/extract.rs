@@ -9,7 +9,7 @@ use scippy_model::DeclKind;
 
 use crate::assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft};
 use crate::capture::{DefinitionRule, ExprRule, MemberRule, Rule};
-use crate::facts::{Expr, Glob, Narrow, Ref, RefKind, Written};
+use crate::facts::{Expr, Glob, Narrow, Ref, RefKind, TypeParam, Written};
 use crate::pack::Pack;
 use crate::span::Span;
 use crate::syntax::{Match, Tree};
@@ -129,9 +129,25 @@ impl<'a> Collector<'a> {
                 item: r.item.and_then(|s| m.first(s)),
             }),
             Rule::Expr(r) => self.expression(r, m, text),
-            Rule::Narrow { name, ty, range } => self.drafts.narrows.push(Narrow {
+            Rule::Narrow {
+                name,
+                ty,
+                range,
+                after,
+            } => {
+                let whole = m.one(*range);
+                let range = after.map_or(whole, |a| {
+                    Span::new(m.one(a).end as usize, whole.end as usize)
+                });
+                self.drafts.narrows.push(Narrow {
+                    name: slice(text, m.one(*name)).to_owned(),
+                    ty: m.one(*ty),
+                    range,
+                });
+            }
+            Rule::TypeParam { name, ty, range } => self.drafts.type_params.push(TypeParam {
                 name: slice(text, m.one(*name)).to_owned(),
-                ty: m.one(*ty),
+                bound: m.one(*ty),
                 range: m.one(*range),
             }),
         }
@@ -321,6 +337,7 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
             ty: first(rule.ty),
             values: first(rule.value).into_iter().collect(),
             iter: first(rule.iter),
+            bounds: first(rule.bound).into_iter().collect(),
             enter: first(rule.enter),
             returns: first(rule.returns),
             bases: first(rule.base).into_iter().collect(),

@@ -77,6 +77,7 @@ enum Capture {
     Type,
     Value,
     Iter,
+    Bound,
     Enter,
     Returns,
     Base,
@@ -119,6 +120,10 @@ enum Capture {
     NarrowName,
     NarrowType,
     NarrowRange,
+    NarrowAfter,
+    TypeParamName,
+    TypeParamBound,
+    TypeParamRange,
 }
 
 const DECL_KINDS: [DeclKind; 14] = [
@@ -139,7 +144,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 49] = [
+const FIXED: [(&str, Capture); 54] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -148,6 +153,7 @@ const FIXED: [(&str, Capture); 49] = [
     ("type", Capture::Type),
     ("value", Capture::Value),
     ("iter", Capture::Iter),
+    ("bound", Capture::Bound),
     ("enter", Capture::Enter),
     ("returns", Capture::Returns),
     ("base", Capture::Base),
@@ -189,6 +195,10 @@ const FIXED: [(&str, Capture); 49] = [
     ("narrow.name", Capture::NarrowName),
     ("narrow.type", Capture::NarrowType),
     ("narrow.range", Capture::NarrowRange),
+    ("narrow.after", Capture::NarrowAfter),
+    ("type-param.name", Capture::TypeParamName),
+    ("type-param.bound", Capture::TypeParamBound),
+    ("type-param.range", Capture::TypeParamRange),
 ];
 
 impl Capture {
@@ -271,8 +281,16 @@ pub(crate) enum Rule {
     Export(ExportRule),
     /// An expression node for the type layer.
     Expr(ExprRule),
-    /// A test that shows the type of a name: inside `range`, the name has the type `ty`.
-    Narrow { name: Slot, ty: Slot, range: Slot },
+    /// A test that shows the type of a name: inside `range`, the name has the type `ty`. When the
+    /// test has an `after` node, the type holds only from the end of that node.
+    Narrow {
+        name: Slot,
+        ty: Slot,
+        range: Slot,
+        after: Option<Slot>,
+    },
+    /// A type parameter of a function or a class: inside `range`, the name stands for its bound.
+    TypeParam { name: Slot, ty: Slot, range: Slot },
 }
 
 /// A part of an assignment to the list of exported names. The patterns of the pack say which
@@ -316,6 +334,8 @@ pub(crate) struct DefinitionRule {
     pub ty: Option<Slot>,
     pub value: Option<Slot>,
     pub iter: Option<Slot>,
+    /// A bound or a constraint of the type that the name stands for.
+    pub bound: Option<Slot>,
     pub enter: Option<Slot>,
     pub returns: Option<Slot>,
     pub base: Option<Slot>,
@@ -661,6 +681,12 @@ impl<'q> Shape<'q> {
                 name: self.required(C::NarrowName)?,
                 ty: self.required(C::NarrowType)?,
                 range: self.required(C::NarrowRange)?,
+                after: self.optional(C::NarrowAfter)?,
+            },
+            Anchor::TypeParam => Rule::TypeParam {
+                name: self.required(C::TypeParamName)?,
+                ty: self.required(C::TypeParamBound)?,
+                range: self.required(C::TypeParamRange)?,
             },
         })
     }
@@ -676,6 +702,7 @@ impl<'q> Shape<'q> {
             ty: self.optional(C::Type)?,
             value: self.optional(C::Value)?,
             iter: self.optional(C::Iter)?,
+            bound: self.optional(C::Bound)?,
             enter: self.optional(C::Enter)?,
             returns: self.optional(C::Returns)?,
             base: self.optional(C::Base)?,
@@ -794,6 +821,7 @@ enum Anchor {
     Export,
     Expr(ExprKind),
     Narrow,
+    TypeParam,
 }
 
 impl Anchor {
@@ -819,6 +847,7 @@ impl Anchor {
             Capture::ExportSource => Self::Export,
             Capture::Expr(kind) => Self::Expr(kind),
             Capture::NarrowName => Self::Narrow,
+            Capture::TypeParamName => Self::TypeParam,
             _ => return None,
         })
     }

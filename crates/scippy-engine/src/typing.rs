@@ -155,7 +155,7 @@ impl Resolver<'_> {
             return vec![Atom::Class(id)];
         }
         if let Some(receiver) = written.receiver {
-            return self.receiver_ty(id, receiver);
+            return self.receiver_ty(id, receiver, written.ty, depth);
         }
         if let Some(ty) = written.ty {
             return self.packed(
@@ -166,18 +166,29 @@ impl Resolver<'_> {
         self.ty_of_assignment(id, written, depth)
     }
 
-    /// The first parameter of a method holds the instance, or the class.
-    fn receiver_ty(&self, id: DefId, receiver: Receiver) -> Ty {
+    /// The first parameter of a method holds the instance, or the class. A type that the code
+    /// writes on the parameter wins, when it names a class of the project. A written type that
+    /// names nothing the engine knows, such as a type variable with no bound, says nothing.
+    fn receiver_ty(&self, id: DefId, receiver: Receiver, written: Option<Span>, depth: u32) -> Ty {
         let facts = self.facts(id.file());
         let class = facts
             .scope(self.def(id).scope)
             .parent
             .filter(|p| facts.scope(*p).members)
             .and_then(|p| self.class_of_scope(id.file(), p));
-        match (class, receiver) {
-            (Some(class), Receiver::Instance) => vec![Atom::Inst(class, Vec::new())],
-            (Some(class), Receiver::Class) => vec![Atom::Class(class)],
-            (None, _) => unknown(),
+        let Some(class) = class else {
+            return unknown();
+        };
+        let instance = Atom::Inst(class, Vec::new());
+        if let Some(span) = written {
+            let ty = self.ty_of_annotation(id.file(), span, Some(instance.clone()), depth + 1);
+            if ty.iter().any(names_a_class) {
+                return ty;
+            }
+        }
+        match receiver {
+            Receiver::Instance => vec![instance],
+            Receiver::Class => vec![Atom::Class(class)],
         }
     }
 
@@ -277,6 +288,9 @@ impl Resolver<'_> {
         if let (true, Some(holder)) = (types.self_names.iter().any(|s| s == name), holder) {
             return vec![holder];
         }
+        if let Some(ty) = self.type_param_ty(file, name, span, depth) {
+            return ty;
+        }
         let answer = self.plain(file, name, span.start);
         match &answer.outcome {
             Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_) | Target::Outside(_)) => {
@@ -297,6 +311,9 @@ impl Resolver<'_> {
     fn alias_or_type(&self, id: DefId, outcome: &Outcome, depth: u32) -> Ty {
         let def = self.def(id);
         if let Some(written) = def.written() {
+            if !written.bounds.is_empty() {
+                return self.bound_ty(id.file(), &written.bounds, depth);
+            }
             let is_variable = def.kind() == Some(DeclKind::Variable);
             if is_variable && written.ty.is_none() && written.values.len() == 1 {
                 return self.ty_of_annotation(id.file(), written.values[0], None, depth + 1);
@@ -306,6 +323,18 @@ impl Resolver<'_> {
             .into_iter()
             .flat_map(instance)
             .collect()
+    }
+
+    /// A name that stands for a type with bounds: the union of the bounds.
+    fn bound_ty(&self, file: FileId, bounds: &[Span], depth: u32) -> Ty {
+        let mut out = Ty::new();
+        for bound in bounds {
+            extend_unique(
+                &mut out,
+                self.ty_of_annotation(file, *bound, None, depth + 1),
+            );
+        }
+        out
     }
 
     /// A forward reference: `"Foo"`, `"a.Foo | None"`.
@@ -340,9 +369,23 @@ impl Resolver<'_> {
         out
     }
 
+    /// A type parameter that the head of a function or a class writes stands for its bound.
+    fn type_param_ty(&self, file: FileId, name: &str, at: Span, depth: u32) -> Option<Ty> {
+        let param = self
+            .facts(file)
+            .type_params
+            .iter()
+            .filter(|p| p.name == name && p.range.contains(at))
+            .min_by_key(|p| p.range.len())?;
+        Some(self.ty_of_annotation(file, param.bound, None, depth + 1))
+    }
+
     fn dotted_name(&self, file: FileId, at: Span, text: &str, depth: u32) -> Ty {
         let mut segments = text.split('.');
         let first = segments.next().unwrap_or("");
+        if let (None, Some(ty)) = (text.find('.'), self.type_param_ty(file, first, at, depth)) {
+            return ty;
+        }
         let answer = self.plain(file, first, at.start);
         let mut ty = match &answer.outcome {
             Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_) | Target::Outside(_)) => {
@@ -391,4 +434,12 @@ impl Resolver<'_> {
         }
         vec![Atom::Ext(name.to_owned(), args)]
     }
+}
+
+/// The atom is a class of the project, an instance of one, or a module.
+fn names_a_class(atom: &Atom) -> bool {
+    matches!(
+        atom,
+        Atom::Inst(..) | Atom::Class(_) | Atom::Super(_) | Atom::Module(_)
+    )
 }

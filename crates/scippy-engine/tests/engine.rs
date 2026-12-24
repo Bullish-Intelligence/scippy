@@ -2477,6 +2477,169 @@ mod outside {
 }
 
 /// The engine holds no language name and no language rule: a search of its source finds none.
+/// A type that the code writes on the first parameter of a method wins over the receiver role.
+mod written_receivers {
+    use super::*;
+
+    const META: &str = "from typing import TypeVar\nclass Base:\n    _instances = {}\n    def make(self): ...\n_T = TypeVar(\"_T\", bound=\"Base\")\nclass Meta(type):\n    _instances = {}\n    def __call__(cls: type[_T], key):\n        return cls._instances\n";
+
+    #[test]
+    fn a_class_parameter_with_a_bounded_type_variable_reads_the_bound() {
+        let r = run(&[("m.py", META)]);
+        assert_eq!(r.at("m.py", "_instances", 1), "m.py:_instances@3");
+    }
+
+    #[test]
+    fn the_bound_is_read_as_a_name_a_quoted_name_or_a_dotted_name() {
+        let code = "import typing\nclass Base:\n    n = 1\nA = typing.TypeVar('A', bound=Base)\nB = typing.TypeVar('B', bound='Base')\nclass Meta(type):\n    def f(cls: type[A]):\n        return cls.n\n    def g(cls: type[B]):\n        return cls.n\n    def h(self: A):\n        return self.n\n";
+        let r = run(&[("m.py", code)]);
+        for nth in 1..=3 {
+            assert_eq!(r.at("m.py", "n", nth), "m.py:n@3", "{nth}");
+        }
+    }
+
+    #[test]
+    fn a_type_variable_with_no_bound_leaves_the_receiver_role() {
+        let code = "from typing import TypeVar\nT = TypeVar('T')\nclass Meta(type):\n    n = 1\n    def f(self: T):\n        return self.n\n    def g(cls: type[T]):\n        return cls.n\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@4");
+        assert_eq!(r.at("m.py", "n", 2), "m.py:n@4");
+    }
+
+    #[test]
+    fn a_type_variable_with_constraints_is_a_union() {
+        let code = "from typing import TypeVar\nclass A:\n    def m(self): ...\nclass B:\n    def m(self): ...\nT = TypeVar('T', A, B)\nclass Meta(type):\n    def f(cls: type[T]):\n        return cls.m\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "ambiguous [m.py:m@3 | m.py:m@5]");
+    }
+
+    #[test]
+    fn a_plain_class_self_and_a_class_of_a_class_method_win_over_the_role() {
+        let code = "class Base:\n    n = 1\nclass Mixin:\n    def f(self: Base):\n        return self.n\n    @classmethod\n    def g(cls: type[Base]):\n        return cls.n\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@2");
+        assert_eq!(r.at("m.py", "n", 2), "m.py:n@2");
+    }
+
+    #[test]
+    fn the_name_of_the_own_type_reads_the_class_around_the_method() {
+        let code = "from typing import Self\nclass A:\n    n = 1\n    def f(self: Self):\n        return self.n\n    @classmethod\n    def g(cls: type[Self]):\n        return cls.n\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@3");
+        assert_eq!(r.at("m.py", "n", 2), "m.py:n@3");
+    }
+
+    #[test]
+    fn a_bounded_type_parameter_of_the_function_reads_the_bound() {
+        let code = "class Base:\n    n = 1\nclass Meta(type):\n    n = 2\n    def f[T: Base](cls: type[T]):\n        return cls.n\n    def g[T: 'Base'](self: T):\n        return self.n\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@2");
+        assert_eq!(r.at("m.py", "n", 2), "m.py:n@2");
+    }
+
+    #[test]
+    fn a_type_parameter_with_no_bound_leaves_the_receiver_role() {
+        let code =
+            "class Meta(type):\n    n = 2\n    def f[T](cls: type[T]):\n        return cls.n\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@2");
+    }
+}
+
+/// A test that stops the program shows the type of a name for the rest of the block.
+mod narrowing_after_assert {
+    use super::*;
+
+    const CLASSES: &str = "class Base:\n    def m(self): ...\nclass Sub(Base):\n    def only_sub(self): ...\n    def m(self): ...\ndef get() -> Base: ...\n";
+
+    #[test]
+    fn an_assert_narrows_the_name_for_the_rest_of_the_scope_also_in_a_loop() {
+        let code = format!(
+            "{CLASSES}def f():\n    x = get()\n    assert isinstance(x, Sub)\n    for i in range(3):\n        if i:\n            x.only_sub()\n    x.m()\n"
+        );
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only_sub", 1), "m.py:only_sub@4");
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@5");
+    }
+
+    #[test]
+    fn the_class_of_the_assert_can_be_a_dotted_name_or_a_tuple() {
+        let lib = "class B:\n    def only_b(self): ...\nclass C:\n    def only_b(self): ...\n";
+        let code = "import lib\nclass Base: ...\ndef get() -> Base: ...\ndef f():\n    x = get()\n    assert isinstance(x, lib.B)\n    x.only_b()\ndef g():\n    y = get()\n    assert isinstance(y, (lib.B, lib.C))\n    y.only_b()\n";
+        let r = run(&[("lib.py", lib), ("m.py", code)]);
+        assert_eq!(r.at("m.py", "only_b", 1), "lib.py:only_b@2");
+        assert_eq!(
+            r.at("m.py", "only_b", 2),
+            "ambiguous [lib.py:only_b@2 | lib.py:only_b@4]"
+        );
+    }
+
+    #[test]
+    fn the_name_binds_again_and_the_test_no_longer_holds() {
+        let code = format!(
+            "{CLASSES}def f():\n    x = get()\n    assert isinstance(x, Sub)\n    x.only_sub()\n    x = get()\n    x.only_sub()\n"
+        );
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only_sub", 1), "m.py:only_sub@4");
+        assert_eq!(r.at("m.py", "only_sub", 2), "unresolved member-not-found");
+    }
+
+    #[test]
+    fn a_loop_that_binds_the_name_again_ends_the_test_for_all_of_the_loop() {
+        let code = format!(
+            "{CLASSES}def f():\n    x = get()\n    assert isinstance(x, Sub)\n    for i in range(3):\n        x.only_sub()\n        x = get()\n"
+        );
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only_sub", 1), "unresolved member-not-found");
+    }
+
+    #[test]
+    fn an_assert_in_a_nested_block_holds_to_the_end_of_that_block() {
+        let code = format!(
+            "{CLASSES}def f(c):\n    x = get()\n    if c:\n        assert isinstance(x, Sub)\n        x.only_sub()\n    x.only_sub()\n"
+        );
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only_sub", 1), "m.py:only_sub@4");
+        assert_eq!(r.at("m.py", "only_sub", 2), "unresolved member-not-found");
+    }
+
+    #[test]
+    fn an_assert_in_a_module_narrows_the_rest_of_the_module() {
+        let code = format!("{CLASSES}x = get()\nassert isinstance(x, Sub)\nx.only_sub()\n");
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only_sub", 1), "m.py:only_sub@4");
+    }
+}
+
+/// The keyword of a call of a union of classes names a parameter only when every member is known.
+mod keyword_of_a_union {
+    use super::*;
+
+    #[test]
+    fn a_union_of_known_classes_gives_the_parameter_of_each_constructor() {
+        let code = "class A:\n    def __init__(self, path, lifetime): ...\nclass B:\n    def __init__(self, path, lifetime): ...\ndef f(kind: type[A | B]):\n    kind('p', lifetime=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(
+            r.at("m.py", "lifetime", 1),
+            "ambiguous [m.py:lifetime@2 | m.py:lifetime@4]"
+        );
+    }
+
+    #[test]
+    fn a_member_that_the_engine_does_not_know_makes_the_answer_unresolved() {
+        let code = "from lib import C\nclass A:\n    def __init__(self, path, lifetime): ...\nclass B:\n    def __init__(self, path, lifetime): ...\ndef f(kind: type[A | B | C]):\n    kind('p', lifetime=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "lifetime", 1), "unresolved callee-unknown");
+    }
+
+    #[test]
+    fn a_member_whose_name_does_not_resolve_makes_the_answer_unresolved() {
+        let code = "class A:\n    def __init__(self, path, lifetime): ...\ndef f(kind: type[A | Missing]):\n    kind('p', lifetime=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "lifetime", 1), "unresolved callee-unknown");
+    }
+}
+
 mod no_language_in_the_engine {
     use super::*;
 

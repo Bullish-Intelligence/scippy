@@ -449,7 +449,7 @@ fn in_own_head(def: &crate::facts::Def, pos: u32) -> bool {
 
 /// The code at `pos` lies in the expression that produces the value of the binding, which the
 /// code runs before it binds the name.
-fn in_own_value(def: &crate::facts::Def, pos: u32) -> bool {
+pub(crate) fn in_own_value(def: &crate::facts::Def, pos: u32) -> bool {
     def.written().is_some_and(|w| {
         w.values
             .iter()
