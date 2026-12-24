@@ -101,6 +101,7 @@ enum Capture {
     Loop,
     Deferred,
     Binds,
+    NoReceiver,
     Embedded,
     Dotted,
     DottedSegment,
@@ -138,7 +139,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 48] = [
+const FIXED: [(&str, Capture); 49] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -171,6 +172,7 @@ const FIXED: [(&str, Capture); 48] = [
     ("loop", Capture::Loop),
     ("deferred", Capture::Deferred),
     ("binds", Capture::Binds),
+    ("no-receiver", Capture::NoReceiver),
     ("embedded", Capture::Embedded),
     ("dotted", Capture::Dotted),
     ("dotted.segment", Capture::DottedSegment),
@@ -254,6 +256,9 @@ pub(crate) enum Rule {
     /// A target that binds names: every name that the target holds, through the container nodes
     /// that `[targets]` of the pack lists, is a variable.
     Binds(Slot),
+    /// The first parameter of a function is no receiver, whatever other patterns say, such as the
+    /// first parameter of a static method.
+    NoReceiver(Slot),
     /// The text of a string that holds code, such as a quoted annotation. The engine reads the code
     /// when the text is one piece, and the references of the code get their own spans.
     Embedded(Slot),
@@ -635,6 +640,7 @@ impl<'q> Shape<'q> {
             Anchor::Loop => Rule::Loop(self.required(C::Loop)?),
             Anchor::Deferred => Rule::Deferred(self.required(C::Deferred)?),
             Anchor::Binds => Rule::Binds(self.required(C::Binds)?),
+            Anchor::NoReceiver => Rule::NoReceiver(self.required(C::NoReceiver)?),
             Anchor::Embedded => Rule::Embedded(self.required(C::Embedded)?),
             Anchor::Dotted => Rule::Dotted {
                 whole: self.required(C::Dotted)?,
@@ -781,6 +787,7 @@ enum Anchor {
     Loop,
     Deferred,
     Binds,
+    NoReceiver,
     Embedded,
     Dotted,
     Decorated,
@@ -805,6 +812,7 @@ impl Anchor {
             Capture::Loop => Self::Loop,
             Capture::Deferred => Self::Deferred,
             Capture::Binds => Self::Binds,
+            Capture::NoReceiver => Self::NoReceiver,
             Capture::Embedded => Self::Embedded,
             Capture::DottedSegment => Self::Dotted,
             Capture::Decorated => Self::Decorated,

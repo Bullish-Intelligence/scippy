@@ -30,6 +30,8 @@ pub(crate) struct Drafts {
     pub unbind: Vec<Span>,
     /// Names at these spans declare nothing.
     pub undeclared: Vec<Span>,
+    /// Parameters at these spans are no receiver.
+    pub not_receivers: Vec<Span>,
     pub exprs: BTreeMap<Span, Expr>,
     pub narrows: Vec<Narrow>,
     pub globs: Vec<Glob>,
@@ -80,10 +82,13 @@ pub(crate) struct ImportDraft {
 /// Make the facts of a file of `text`.
 pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
     let scopes = scopes_of(drafts.scopes, text.len());
-    let (owned, plain): (Vec<DefDraft>, Vec<DefDraft>) =
-        merged(declarations(drafts.defs, &drafts.undeclared))
-            .into_iter()
-            .partition(|d| d.owner.is_some());
+    let (owned, plain): (Vec<DefDraft>, Vec<DefDraft>) = merged(declarations(
+        drafts.defs,
+        &drafts.undeclared,
+        &drafts.not_receivers,
+    ))
+    .into_iter()
+    .partition(|d| d.owner.is_some());
     let mut defs = declared(&scopes, text, plain);
     defs.extend(drafts.imports.iter().map(|i| imported(&scopes, text, i)));
     for at in &drafts.unbind {
@@ -160,12 +165,24 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
     Scopes(scopes)
 }
 
-/// The drafts of the names that declare something.
-fn declarations(drafts: Vec<DefDraft>, undeclared: &[Span]) -> Vec<DefDraft> {
+/// The drafts of the names that declare something. A parameter that the pack says is no receiver
+/// has no receiver.
+fn declarations(
+    drafts: Vec<DefDraft>,
+    undeclared: &[Span],
+    not_receivers: &[Span],
+) -> Vec<DefDraft> {
     let undeclared: HashSet<Span> = undeclared.iter().copied().collect();
+    let not_receivers: HashSet<Span> = not_receivers.iter().copied().collect();
     drafts
         .into_iter()
         .filter(|d| !undeclared.contains(&d.name_span))
+        .map(|mut d| {
+            if not_receivers.contains(&d.name_span) {
+                d.written.receiver = None;
+            }
+            d
+        })
         .collect()
 }
 

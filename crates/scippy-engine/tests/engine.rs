@@ -2264,6 +2264,52 @@ mod namespace {
     }
 }
 
+mod receiver_vetoes {
+    use super::*;
+
+    #[test]
+    fn a_static_method_with_other_decorators_has_no_receiver() {
+        let code = "class A:\n    @other\n    @staticmethod\n    def s(self):\n        self.w = 1\n    @staticmethod\n    @other\n    def t(self: int):\n        self.v = 1\n    def m(self):\n        return self.w, self.v\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "w", 2), "unresolved member-not-found");
+        assert_eq!(r.at("m.py", "v", 2), "unresolved member-not-found");
+    }
+
+    #[test]
+    fn a_method_with_other_decorators_keeps_its_receiver() {
+        let code = "class A:\n    @one\n    @two\n    def s(self):\n        self.w = 1\n    def m(self):\n        return self.w\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "w", 1), "m.py:w@5");
+    }
+}
+
+/// The names of the builtins stub.
+mod builtin_names {
+    use super::*;
+
+    #[test]
+    fn every_name_of_the_stub_is_a_builtin_with_its_kind() {
+        let r = run(&[(
+            "m.py",
+            "print(help, sentinel, WindowsError, function, frozendict, UnicodeWarning, __lazy_import__, ImportCycleError, PythonFinalizationError)\n",
+        )]);
+        let kind = |name: &str| r.row_of("m.py", name, 1).builtin;
+        assert_eq!(kind("help"), Some(DeclKind::Variable));
+        assert_eq!(kind("WindowsError"), Some(DeclKind::Variable));
+        assert_eq!(kind("__lazy_import__"), Some(DeclKind::Function));
+        for name in [
+            "sentinel",
+            "function",
+            "frozendict",
+            "UnicodeWarning",
+            "ImportCycleError",
+            "PythonFinalizationError",
+        ] {
+            assert_eq!(kind(name), Some(DeclKind::Class), "{name}");
+        }
+    }
+}
+
 /// The engine holds no language name and no language rule: a search of its source finds none.
 mod no_language_in_the_engine {
     use super::*;

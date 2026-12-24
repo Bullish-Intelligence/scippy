@@ -116,3 +116,11 @@
   (#not-match? @_head "(^|\\.)(Literal|Annotated)$"))
 (type (binary_operator [left: (string (string_content) @embedded) right: (string (string_content) @embedded)]))
 (type (binary_operator left: (binary_operator [left: (string (string_content) @embedded) right: (string (string_content) @embedded)])))
+
+; A static method has no receiver, whatever other decorators the method has.
+((decorated_definition (decorator (_) @_decor)
+    definition: (function_definition parameters: (parameters . (comment)? . (identifier) @no-receiver)))
+  (#eq? @_decor "staticmethod"))
+((decorated_definition (decorator (_) @_decor)
+    definition: (function_definition parameters: (parameters . (comment)? . (typed_parameter . (identifier) @no-receiver))))
+  (#eq? @_decor "staticmethod"))

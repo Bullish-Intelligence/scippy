@@ -109,6 +109,7 @@ impl<'a> Collector<'a> {
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
             Rule::Binds(slot) => self.binds(m.one(*slot)),
+            Rule::NoReceiver(slot) => self.drafts.not_receivers.push(m.one(*slot)),
             Rule::Embedded(slot) => self.embedded.push(m.one(*slot)),
             Rule::Dotted { whole, segment } => {
                 self.paths
