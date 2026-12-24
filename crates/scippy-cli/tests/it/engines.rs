@@ -253,3 +253,80 @@ fn the_scippy_engine_gives_the_reason_of_the_engine_for_a_reference_without_a_ta
         assert_eq!(reasons[reason], 1, "{engine}: {reasons}");
     }
 }
+
+/// The definitions of a file `m.py` for both engines: line, columns, and symbol of each one.
+fn definitions_of(source: &str) -> [BTreeSet<(Vec<i32>, String)>; 2] {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "m.py", source);
+    ["stack-graphs", "scippy"].map(|engine| {
+        let (index, _) = index(dir.path(), engine);
+        occurrences(&index, true)
+            .into_iter()
+            .map(|(_, range, symbol)| (range, symbol))
+            .collect()
+    })
+}
+
+/// A lambda holds its parameters in a scope of its own, so no other document can name them. The
+/// parameter of a lambda is a local symbol, also when the function around it has a parameter of
+/// the same name. A comprehension has no such scope: its variable is a variable of the function,
+/// or of the module.
+#[test]
+fn both_engines_give_the_parameter_of_a_lambda_a_local_symbol() {
+    let source = "def f(item):
+    g = lambda item: item
+    h = lambda a: (lambda b: a + b)
+    return [x for x in item], (y for y in item), {k: v for k, v in item}
+
+
+class C:
+    base = 3
+    q = lambda self, n: n
+
+    def m(self, size=base):
+        return size
+
+
+top = lambda t: t
+squares = [i for i in range(3)]
+pairs = (j for j in range(3))
+";
+    let [stack, scippy] = definitions_of(source);
+    assert_eq!(scippy, stack);
+    let at = |line: i32, column: i32| {
+        scippy
+            .iter()
+            .find(|(range, _)| range[0] == line && range[1] == column)
+            .map(|(_, symbol)| symbol.as_str())
+            .unwrap_or_default()
+    };
+    // `item` of the lambda, `a` and `b` of the nested lambdas, `n` of the lambda in the class
+    // body, and `t` of the lambda at the top.
+    for (line, column) in [(1, 15), (2, 15), (2, 26), (8, 21), (14, 13)] {
+        assert!(
+            at(line, column).starts_with("local "),
+            "{line}:{column} {}",
+            at(line, column)
+        );
+    }
+    assert_eq!(at(0, 6), "scippy python workspace . m/f().(item)");
+}
+
+/// Python reads the default value of a method in the class scope, so it names a class variable.
+/// The Stack Graphs path refuses the link, and it goes away with that path.
+#[test]
+fn a_default_value_in_a_class_body_names_a_class_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "m.py",
+        "class C:\n    base = 3\n\n    def m(self, size=base):\n        return size\n",
+    );
+    let (index, _) = index(dir.path(), "scippy");
+    let links: Vec<_> = occurrences(&index, false)
+        .into_iter()
+        .filter(|(_, range, _)| range[0] == 3 && range[1] == 21)
+        .map(|(_, _, symbol)| symbol)
+        .collect();
+    assert_eq!(links, ["scippy python workspace . m/C#base."]);
+}
