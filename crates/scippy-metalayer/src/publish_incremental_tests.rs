@@ -10,7 +10,9 @@ use scippy_core::{
 
 use crate::publish::sha256_hex;
 use crate::publish_incremental::LAST_INCREMENTAL;
-use crate::tests::{layer, publish_with, reason_of, rich, vault};
+use crate::tests::{
+    decl_kind_of, kind_of, layer, path_of, publish_with, reason_of, rich, role, sym, vault,
+};
 use crate::*;
 
 /// Every fact row as text, with each row id replaced by the name that it stands for. The dump
@@ -245,19 +247,19 @@ fn an_edit_in_the_rich_fixture_publishes_incrementally_and_equals_a_full_publish
         let doc = &mut edit.documents_mut()[0];
         doc.source = format!("{}more\n", doc.source).into();
         doc.sha256 = Some(sha256_hex(doc.source.as_bytes()));
-        let path = doc.path.clone();
+        let path = doc.path.as_str().to_owned();
         doc.occurrences.push(AnalysisOccurrence {
             start: 70,
             end: 71,
-            symbol: "g brand.new.".into(),
-            role: "reference".into(),
+            symbol: sym("g . . . brand.new."),
+            role: role("reference"),
         });
         edit.references_mut().push(AnalysisReference {
             path,
             start: 70,
             end: 71,
             outcome: ReferenceOutcome::Resolved {
-                target: "g brand.new.".into(),
+                target: "g . . . brand.new.".into(),
                 limit: None,
             },
             kind: None,
@@ -292,14 +294,14 @@ impl Rng {
 /// The global symbols that files declare and name. The last one has an external record, and
 /// the one before it has no record at all.
 const POOL: [&str; 8] = [
-    "g p.a.",
-    "g p.b.",
-    "g p.c.",
-    "g p.d.",
-    "g p.e.",
-    "g p.f.",
-    "g p.unknown.",
-    "g p.ext.",
+    "g . . . p.a.",
+    "g . . . p.b.",
+    "g . . . p.c.",
+    "g . . . p.d.",
+    "g . . . p.e.",
+    "g . . . p.f.",
+    "g . . . p.unknown.",
+    "g . . . p.ext.",
 ];
 
 #[derive(Clone, Debug)]
@@ -390,8 +392,8 @@ fn random_project(rng: &mut Rng, files: usize) -> Project {
 
 fn symbol_record(name: &str, kind: &str) -> AnalysisSymbol {
     AnalysisSymbol {
-        symbol: name.into(),
-        kind: kind.into(),
+        symbol: sym(name),
+        kind: kind_of(kind),
         display_name: name
             .trim_matches(|c| c == 'g' || c == ' ' || c == '.')
             .into(),
@@ -434,7 +436,7 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
             continue;
         }
         let mut d = AnalysisDocument {
-            path: path.clone(),
+            path: path_of(path),
             language: "Python".into(),
             pack: Some("python".into()),
             identity: scippy_core::IdentityFamily::Code,
@@ -453,12 +455,12 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
             d.occurrences.push(AnalysisOccurrence {
                 start: at,
                 end: at + 3,
-                symbol: name.into(),
-                role: "definition".into(),
+                symbol: sym(name),
+                role: role("definition"),
             });
             d.sites.push(AnalysisSite {
-                symbol: name.into(),
-                kind: f.kind.to_lowercase(),
+                symbol: sym(name),
+                kind: decl_kind_of(&f.kind.to_lowercase()),
                 name: name.into(),
                 anchor: (at, at + 3),
                 extent: (at, at + 9),
@@ -507,8 +509,8 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
                 d.occurrences.push(AnalysisOccurrence {
                     start,
                     end,
-                    symbol: target.into(),
-                    role: if r.import { "import" } else { "reference" }.into(),
+                    symbol: sym(target),
+                    role: role(if r.import { "import" } else { "reference" }),
                 });
             }
             s.references_mut().push(AnalysisReference {
@@ -549,16 +551,16 @@ fn snapshot_of(p: &Project, round: u32) -> Scipped {
             inherit.source = Some(POOL[*first].into());
             s.edges_mut().push(inherit);
             if let Some(info) = d.symbols.get_mut(1) {
-                info.implements = vec![POOL[6].into()];
-                info.references = vec![POOL[(*first + 1) % 5].into()];
+                info.implements = vec![sym(POOL[6])];
+                info.references = vec![sym(POOL[(*first + 1) % 5])];
             }
         }
         s.documents_mut().push(d);
     }
     for (n, text) in p.diagnostics.iter().enumerate() {
         s.diagnostics_mut().push(AnalysisDiagnostic {
-            severity: "warning".into(),
-            stage: "pack".into(),
+            severity: scippy_core::Severity::Warning,
+            stage: scippy_core::Stage::Parse,
             file: (n % 2 == 0).then(|| "a.py".to_owned()),
             range: None,
             code: "warn".into(),
@@ -739,7 +741,7 @@ fn a_symbol_that_changes_owner_keeps_its_id_and_the_keys_of_other_files() {
             .query_row(
                 "SELECT s.id, (SELECT id FROM reference WHERE file_id =
                                (SELECT id FROM file WHERE path = 'b.py'))
-                 FROM symbol s WHERE s.symbol = 'g p.a.'",
+                 FROM symbol s WHERE s.symbol = 'g . . . p.a.'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -772,9 +774,11 @@ fn a_symbol_that_changes_owner_keeps_its_id_and_the_keys_of_other_files() {
     assert_eq!(id_of(&layer), before);
     let kind: String = layer
         .db
-        .query_row("SELECT kind FROM symbol WHERE symbol = 'g p.a.'", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT kind FROM symbol WHERE symbol = 'g . . . p.a.'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(kind, "Unspecified");
     // Nobody names it: the symbol goes.
@@ -784,7 +788,7 @@ fn a_symbol_that_changes_owner_keeps_its_id_and_the_keys_of_other_files() {
         &snapshot_of(&project, 3),
         "no mention"
     ));
-    assert_eq!(count_symbols(&layer, "g p.a."), 0);
+    assert_eq!(count_symbols(&layer, "g . . . p.a."), 0);
 }
 
 fn count_symbols(layer: &Metalayer, name: &str) -> i64 {
@@ -813,7 +817,7 @@ fn a_failed_incremental_publish_keeps_the_previous_revision() {
         start: 0,
         end: 1,
         outcome: ReferenceOutcome::Resolved {
-            target: "g p.a.".into(),
+            target: "g . . . p.a.".into(),
             limit: None,
         },
         kind: None,

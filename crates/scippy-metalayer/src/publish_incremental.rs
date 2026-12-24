@@ -278,7 +278,7 @@ fn wanted_symbols<'a>(
             if !scip_local(&info.symbol) {
                 wanted.entry(info.symbol.as_str()).or_insert(Wanted {
                     owner: Some(d.path.as_str()),
-                    kind: &info.kind,
+                    kind: info.kind.name(),
                     display_name: &info.display_name,
                 });
             }
@@ -293,7 +293,7 @@ fn wanted_symbols<'a>(
         }
         wanted.entry(info.symbol.as_str()).or_insert(Wanted {
             owner: None,
-            kind: &info.kind,
+            kind: info.kind.name(),
             display_name: &info.display_name,
         });
     }

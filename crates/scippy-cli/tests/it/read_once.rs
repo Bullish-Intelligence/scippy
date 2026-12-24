@@ -85,7 +85,7 @@ fn a_dependency_file_of_several_roots_is_read_once_and_a_change_after_the_read_i
     let outcome = &snapshot
         .references()
         .iter()
-        .find(|r| r.path == main.path && r.start == start as u32)
+        .find(|r| r.path == main.path.as_str() && r.start == start as u32)
         .unwrap()
         .outcome;
     assert!(

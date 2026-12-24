@@ -1,9 +1,11 @@
 //! SCIP symbols: the symbol text and the kind of a symbol.
 
 use std::fmt;
+use std::ops::Deref;
 
 use scip::symbol::{format_symbol, parse_symbol};
 use scip::types::Symbol;
+use serde::{Deserialize, Serialize};
 
 /// A text that is not a SCIP symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,10 +22,52 @@ impl fmt::Display for SymbolError {
 
 impl std::error::Error for SymbolError {}
 
-/// A valid SCIP symbol string. Only [`SymbolId::local`] and [`SymbolId::parse`] make one, so
-/// every value of this type has proved its grammar.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A valid SCIP symbol string. Only [`SymbolId::local`], [`SymbolId::parse`], and the reading of a
+/// text form make one, so every value of this type has proved its grammar. Its text form is the
+/// symbol string.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct SymbolId(String);
+
+impl TryFrom<String> for SymbolId {
+    type Error = SymbolError;
+
+    fn try_from(text: String) -> Result<Self, SymbolError> {
+        Self::parse(&text)
+    }
+}
+
+impl From<SymbolId> for String {
+    fn from(symbol: SymbolId) -> Self {
+        symbol.0
+    }
+}
+
+impl Deref for SymbolId {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SymbolId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for SymbolId {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for SymbolId {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
 
 impl SymbolId {
     /// A symbol that is visible in one document only.
@@ -40,12 +84,6 @@ impl SymbolId {
         Ok(Self(text.to_owned()))
     }
 
-    /// The symbol with this text, unchecked. The text comes from a symbol that an analysis result
-    /// kept. The typed result removes this constructor.
-    pub fn from_text(text: &str) -> Self {
-        Self(text.to_owned())
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -56,7 +94,7 @@ impl SymbolId {
 }
 
 /// The kind of a symbol. Use `Unspecified` when the language pack does not know.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SymbolKind {
     Unspecified,
     Module,
@@ -124,11 +162,6 @@ impl SymbolKind {
             Self::Key => "Key",
         }
     }
-
-    /// The kind with this name, or `None` for an unknown name.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
-    }
 }
 
 #[cfg(test)]
@@ -136,12 +169,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kind_names_round_trip() {
+    fn kind_names_are_the_variant_names() {
         for kind in SymbolKind::ALL {
-            assert_eq!(SymbolKind::from_name(kind.name()), Some(kind));
             assert_eq!(kind.name(), format!("{kind:?}"));
+            assert_eq!(
+                serde_json::to_string(&kind).unwrap(),
+                format!("\"{}\"", kind.name())
+            );
         }
-        assert_eq!(SymbolKind::from_name("Nope"), None);
     }
 
     #[test]

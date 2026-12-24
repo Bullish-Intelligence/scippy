@@ -42,8 +42,8 @@ pub use scippy_model::{
     AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSymbol, Bound, Candidates,
     DeclKind, DeclRecord, Diagnostic, IdentityFamily, InputLoss, InputProblem, KeptBound,
     LossReason, LossScope, LostFile, OutlineKind, OutlineRecord, ProjectRelativePath,
-    ReferenceKind, ReferenceOutcome, Scope, SearchWork, Severity, Stage, SymbolKind,
-    TooFewCandidates, input_complete, lost_inside,
+    ReferenceKind, ReferenceOutcome, Role, Scope, SearchWork, Severity, Stage, SymbolId,
+    SymbolKind, TooFewCandidates, input_complete, lost_inside,
 };
 
 use bindings::ResolveMemo;

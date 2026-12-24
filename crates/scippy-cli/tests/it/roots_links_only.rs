@@ -79,7 +79,7 @@ fn paths(snapshot: &AnalysisResult) -> BTreeSet<String> {
     snapshot
         .documents()
         .iter()
-        .map(|d| d.path.clone())
+        .map(|d| d.path.as_str().to_owned())
         .collect()
 }
 

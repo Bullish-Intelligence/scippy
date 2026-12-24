@@ -50,8 +50,8 @@ fn symbol(desc: &str, name: &str, kind: &str, record: OutlineRecord) -> Analysis
     let mut decl = DeclRecord::default();
     decl.outline = Some(record);
     AnalysisSymbol {
-        symbol: format!("scip-loci loci vault . {desc}"),
-        kind: kind.into(),
+        symbol: crate::tests::sym(&format!("scip-loci loci vault . {desc}")),
+        kind: crate::tests::kind_of(kind),
         display_name: name.into(),
         implements: Vec::new(),
         references: Vec::new(),
@@ -101,7 +101,7 @@ fn document(n: &Note) -> AnalysisDocument {
             .map_or(lines.len(), |h| h.0);
         let (section, tokens) = digest(&lines[line + 1..end].join("\n"));
         symbols.push(symbol(
-            &format!("{}/{text}-{k}.", n.path),
+            &format!("{}/`{text}-{k}`.", n.path),
             text,
             "Namespace",
             OutlineRecord {
@@ -131,7 +131,7 @@ fn document(n: &Note) -> AnalysisDocument {
         }
     }
     AnalysisDocument {
-        path: n.path.clone(),
+        path: crate::tests::path_of(&n.path),
         language: "Markdown".into(),
         pack: Some("loci".into()),
         identity: IdentityFamily::Notes,

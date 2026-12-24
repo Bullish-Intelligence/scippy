@@ -241,7 +241,7 @@ fn a_nested_root_warns_and_keeps_each_shared_file_in_the_inner_root_only() {
         .iter()
         .find(|d| d.code == "root-overlap")
         .unwrap();
-    assert_eq!(warning.severity, "Warning");
+    assert_eq!(warning.severity.code(), "Warning");
     // The inner root has the shared files. The outer root lost them, and no other file moved.
     assert_eq!(
         paths(&snapshot),

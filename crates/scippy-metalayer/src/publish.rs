@@ -8,7 +8,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use scippy_core::{
     AnalysisDocument, AnalysisEdge, AnalysisReference, AnalysisResult, InputLoss, KeptBound,
-    LossReason, LossScope, ReferenceKind, ReferenceOutcome, ScippyError,
+    LossReason, LossScope, ReferenceKind, ReferenceOutcome, Role, ScippyError,
 };
 use sha2::{Digest, Sha256};
 
@@ -702,7 +702,13 @@ pub(crate) fn insert_declared_symbols(
     for d in documents {
         let file = files[d.path.as_str()];
         for info in &d.symbols {
-            symbols.insert(tx, Some(file), &info.symbol, &info.kind, &info.display_name)?;
+            symbols.insert(
+                tx,
+                Some(file),
+                &info.symbol,
+                info.kind.name(),
+                &info.display_name,
+            )?;
         }
     }
     Ok(())
@@ -726,7 +732,7 @@ fn insert_symbols(
                 info.symbol
             )));
         }
-        symbols.insert(tx, None, &info.symbol, &info.kind, &info.display_name)?;
+        symbols.insert(tx, None, &info.symbol, info.kind.name(), &info.display_name)?;
     }
     Ok(symbols)
 }
@@ -753,7 +759,7 @@ pub(crate) fn insert_sites(
                 st.execute(params![
                     file,
                     symbol,
-                    site.kind,
+                    site.kind.code(),
                     site.name,
                     site.anchor.0,
                     site.anchor.1,
@@ -797,7 +803,7 @@ pub(crate) fn insert_occurrences_and_edges(
         let file = files[d.path.as_str()];
         for occurrence in &d.occurrences {
             let symbol = symbols.of_fact(tx, file, &occurrence.symbol)?;
-            if occurrence.role == "import" {
+            if occurrence.role == Role::Import {
                 imports.insert((file, occurrence.start, occurrence.end, symbol));
             }
             tx.prepare_cached(
@@ -810,7 +816,7 @@ pub(crate) fn insert_occurrences_and_edges(
                     occurrence.start,
                     occurrence.end,
                     symbol,
-                    occurrence.role
+                    occurrence.role.code()
                 ])
             })
             .map_err(storage)?;
@@ -990,8 +996,8 @@ pub(crate) fn insert_diagnostics(
         )
         .and_then(|mut st| {
             st.execute(params![
-                d.severity.to_lowercase(),
-                d.stage.to_lowercase(),
+                d.severity.code().to_lowercase(),
+                d.stage.code().to_lowercase(),
                 d.code,
                 d.message,
                 d.file,

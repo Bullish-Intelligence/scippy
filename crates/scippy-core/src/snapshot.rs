@@ -15,11 +15,11 @@ use crate::report::IndexReport;
 
 pub(crate) fn symbol_info(s: &SymbolInfo) -> AnalysisSymbol {
     AnalysisSymbol {
-        symbol: s.symbol.as_str().to_owned(),
-        kind: s.kind.name().to_owned(),
+        symbol: s.symbol.clone(),
+        kind: s.kind,
         display_name: s.display_name.clone(),
-        implements: s.implements.iter().map(|s| s.as_str().to_owned()).collect(),
-        references: s.references.iter().map(|s| s.as_str().to_owned()).collect(),
+        implements: s.implements.clone(),
+        references: s.references.clone(),
         decl: s.decl.clone(),
     }
 }

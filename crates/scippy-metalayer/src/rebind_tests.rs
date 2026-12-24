@@ -168,7 +168,7 @@ impl World {
                 (f, source)
             })
             .map(|(f, source)| AnalysisDocument {
-                path: f.path.clone(),
+                path: crate::tests::path_of(&f.path),
                 language: "Python".into(),
                 pack: Some("python".into()),
                 identity: scippy_core::IdentityFamily::Code,
@@ -191,8 +191,11 @@ impl World {
                         decl.body_digest = s.body.clone();
                         decl.body_tokens = s.tokens;
                         AnalysisSymbol {
-                            symbol: format!("scip-python python pkg {} {}", self.ver, s.desc),
-                            kind: s.kind.into(),
+                            symbol: crate::tests::sym(&format!(
+                                "scip-python python pkg {} {}",
+                                self.ver, s.desc
+                            )),
+                            kind: crate::tests::kind_of(s.kind),
                             display_name: s.name.clone(),
                             implements: Vec::new(),
                             references: Vec::new(),

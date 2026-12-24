@@ -2,10 +2,22 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What a declaration is, in terms that every language shares.
+/// What a declaration is, in terms that every language shares. The text form is [`DeclKind::code`].
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, bincode::Encode, bincode::Decode,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    bincode::Encode,
+    bincode::Decode,
+    Serialize,
+    Deserialize,
 )]
+#[serde(rename_all = "snake_case")]
 pub enum DeclKind {
     Class,
     Function,
@@ -115,13 +127,15 @@ pub struct Scope {
     pub name: String,
 }
 
-/// Why an occurrence exists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Why an occurrence exists. The text form is [`Role::code`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
     Reference,
     Definition,
     Import,
     /// The occurrence reads the content of the symbol, as an embed does.
+    #[serde(rename = "read")]
     ReadAccess,
 }
 
@@ -135,17 +149,6 @@ impl Role {
             Self::ReadAccess => "read",
         }
     }
-
-    /// The role with this text, or `None` for an unknown text.
-    pub fn from_code(code: &str) -> Option<Self> {
-        match code {
-            "reference" => Some(Self::Reference),
-            "definition" => Some(Self::Definition),
-            "import" => Some(Self::Import),
-            "read" => Some(Self::ReadAccess),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -153,15 +156,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn role_codes_round_trip() {
+    fn the_text_forms_agree_with_serde() {
         for role in [
             Role::Reference,
             Role::Definition,
             Role::Import,
             Role::ReadAccess,
         ] {
-            assert_eq!(Role::from_code(role.code()), Some(role));
+            let json = serde_json::to_string(&role).unwrap();
+            assert_eq!(json, format!("\"{}\"", role.code()));
+            assert_eq!(serde_json::from_str::<Role>(&json).unwrap(), role);
         }
-        assert_eq!(Role::from_code("nope"), None);
+        for kind in [
+            DeclKind::Class,
+            DeclKind::Function,
+            DeclKind::Variable,
+            DeclKind::Parameter,
+            DeclKind::Field,
+            DeclKind::Interface,
+            DeclKind::Enum,
+            DeclKind::TypeAlias,
+            DeclKind::Namespace,
+            DeclKind::TypeParameter,
+            DeclKind::Module,
+            DeclKind::Section,
+            DeclKind::Anchor,
+            DeclKind::Alias,
+        ] {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{}\"", kind.code()));
+        }
     }
 }

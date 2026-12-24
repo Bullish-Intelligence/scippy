@@ -175,7 +175,7 @@ impl RebindInput {
             files.insert(lost.path.clone(), lost.sha256.clone());
         }
         for doc in snapshot.documents() {
-            files.insert(doc.path.clone(), doc.sha256.clone());
+            files.insert(doc.path.as_str().to_owned(), doc.sha256.clone());
             // The pack of a document declares its identity family. The notes family reads the
             // documents of the notes family.
             if doc.identity == IdentityFamily::Notes {
@@ -186,7 +186,7 @@ impl RebindInput {
                 let Some(key) = symbol_key(&sym.symbol) else {
                     continue;
                 };
-                let kind = entity_kind(&sym.kind);
+                let kind = entity_kind(sym.kind.name());
                 let (key, parent_key, child_name) = if kind == EntityKind::Parameter {
                     let Some(parent) = decl.parent.as_deref().and_then(symbol_key) else {
                         continue;
@@ -205,8 +205,8 @@ impl RebindInput {
                 items.push(Item {
                     key,
                     kind,
-                    symbol: Some(sym.symbol.clone()),
-                    path: doc.path.clone(),
+                    symbol: Some(sym.symbol.to_string()),
+                    path: doc.path.as_str().to_owned(),
                     name: sym.display_name.clone(),
                     container: join_container(&decl.container),
                     sig_digest: decl.sig_digest.clone(),
@@ -296,18 +296,24 @@ impl RebindInput {
             else {
                 continue;
             };
-            files.insert(doc.path.clone(), doc.sha256.clone());
+            files.insert(doc.path.as_str().to_owned(), doc.sha256.clone());
             let external_id = note
                 .external_id
                 .as_deref()
                 .filter(|id| counts.get(*id) == Some(&1));
-            let key = note_key(external_id, &doc.path);
+            let key = note_key(external_id, doc.path.as_str());
             items.push(Item {
                 key: key.clone(),
                 kind: EntityKind::Note,
-                symbol: Some(sym.symbol.clone()),
-                path: doc.path.clone(),
-                name: doc.path.rsplit('/').next().unwrap_or(&doc.path).to_owned(),
+                symbol: Some(sym.symbol.to_string()),
+                path: doc.path.as_str().to_owned(),
+                name: doc
+                    .path
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(doc.path.as_str())
+                    .to_owned(),
                 container: String::new(),
                 sig_digest: None,
                 body_digest: doc.sha256.clone(),
@@ -347,8 +353,8 @@ impl RebindInput {
                 items.push(Item {
                     key: String::new(),
                     kind,
-                    symbol: Some(sym.symbol.clone()),
-                    path: doc.path.clone(),
+                    symbol: Some(sym.symbol.to_string()),
+                    path: doc.path.as_str().to_owned(),
                     name,
                     container,
                     sig_digest: None,

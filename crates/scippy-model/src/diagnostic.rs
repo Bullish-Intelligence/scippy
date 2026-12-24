@@ -2,18 +2,35 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::loss::LossReason;
 
 /// How serious a diagnostic is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode, Serialize, Deserialize,
+)]
 pub enum Severity {
     Error,
     Warning,
     Info,
 }
 
+impl Severity {
+    /// The stable text of the severity: the name of the variant.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Error => "Error",
+            Self::Warning => "Warning",
+            Self::Info => "Info",
+        }
+    }
+}
+
 /// The pipeline stage that raised a diagnostic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode, Serialize, Deserialize,
+)]
 pub enum Stage {
     Discover,
     Parse,
@@ -22,6 +39,21 @@ pub enum Stage {
     Reconcile,
     Identity,
     Emit,
+}
+
+impl Stage {
+    /// The stable text of the stage: the name of the variant.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Discover => "Discover",
+            Self::Parse => "Parse",
+            Self::Extract => "Extract",
+            Self::Bind => "Bind",
+            Self::Reconcile => "Reconcile",
+            Self::Identity => "Identity",
+            Self::Emit => "Emit",
+        }
+    }
 }
 
 /// A non-fatal problem. The index can still be valid.
@@ -67,4 +99,35 @@ pub struct LostFile {
     pub reason: LossReason,
     /// The SHA-256 of the bytes that the run read, when it read them.
     pub sha256: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_codes_are_the_debug_text_and_the_text_form() {
+        for severity in [Severity::Error, Severity::Warning, Severity::Info] {
+            assert_eq!(severity.code(), format!("{severity:?}"));
+            assert_eq!(
+                serde_json::to_string(&severity).unwrap(),
+                format!("\"{}\"", severity.code())
+            );
+        }
+        for stage in [
+            Stage::Discover,
+            Stage::Parse,
+            Stage::Extract,
+            Stage::Bind,
+            Stage::Reconcile,
+            Stage::Identity,
+            Stage::Emit,
+        ] {
+            assert_eq!(stage.code(), format!("{stage:?}"));
+            assert_eq!(
+                serde_json::from_str::<Stage>(&format!("\"{}\"", stage.code())).unwrap(),
+                stage
+            );
+        }
+    }
 }

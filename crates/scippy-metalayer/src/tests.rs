@@ -3,18 +3,64 @@ use std::path::Path;
 use rusqlite::Connection;
 use scippy_core::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile,
-    AnalysisOccurrence, AnalysisReference, AnalysisResult, AnalysisSymbol, Candidates, InputLoss,
-    LossReason, ReferenceOutcome, ScippyError,
+    AnalysisOccurrence, AnalysisReference, AnalysisResult, AnalysisSymbol, Candidates, DeclKind,
+    InputLoss, LossReason, ProjectRelativePath, ReferenceOutcome, Role, ScippyError, Severity,
+    Stage, SymbolId, SymbolKind,
 };
 
 use crate::publish::sha256_hex;
 use crate::schema::{APPLICATION_ID, SCHEMA_VERSION};
 use crate::*;
 
+/// The symbol with this text. A test names a valid SCIP symbol.
+pub(crate) fn sym(text: &str) -> SymbolId {
+    SymbolId::parse(text).expect("a valid symbol")
+}
+
+/// The role with this code.
+pub(crate) fn role(code: &str) -> Role {
+    [
+        Role::Reference,
+        Role::Definition,
+        Role::Import,
+        Role::ReadAccess,
+    ]
+    .into_iter()
+    .find(|r| r.code() == code)
+    .expect("a known role")
+}
+
+/// The declaration kind with this code.
+pub(crate) fn decl_kind_of(code: &str) -> DeclKind {
+    [
+        DeclKind::Class,
+        DeclKind::Function,
+        DeclKind::Variable,
+        DeclKind::Field,
+        DeclKind::Module,
+    ]
+    .into_iter()
+    .find(|k| k.code() == code)
+    .expect("a known declaration kind")
+}
+
+/// The symbol kind with this name.
+pub(crate) fn kind_of(name: &str) -> SymbolKind {
+    SymbolKind::ALL
+        .into_iter()
+        .find(|k| k.name() == name)
+        .expect("a known symbol kind")
+}
+
+/// The document path with this text.
+pub(crate) fn path_of(text: &str) -> ProjectRelativePath {
+    ProjectRelativePath::new(text).expect("a valid path")
+}
+
 fn symbol(name: &str) -> AnalysisSymbol {
     AnalysisSymbol {
-        symbol: name.into(),
-        kind: "Function".into(),
+        symbol: sym(name),
+        kind: SymbolKind::Function,
         display_name: name.into(),
         implements: Vec::new(),
         references: Vec::new(),
@@ -26,14 +72,14 @@ fn occurrence(start: u32, end: u32, symbol: &str, role: &str) -> AnalysisOccurre
     AnalysisOccurrence {
         start,
         end,
-        symbol: symbol.into(),
-        role: role.into(),
+        symbol: sym(symbol),
+        role: self::role(role),
     }
 }
 
 fn document(path: &str, source: &str) -> AnalysisDocument {
     AnalysisDocument {
-        path: path.into(),
+        path: path_of(path),
         language: "Python".into(),
         pack: Some("python".into()),
         identity: scippy_core::IdentityFamily::Code,
@@ -158,25 +204,25 @@ fn count(layer: &Metalayer, table: &str) -> i64 {
 pub(crate) fn rich() -> AnalysisResult {
     let mut s = empty();
     let mut a = document("a.py", "def f(): pass\nf()\nlocal\nimp\n");
-    a.symbols = vec![symbol("g f()."), symbol("local 0")];
+    a.symbols = vec![symbol("g . . . f()."), symbol("local 0")];
     a.occurrences = vec![
-        occurrence(4, 5, "g f().", "definition"),
-        occurrence(14, 15, "g f().", "reference"),
+        occurrence(4, 5, "g . . . f().", "definition"),
+        occurrence(14, 15, "g . . . f().", "reference"),
         occurrence(16, 21, "local 0", "reference"),
-        occurrence(22, 25, "g ext.", "import"),
+        occurrence(22, 25, "g . . . ext.", "import"),
     ];
     let mut b = document("b.py", "x = 1\n");
     b.symbols = vec![symbol("local 0")];
     b.occurrences = vec![occurrence(0, 1, "local 0", "reference")];
     *s.documents_mut() = vec![a, b];
-    *s.external_symbols_mut() = vec![symbol("g ext.")];
-    let limited = reference("a.py", 30, 31, kept("g f().", KeptBound::Work));
+    *s.external_symbols_mut() = vec![symbol("g . . . ext.")];
+    let limited = reference("a.py", 30, 31, kept("g . . . f().", KeptBound::Work));
     *s.references_mut() = vec![
         // A write at the definition site resolves to its own declaration.
-        reference("a.py", 4, 5, resolved("g f().")),
-        reference("a.py", 14, 15, resolved("g f().")),
+        reference("a.py", 4, 5, resolved("g . . . f().")),
+        reference("a.py", 14, 15, resolved("g . . . f().")),
         reference("a.py", 16, 21, resolved("local 0")),
-        reference("a.py", 22, 25, resolved("g ext.")),
+        reference("a.py", 22, 25, resolved("g . . . ext.")),
         limited,
         reference("a.py", 40, 41, unresolved("no-path")),
         reference(
@@ -189,7 +235,10 @@ pub(crate) fn rich() -> AnalysisResult {
             "a.py",
             44,
             45,
-            ambiguous(&["g z.", "g ext.", "g z."], AmbiguityKind::Competing),
+            ambiguous(
+                &["g . . . z.", "g . . . ext.", "g . . . z."],
+                AmbiguityKind::Competing,
+            ),
         ),
         reference("b.py", 0, 1, resolved("local 0")),
     ];
@@ -220,8 +269,8 @@ fn the_relation_drops_local_targets_and_definition_sites() {
     assert_eq!(
         flat,
         vec![
-            ("a.py", "g ext.", RelationKind::Import, 1, 0),
-            ("a.py", "g f().", RelationKind::Use, 2, 1),
+            ("a.py", "g . . . ext.", RelationKind::Import, 1, 0),
+            ("a.py", "g . . . f().", RelationKind::Use, 2, 1),
         ]
     );
 }
@@ -231,18 +280,21 @@ fn the_relation_drops_local_targets_and_definition_sites() {
 fn union() -> AnalysisResult {
     let mut s = empty();
     let mut a = document("a.py", "e.items\n");
-    a.symbols = vec![symbol("g A#items."), symbol("g B#items.")];
+    a.symbols = vec![symbol("g . . . A#items."), symbol("g . . . B#items.")];
     a.occurrences = vec![
         // The order of the occurrences does not matter. The store sorts them by symbol.
-        occurrence(2, 7, "g B#items.", "reference"),
-        occurrence(2, 7, "g A#items.", "reference"),
+        occurrence(2, 7, "g . . . B#items.", "reference"),
+        occurrence(2, 7, "g . . . A#items.", "reference"),
     ];
     *s.documents_mut() = vec![a];
     *s.references_mut() = vec![reference(
         "a.py",
         2,
         7,
-        ambiguous(&["g A#items.", "g B#items."], AmbiguityKind::Union),
+        ambiguous(
+            &["g . . . A#items.", "g . . . B#items."],
+            AmbiguityKind::Union,
+        ),
     )];
     s
 }
@@ -264,8 +316,8 @@ fn a_union_stores_one_occurrence_for_each_candidate_and_one_ambiguous_reference(
     assert_eq!(
         at_range,
         vec![
-            ("g A#items.".to_owned(), OccurrenceRole::Reference),
-            ("g B#items.".to_owned(), OccurrenceRole::Reference)
+            ("g . . . A#items.".to_owned(), OccurrenceRole::Reference),
+            ("g . . . B#items.".to_owned(), OccurrenceRole::Reference)
         ]
     );
     // The reference at the range is one row with both candidates.
@@ -274,8 +326,8 @@ fn a_union_stores_one_occurrence_for_each_candidate_and_one_ambiguous_reference(
         reference.outcome,
         StoredOutcome::Ambiguous {
             candidates: Candidates::new(vec![
-                SymbolRef::global("g A#items."),
-                SymbolRef::global("g B#items.")
+                SymbolRef::global("g . . . A#items."),
+                SymbolRef::global("g . . . B#items.")
             ])
             .unwrap(),
             kind: AmbiguityKind::Union,
@@ -283,14 +335,14 @@ fn a_union_stores_one_occurrence_for_each_candidate_and_one_ambiguous_reference(
         }
     );
     // Find references: the site is listed for each candidate, and for no other symbol.
-    for name in ["g A#items.", "g B#items."] {
+    for name in ["g . . . A#items.", "g . . . B#items."] {
         let sites = view
             .ambiguous_with("a.py", &SymbolRef::global(name))
             .unwrap();
         assert_eq!(sites.iter().map(|r| r.span).collect::<Vec<_>>(), [(2, 7)]);
     }
     assert!(
-        view.ambiguous_with("a.py", &SymbolRef::global("g C#items."))
+        view.ambiguous_with("a.py", &SymbolRef::global("g . . . C#items."))
             .unwrap()
             .is_empty()
     );
@@ -304,7 +356,9 @@ fn a_limited_reference_counts_and_shows_in_the_relation_and_its_supports() {
     let mut layer = layer(dir.path());
     publish(&mut layer, &rich());
     let view = layer.view().unwrap().unwrap();
-    let supports = view.supports("a.py", &SymbolRef::global("g f().")).unwrap();
+    let supports = view
+        .supports("a.py", &SymbolRef::global("g . . . f()."))
+        .unwrap();
     assert_eq!(
         supports
             .iter()
@@ -391,8 +445,8 @@ fn the_rows_equal_the_snapshot_and_hold_no_dangling_key() {
         candidates[0].outcome,
         StoredOutcome::Ambiguous {
             candidates: Candidates::new(vec![
-                SymbolRef::global("g ext."),
-                SymbolRef::global("g z.")
+                SymbolRef::global("g . . . ext."),
+                SymbolRef::global("g . . . z.")
             ])
             .unwrap(),
             kind: AmbiguityKind::Competing,
@@ -407,17 +461,17 @@ fn a_declaration_edge_keeps_its_source_and_target() {
     let mut layer = layer(dir.path());
     let mut s = empty();
     let mut a = document("a.py", "class B: pass\nclass C(B): pass\n");
-    let mut child = symbol("g C#m().");
-    child.implements = vec!["g B#m().".into()];
-    child.references = vec!["g alias.".into()];
-    a.symbols = vec![symbol("g B#m()."), child, symbol("g alias.")];
+    let mut child = symbol("g . . . C#m().");
+    child.implements = vec![sym("g . . . B#m().")];
+    child.references = vec![sym("g . . . alias.")];
+    a.symbols = vec![symbol("g . . . B#m()."), child, symbol("g . . . alias.")];
     *s.documents_mut() = vec![a];
     publish(&mut layer, &s);
     let view = layer.view().unwrap().unwrap();
     let edges = view.edges(Some(EdgeKind::Override)).unwrap();
     assert_eq!(edges.len(), 1);
-    assert_eq!(edges[0].source, Some(SymbolRef::global("g C#m().")));
-    assert_eq!(edges[0].target, Some(SymbolRef::global("g B#m().")));
+    assert_eq!(edges[0].source, Some(SymbolRef::global("g . . . C#m().")));
+    assert_eq!(edges[0].target, Some(SymbolRef::global("g . . . B#m().")));
     assert_eq!(view.edges(Some(EdgeKind::Alias)).unwrap().len(), 1);
     assert_eq!(view.edges(None).unwrap().len(), 2);
 }
@@ -429,16 +483,16 @@ fn diagnostics_keep_their_codes_and_spans() {
     let mut s = snapshot("t");
     *s.diagnostics_mut() = vec![
         AnalysisDiagnostic {
-            severity: "Warning".into(),
-            stage: "Parse".into(),
+            severity: Severity::Warning,
+            stage: Stage::Parse,
             file: Some("a.py".into()),
             range: Some((1, 2)),
             code: "repaired-syntax".into(),
             message: "m".into(),
         },
         AnalysisDiagnostic {
-            severity: "Info".into(),
-            stage: "Discover".into(),
+            severity: Severity::Info,
+            stage: Stage::Discover,
             file: None,
             range: None,
             code: "other".into(),
@@ -577,7 +631,8 @@ fn an_unordered_reference_makes_the_analysis_inexact_and_a_competing_one_does_no
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let both = |unordered: bool| ReferenceOutcome::Ambiguous {
-        candidates: Candidates::new(vec!["g A#m().".into(), "g B#m().".into()]).unwrap(),
+        candidates: Candidates::new(vec!["g . . . A#m().".into(), "g . . . B#m().".into()])
+            .unwrap(),
         kind: AmbiguityKind::Competing,
         unordered,
     };
@@ -613,8 +668,8 @@ fn a_lost_file_keeps_the_facts_of_its_document() {
     let mut note = document("note.md", "");
     note.language = "Markdown".into();
     note.pack = Some("loci".into());
-    note.symbols = vec![symbol("g note.")];
-    note.occurrences = vec![occurrence(0, 0, "g note.", "definition")];
+    note.symbols = vec![symbol("g . . . note.")];
+    note.occurrences = vec![occurrence(0, 0, "g . . . note.", "definition")];
     *s.documents_mut() = vec![note];
     let mut row = lost("note.md", "invalid-utf8");
     row.pack = Some("loci".into());
@@ -1069,12 +1124,12 @@ fn note(path: &str) -> AnalysisDocument {
     d.language = "Markdown".into();
     d.pack = Some("loci".into());
     d.symbols = vec![
-        symbol(&format!("g {path}/")),
-        symbol(&format!("g {path}/Heading.")),
+        symbol(&format!("g . . . {path}/")),
+        symbol(&format!("g . . . {path}/Heading.")),
     ];
     d.occurrences = vec![
-        occurrence(0, 0, &format!("g {path}/"), "definition"),
-        occurrence(0, 9, &format!("g {path}/Heading."), "definition"),
+        occurrence(0, 0, &format!("g . . . {path}/"), "definition"),
+        occurrence(0, 9, &format!("g . . . {path}/Heading."), "definition"),
     ];
     d
 }
@@ -1093,28 +1148,31 @@ fn link(span: (u32, u32), state: &str, anchor_state: &str) -> AnalysisEdge {
 pub(crate) fn vault() -> AnalysisResult {
     let mut s = empty();
     let mut src = note("src.md");
-    src.occurrences = vec![occurrence(0, 0, "g src.md/", "definition")];
-    src.symbols = vec![symbol("g src.md/")];
+    src.occurrences = vec![occurrence(0, 0, "g . . . src.md/", "definition")];
+    src.symbols = vec![symbol("g . . . src.md/")];
     *s.documents_mut() = vec![src, note("t.md"), note("u.md")];
     let reference = |start, end, outcome| reference("src.md", start, end, outcome);
     *s.references_mut() = vec![
         // [[t#Heading]] at 10..22: the target part and the anchor part have a reference each.
-        reference(12, 13, resolved("g t.md/")),
-        reference(14, 21, resolved("g t.md/Heading.")),
+        reference(12, 13, resolved("g . . . t.md/")),
+        reference(14, 21, resolved("g . . . t.md/Heading.")),
         // [[t#Nope]] at 30..40: the anchor is missing. One reference over the whole link.
-        reference(30, 40, resolved("g t.md/")),
+        reference(30, 40, resolved("g . . . t.md/")),
         // ![[u]] at 50..56: an embed with the read role.
-        reference(50, 56, resolved("g u.md/")),
+        reference(50, 56, resolved("g . . . u.md/")),
         // [[both]] at 60..68: two candidates.
         reference(
             60,
             68,
-            ambiguous(&["g u.md/", "g t.md/"], AmbiguityKind::Competing),
+            ambiguous(
+                &["g . . . u.md/", "g . . . t.md/"],
+                AmbiguityKind::Competing,
+            ),
         ),
         // [[nothing]] at 70..80: no target.
         reference(70, 80, unresolved("no-declaration")),
         // [[#Own]] at 90..96: the anchor reference only.
-        reference(91, 95, resolved("g src.md/Own.")),
+        reference(91, 95, resolved("g . . . src.md/Own.")),
     ];
     let mut anchored = link((10, 22), "resolved", "resolved");
     anchored.reference_span = Some((12, 13));
@@ -1167,10 +1225,10 @@ fn a_link_edge_keeps_its_state_and_anchor_state() {
     );
     assert_eq!(edges[0].link_kind.as_deref(), Some("wikilink"));
     assert_eq!(edges[0].label.as_deref(), Some("label"));
-    assert_eq!(edges[0].target, Some(SymbolRef::global("g t.md/")));
+    assert_eq!(edges[0].target, Some(SymbolRef::global("g . . . t.md/")));
     let embeds = view.edges(Some(EdgeKind::Embed)).unwrap();
     assert_eq!(embeds.len(), 1);
-    assert_eq!(embeds[0].target, Some(SymbolRef::global("g u.md/")));
+    assert_eq!(embeds[0].target, Some(SymbolRef::global("g . . . u.md/")));
 }
 
 #[test]
@@ -1183,7 +1241,10 @@ fn an_ambiguous_link_has_its_candidates() {
     let ambiguous = edges.iter().find(|e| e.span == Some((60, 68))).unwrap();
     assert_eq!(
         ambiguous.candidates,
-        vec![SymbolRef::global("g t.md/"), SymbolRef::global("g u.md/")]
+        vec![
+            SymbolRef::global("g . . . t.md/"),
+            SymbolRef::global("g . . . u.md/")
+        ]
     );
     assert!(edges[0].candidates.is_empty());
 }
@@ -1202,10 +1263,10 @@ fn a_link_with_an_anchor_gives_one_edge_and_two_supports() {
         .collect();
     assert_eq!(anchored.len(), 1);
     let note = view
-        .supports("src.md", &SymbolRef::global("g t.md/"))
+        .supports("src.md", &SymbolRef::global("g . . . t.md/"))
         .unwrap();
     let heading = view
-        .supports("src.md", &SymbolRef::global("g t.md/Heading."))
+        .supports("src.md", &SymbolRef::global("g . . . t.md/Heading."))
         .unwrap();
     assert_eq!(note.len(), 2);
     assert_eq!(note[0].span, (12, 13));
@@ -1218,7 +1279,7 @@ fn a_link_with_an_anchor_gives_one_edge_and_two_supports() {
     );
     // The embed is an embed support.
     let embed = view
-        .supports("src.md", &SymbolRef::global("g u.md/"))
+        .supports("src.md", &SymbolRef::global("g . . . u.md/"))
         .unwrap();
     assert_eq!(embed[0].kind, RelationKind::Embed);
     // The relation counts by kind.
@@ -1231,7 +1292,7 @@ fn a_link_with_an_anchor_gives_one_edge_and_two_supports() {
         .unwrap();
     let t = rows
         .iter()
-        .find(|r| r.target.symbol.symbol == "g t.md/")
+        .find(|r| r.target.symbol.symbol == "g . . . t.md/")
         .unwrap();
     assert_eq!(t.supports, 2);
 }
@@ -1246,7 +1307,7 @@ fn the_import_edge_follows_the_import_reference() {
     assert_eq!(imports.len(), 1);
     assert_eq!(imports[0].path, "a.py");
     assert_eq!(imports[0].span, Some((22, 25)));
-    assert_eq!(imports[0].target, Some(SymbolRef::global("g ext.")));
+    assert_eq!(imports[0].target, Some(SymbolRef::global("g . . . ext.")));
     assert_eq!(imports[0].source, None);
 }
 
@@ -1259,15 +1320,19 @@ fn an_inheritance_edge_keeps_the_class_and_the_supertype() {
         "a.py",
         "class A: pass\nclass B: pass\nclass C(A, B): pass\n",
     );
-    a.symbols = vec![symbol("g A#"), symbol("g B#"), symbol("g C#")];
+    a.symbols = vec![
+        symbol("g . . . A#"),
+        symbol("g . . . B#"),
+        symbol("g . . . C#"),
+    ];
     *s.documents_mut() = vec![a];
     *s.references_mut() = vec![
-        reference("a.py", 36, 37, resolved("g A#")),
-        reference("a.py", 39, 40, resolved("g B#")),
+        reference("a.py", 36, 37, resolved("g . . . A#")),
+        reference("a.py", 39, 40, resolved("g . . . B#")),
     ];
     for (span, _) in [((36, 37), "A"), ((39, 40), "B")] {
         let mut e = edge("inheritance", "a.py", span);
-        e.source = Some("g C#".into());
+        e.source = Some("g . . . C#".into());
         s.edges_mut().push(e);
     }
     publish(&mut layer, &s);
@@ -1286,8 +1351,16 @@ fn an_inheritance_edge_keeps_the_class_and_the_supertype() {
     assert_eq!(
         flat,
         vec![
-            ("g C#".to_string(), "g A#".to_string(), Some((36, 37))),
-            ("g C#".to_string(), "g B#".to_string(), Some((39, 40))),
+            (
+                "g . . . C#".to_string(),
+                "g . . . A#".to_string(),
+                Some((36, 37))
+            ),
+            (
+                "g . . . C#".to_string(),
+                "g . . . B#".to_string(),
+                Some((39, 40))
+            ),
         ]
     );
 }
@@ -1441,7 +1514,10 @@ fn a_stored_invalid_outcome_is_rejected_on_read() {
         "a.py",
         20,
         21,
-        ambiguous(&["g A#m().", "g B#m()."], AmbiguityKind::Competing),
+        ambiguous(
+            &["g . . . A#m().", "g . . . B#m()."],
+            AmbiguityKind::Competing,
+        ),
     ));
     publish(&mut layer, &s);
     // The schema allows `failed` in `limited`. The reader refuses it on a resolved reference.
@@ -1872,25 +1948,25 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
         ("occurrence", |s| {
             s.documents_mut()[0]
                 .occurrences
-                .push(occurrence(0, 1, "g a.", "reference"))
+                .push(occurrence(0, 1, "g . . . a.", "reference"))
         }),
         ("declared symbol", |s| {
-            s.documents_mut()[0].symbols.push(symbol("g f()."))
+            s.documents_mut()[0].symbols.push(symbol("g . . . f()."))
         }),
         ("symbol kind", |s| {
-            let mut declared = symbol("g f().");
-            declared.kind = "Class".into();
+            let mut declared = symbol("g . . . f().");
+            declared.kind = SymbolKind::Class;
             s.documents_mut()[0].symbols.push(declared);
         }),
         ("symbol edge", |s| {
-            let mut declared = symbol("g f().");
-            declared.implements = vec!["g base.".into()];
+            let mut declared = symbol("g . . . f().");
+            declared.implements = vec![sym("g . . . base.")];
             s.documents_mut()[0].symbols.push(declared);
         }),
         ("site", |s| {
             s.documents_mut()[0].sites.push(scippy_core::AnalysisSite {
-                symbol: "g f().".into(),
-                kind: "function".into(),
+                symbol: sym("g . . . f()."),
+                kind: DeclKind::Function,
                 name: "f".into(),
                 anchor: (0, 1),
                 extent: (0, 5),
@@ -1917,12 +1993,12 @@ fn any_change_of_what_a_publish_writes_publishes_again() {
         }),
         ("edge", |s| s.edges_mut().push(edge("link", "a.py", (0, 1)))),
         ("external symbol", |s| {
-            s.external_symbols_mut().push(symbol("g ext."))
+            s.external_symbols_mut().push(symbol("g . . . ext."))
         }),
         ("diagnostic", |s| {
             s.diagnostics_mut().push(AnalysisDiagnostic {
-                severity: "Warning".into(),
-                stage: "Discover".into(),
+                severity: Severity::Warning,
+                stage: Stage::Discover,
                 file: None,
                 range: None,
                 code: "some-code".into(),
@@ -1987,8 +2063,12 @@ fn a_change_of_only_the_scip_bytes_publishes_again() {
 /// Two snapshots that differ only in the ambiguity kind of one reference.
 fn ambiguity_snapshot(kind: AmbiguityKind) -> AnalysisResult {
     let mut s = snapshot("a");
-    s.references_mut()
-        .push(reference("a.py", 2, 3, ambiguous(&["g a.", "g b."], kind)));
+    s.references_mut().push(reference(
+        "a.py",
+        2,
+        3,
+        ambiguous(&["g . . . a.", "g . . . b."], kind),
+    ));
     s
 }
 
@@ -2024,7 +2104,7 @@ fn the_database_requires_the_ambiguity_for_ambiguous_rows_only() {
     let mut layer = layer(dir.path());
     let mut s = ambiguity_snapshot(AmbiguityKind::Competing);
     s.references_mut()
-        .push(reference("a.py", 4, 5, resolved("g a.")));
+        .push(reference("a.py", 4, 5, resolved("g . . . a.")));
     s.references_mut()
         .push(reference("a.py", 6, 7, unresolved("no-path")));
     publish(&mut layer, &s);
@@ -2065,7 +2145,7 @@ fn a_change_that_the_facts_do_not_hold_still_skips() {
     let dir = tempfile::tempdir().unwrap();
     let mut layer = layer(dir.path());
     let mut s = snapshot("a");
-    s.documents_mut()[0].symbols = vec![symbol("g f().")];
+    s.documents_mut()[0].symbols = vec![symbol("g . . . f().")];
     let first = publish_strict(&mut layer, &s, false);
     s.documents_mut()[0].symbols[0].decl = Some(scippy_core::DeclRecord::default());
     let again = publish_strict(&mut layer, &s, false);
@@ -2150,7 +2230,7 @@ fn a_publish_keeps_every_index_and_a_failed_publish_rolls_the_indexes_back() {
     // A reference in an unknown file fails the publish after the indexes went.
     let mut bad = rich();
     bad.references_mut()
-        .push(reference("none.py", 0, 1, resolved("g f().")));
+        .push(reference("none.py", 0, 1, resolved("g . . . f().")));
     assert!(layer.publish(&bad, &PublishOptions::default()).is_err());
     assert_eq!(index_names(&layer), fresh);
     assert_eq!(count(&layer, "revision"), 1);
@@ -2448,7 +2528,7 @@ fn a_publish_takes_its_scip_bytes_from_the_result() {
     let mut other = snapshot("t");
     other.documents_mut()[0]
         .occurrences
-        .push(occurrence(0, 1, "g p.a.", "reference"));
+        .push(occurrence(0, 1, "g . . . p.a.", "reference"));
     let other_bytes = other.scip_bytes().unwrap().to_vec();
     assert_ne!(other_bytes, bytes);
     layer.publish(&other, &PublishOptions::default()).unwrap();

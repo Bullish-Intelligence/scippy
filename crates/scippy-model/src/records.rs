@@ -6,12 +6,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::bound::{Bound, KeptBound};
 use crate::candidates::Candidates;
-use crate::kind::ReferenceKind;
+use crate::diagnostic::{Severity, Stage};
+use crate::kind::{DeclKind, ReferenceKind, Role};
+use crate::path::ProjectRelativePath;
+use crate::symbol::{SymbolId, SymbolKind};
 
 /// A document and its indexed occurrences.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisDocument {
-    pub path: String,
+    pub path: ProjectRelativePath,
     pub language: String,
     /// The id of the language pack that indexed the file. It is `None` for a stub document.
     #[serde(default)]
@@ -47,11 +50,12 @@ pub struct AnalysisDocument {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisSite {
     /// The SCIP symbol that the site binds.
-    pub symbol: String,
-    /// The kind of the declaration at the site, in lower snake case. See `DeclKind::code`.
+    pub symbol: SymbolId,
+    /// The kind of the declaration at the site. Its text form is lower snake case: see
+    /// `DeclKind::code`.
     /// It describes the syntax of the site: an assignment site of a method symbol is a
     /// `variable` or a `field`.
-    pub kind: String,
+    pub kind: DeclKind,
     /// The display name of the symbol.
     pub name: String,
     /// The span of the declared identifier. The module has an empty span at its start.
@@ -70,18 +74,18 @@ pub struct AnalysisSite {
 pub struct AnalysisOccurrence {
     pub start: u32,
     pub end: u32,
-    pub symbol: String,
-    pub role: String,
+    pub symbol: SymbolId,
+    pub role: Role,
 }
 
 /// Information about a declared symbol.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisSymbol {
-    pub symbol: String,
-    pub kind: String,
+    pub symbol: SymbolId,
+    pub kind: SymbolKind,
     pub display_name: String,
-    pub implements: Vec<String>,
-    pub references: Vec<String>,
+    pub implements: Vec<SymbolId>,
+    pub references: Vec<SymbolId>,
     /// The facts that the identity store needs. It is `Some` for a global declaration and for
     /// a parameter of a global function or method. It is `None` for any other symbol.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,8 +162,8 @@ pub struct OutlineRecord {
 /// A diagnostic with its machine-readable code and source range.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisDiagnostic {
-    pub severity: String,
-    pub stage: String,
+    pub severity: Severity,
+    pub stage: Stage,
     pub file: Option<String>,
     pub range: Option<(u32, u32)>,
     pub code: String,

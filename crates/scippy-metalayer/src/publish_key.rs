@@ -7,6 +7,7 @@
 use scippy_core::{
     AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput, AnalysisParts,
     AnalysisReference, AnalysisResult, AnalysisSymbol, InputLoss, LossScope, ReferenceOutcome,
+    SymbolId,
 };
 use sha2::{Digest, Sha256};
 
@@ -65,6 +66,13 @@ impl Fields {
         }
     }
 
+    pub(crate) fn symbols(&mut self, values: &[SymbolId]) {
+        self.number(values.len() as u64);
+        for value in values {
+            self.text(value);
+        }
+    }
+
     /// A symbol record. The key leaves out `decl`: the identity store reads it, and the
     /// facts do not.
     pub(crate) fn symbol(&mut self, symbol: &AnalysisSymbol) {
@@ -77,10 +85,10 @@ impl Fields {
             decl: _,
         } = symbol;
         self.text(symbol);
-        self.text(kind);
+        self.text(kind.name());
         self.text(display_name);
-        self.list(implements);
-        self.list(references);
+        self.symbols(implements);
+        self.symbols(references);
     }
 
     /// A document. The key holds the size of the source and its hash, not the text.
@@ -98,7 +106,7 @@ impl Fields {
             symbols,
             sites,
         } = document;
-        self.text(path);
+        self.text(path.as_str());
         self.text(language);
         self.maybe(pack.as_deref());
         self.maybe(real_path.as_deref());
@@ -116,7 +124,7 @@ impl Fields {
             self.number(u64::from(*start));
             self.number(u64::from(*end));
             self.text(symbol);
-            self.text(role);
+            self.text(role.code());
         }
         self.number(symbols.len() as u64);
         for symbol in symbols {
@@ -134,7 +142,7 @@ impl Fields {
                 container,
             } = site;
             self.text(symbol);
-            self.text(kind);
+            self.text(kind.code());
             self.text(name);
             self.span(Some(*anchor));
             self.span(Some(*extent));
@@ -233,8 +241,8 @@ impl Fields {
             code,
             message,
         } = diagnostic;
-        self.text(severity);
-        self.text(stage);
+        self.text(severity.code());
+        self.text(stage.code());
         self.maybe(file.as_deref());
         self.span(*range);
         self.text(code);

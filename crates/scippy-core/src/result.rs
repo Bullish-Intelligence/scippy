@@ -15,8 +15,7 @@ use std::sync::OnceLock;
 
 use scippy_model::{
     AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisOccurrence, AnalysisReference, AnalysisSymbol, InputLoss, ProjectRelativePath, Role,
-    SymbolId, SymbolKind, input_complete, sha256_hex,
+    AnalysisOccurrence, AnalysisReference, AnalysisSymbol, InputLoss, input_complete, sha256_hex,
 };
 
 use crate::emit::{self, Document, Occurrence, ScipInput, SymbolInfo};
@@ -127,7 +126,7 @@ impl AnalysisResult {
                 let stub = d.language.is_empty();
                 let file = context.files.get(d.path.as_str());
                 AnalysisDocument {
-                    path: d.path.as_str().to_owned(),
+                    path: d.path.clone(),
                     language: d.language.clone(),
                     pack: file.map(|f| f.0.clone()),
                     identity: context
@@ -147,8 +146,8 @@ impl AnalysisResult {
                         .map(|o| AnalysisOccurrence {
                             start: o.start_byte,
                             end: o.end_byte,
-                            symbol: o.symbol.as_str().to_owned(),
-                            role: o.role.code().to_owned(),
+                            symbol: o.symbol.clone(),
+                            role: o.role,
                         })
                         .collect(),
                     symbols: d.symbols.iter().map(symbol_info).collect(),
@@ -185,8 +184,8 @@ impl AnalysisResult {
             .diagnostics
             .iter()
             .map(|d| AnalysisDiagnostic {
-                severity: format!("{:?}", d.severity),
-                stage: format!("{:?}", d.stage),
+                severity: d.severity,
+                stage: d.stage,
                 file: d.file.clone(),
                 range: d.range,
                 code: d.code.to_owned(),
@@ -384,26 +383,16 @@ impl AnalysisResult {
     pub fn encode_scip(&self) -> Result<Vec<u8>, ScippyError> {
         #[cfg(any(test, feature = "test-support"))]
         support::count_encode(&self.project_root);
-        emit::encode(self.scip_input()?)
+        emit::encode(self.scip_input())
     }
 
     /// The input of the SCIP encoder.
-    pub(crate) fn scip_input(&self) -> Result<ScipInput, ScippyError> {
-        let documents = self
-            .documents
-            .iter()
-            .map(document_input)
-            .collect::<Result<Vec<_>, _>>()?;
-        let external_symbols = self
-            .external_symbols
-            .iter()
-            .map(symbol_input)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ScipInput {
+    pub(crate) fn scip_input(&self) -> ScipInput {
+        ScipInput {
             project_root: self.project_root.clone(),
-            documents,
-            external_symbols,
-        })
+            documents: self.documents.iter().map(document_input).collect(),
+            external_symbols: self.external_symbols.iter().map(symbol_input).collect(),
+        }
     }
 }
 
@@ -447,59 +436,37 @@ impl PartialEq for AnalysisResult {
 
 impl Eq for AnalysisResult {}
 
-fn document_input(d: &AnalysisDocument) -> Result<Document, ScippyError> {
-    let occurrences = d
-        .occurrences
-        .iter()
-        .map(|o| {
-            let role = Role::from_code(&o.role).ok_or_else(|| {
-                ScippyError::Serialize(format!(
-                    "unknown occurrence role {:?} in {}",
-                    o.role, d.path
-                ))
-            })?;
-            Ok(Occurrence {
-                start_byte: o.start,
-                end_byte: o.end,
-                symbol: SymbolId::from_text(&o.symbol),
-                role,
-            })
-        })
-        .collect::<Result<Vec<_>, ScippyError>>()?;
-    Ok(Document {
-        path: ProjectRelativePath::new(&d.path)?,
+/// The encoder document of a result document. It copies typed values and checks nothing: the
+/// types hold the proof.
+fn document_input(d: &AnalysisDocument) -> Document {
+    Document {
+        path: d.path.clone(),
         language: d.language.clone(),
         source: d.source.clone(),
-        occurrences,
-        symbols: d
-            .symbols
+        occurrences: d
+            .occurrences
             .iter()
-            .map(symbol_input)
-            .collect::<Result<_, _>>()?,
+            .map(|o| Occurrence {
+                start_byte: o.start,
+                end_byte: o.end,
+                symbol: o.symbol.clone(),
+                role: o.role,
+            })
+            .collect(),
+        symbols: d.symbols.iter().map(symbol_input).collect(),
         sites: Vec::new(),
-    })
+    }
 }
 
-fn symbol_input(s: &AnalysisSymbol) -> Result<SymbolInfo, ScippyError> {
-    let kind = SymbolKind::from_name(&s.kind).ok_or_else(|| {
-        ScippyError::Serialize(format!("unknown symbol kind {:?} of {}", s.kind, s.symbol))
-    })?;
-    Ok(SymbolInfo {
-        symbol: SymbolId::from_text(&s.symbol),
-        kind,
+fn symbol_input(s: &AnalysisSymbol) -> SymbolInfo {
+    SymbolInfo {
+        symbol: s.symbol.clone(),
+        kind: s.kind,
         display_name: s.display_name.clone(),
-        implements: s
-            .implements
-            .iter()
-            .map(|t| SymbolId::from_text(t))
-            .collect(),
-        references: s
-            .references
-            .iter()
-            .map(|t| SymbolId::from_text(t))
-            .collect(),
+        implements: s.implements.clone(),
+        references: s.references.clone(),
         decl: s.decl.clone(),
-    })
+    }
 }
 
 /// Seams for tests. A product build leaves them out.

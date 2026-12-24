@@ -17,6 +17,30 @@ impl fmt::Display for PathError {
 
 impl std::error::Error for PathError {}
 
+impl fmt::Display for ProjectRelativePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for ProjectRelativePath {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for ProjectRelativePath {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<String> for ProjectRelativePath {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
 /// A canonical document path: UTF-8, `/` separators, no empty, `.` or `..` segment.
 #[derive(
     Clone,

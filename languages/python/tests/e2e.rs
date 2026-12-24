@@ -1739,7 +1739,7 @@ fn manifest_view(workspace: &PreparedWorkspace) -> (Option<String>, Vec<String>)
         .documents()
         .iter()
         .filter(|d| d.path == "mod.py")
-        .flat_map(|d| d.symbols.iter().map(|s| s.symbol.clone()))
+        .flat_map(|d| d.symbols.iter().map(|s| s.symbol.to_string()))
         .collect();
     (hash, symbols)
 }

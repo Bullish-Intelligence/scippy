@@ -538,24 +538,6 @@ mod tests {
         write_scip(output, &encode(index)?)
     }
 
-    #[test]
-    fn kind_names_and_role_codes_round_trip() {
-        for kind in SymbolKind::ALL {
-            assert_eq!(SymbolKind::from_name(kind.name()), Some(kind));
-            assert_eq!(kind.name(), format!("{kind:?}"));
-        }
-        assert_eq!(SymbolKind::from_name("Nope"), None);
-        for role in [
-            Role::Reference,
-            Role::Definition,
-            Role::Import,
-            Role::ReadAccess,
-        ] {
-            assert_eq!(Role::from_code(role.code()), Some(role));
-        }
-        assert_eq!(Role::from_code("nope"), None);
-    }
-
     fn parse(bytes: &[u8]) -> Index {
         Index::parse_from_bytes(bytes).unwrap()
     }

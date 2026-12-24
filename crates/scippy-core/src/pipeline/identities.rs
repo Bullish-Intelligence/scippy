@@ -96,8 +96,8 @@ pub(super) fn sites(declared: &[Declared]) -> Vec<AnalysisSite> {
     kept.iter()
         .zip(containers)
         .map(|(d, container)| AnalysisSite {
-            symbol: d.symbol.as_str().to_owned(),
-            kind: d.fact.kind.code().to_owned(),
+            symbol: d.symbol.clone(),
+            kind: d.fact.kind,
             name: d.display_name.clone(),
             anchor: (d.fact.anchor.start_byte, d.fact.anchor.end_byte),
             extent: d.fact.summary,

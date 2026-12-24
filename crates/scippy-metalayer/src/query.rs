@@ -334,7 +334,7 @@ mod explain_tests {
         assert_eq!(
             at.outcome,
             StoredOutcome::Resolved {
-                target: SymbolRef::global("g f()."),
+                target: SymbolRef::global("g . . . f()."),
                 limit: None
             }
         );
@@ -342,17 +342,17 @@ mod explain_tests {
         assert!(view.references_at("b.py", (14, 15)).unwrap().is_none());
 
         let ambiguous = view
-            .ambiguous_with("a.py", &SymbolRef::global("g ext."))
+            .ambiguous_with("a.py", &SymbolRef::global("g . . . ext."))
             .unwrap();
         assert_eq!(ambiguous.len(), 1);
         assert_eq!(ambiguous[0].span, (44, 45));
         assert!(
-            view.ambiguous_with("a.py", &SymbolRef::global("g f()."))
+            view.ambiguous_with("a.py", &SymbolRef::global("g . . . f()."))
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            view.ambiguous_with("b.py", &SymbolRef::global("g ext."))
+            view.ambiguous_with("b.py", &SymbolRef::global("g . . . ext."))
                 .unwrap()
                 .is_empty()
         );
@@ -615,12 +615,15 @@ mod relation_tests {
             })
             .unwrap();
         let anchored = links.iter().find(|e| e.span == Some((10, 22))).unwrap();
-        assert_eq!(anchored.anchor, Some(SymbolRef::global("g t.md/Heading.")));
+        assert_eq!(
+            anchored.anchor,
+            Some(SymbolRef::global("g . . . t.md/Heading."))
+        );
         let missing_anchor = links.iter().find(|e| e.span == Some((30, 40))).unwrap();
         assert_eq!(missing_anchor.anchor, None);
         let to_u = view
             .edges_where(&EdgeQuery {
-                target: Some(SymbolRef::global("g u.md/")),
+                target: Some(SymbolRef::global("g . . . u.md/")),
                 ..Default::default()
             })
             .unwrap();
@@ -679,11 +682,17 @@ mod tests {
         assert_eq!(file.real_path, None);
         assert!(view.file("nope.py").unwrap().is_none());
 
-        let defined = view.symbol(&SymbolRef::global("g f().")).unwrap().unwrap();
+        let defined = view
+            .symbol(&SymbolRef::global("g . . . f()."))
+            .unwrap()
+            .unwrap();
         assert_eq!(defined.kind, "Function");
         assert_eq!(defined.defined_in.as_deref(), Some("a.py"));
         assert!(!defined.external);
-        let external = view.symbol(&SymbolRef::global("g ext.")).unwrap().unwrap();
+        let external = view
+            .symbol(&SymbolRef::global("g . . . ext."))
+            .unwrap()
+            .unwrap();
         assert!(external.external);
         assert_eq!(external.defined_in, None);
         let local = view
@@ -692,7 +701,7 @@ mod tests {
             .unwrap();
         assert_eq!(local.defined_in.as_deref(), Some("b.py"));
         assert!(
-            view.symbol(&SymbolRef::global("g none."))
+            view.symbol(&SymbolRef::global("g . . . none."))
                 .unwrap()
                 .is_none()
         );
