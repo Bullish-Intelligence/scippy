@@ -1,0 +1,38 @@
+; Declarations and plain references.
+; `@definition.<kind>` marks the whole declaration, and `@name` marks its identifier.
+
+(function_definition name: (identifier) @name body: (_) @body) @definition.function
+(class_definition name: (identifier) @name body: (_) @body) @definition.class
+
+; Names that code binds: assignment, loop, with, except, walrus.
+(pattern/identifier) @name @definition.variable
+(named_expression name: (identifier) @name @definition.variable)
+(as_pattern alias: (as_pattern_target (identifier) @name @definition.variable))
+(splat_pattern (identifier) @name @definition.variable)
+(pattern/list_splat_pattern (identifier) @name @definition.variable)
+
+; Type parameters: class C[T], def f[T](), type A[T] = ...
+(class_definition type_parameters: (type_parameter
+  (type [(identifier) @name (constrained_type . (type (identifier) @name)) (splat_type (identifier) @name)]) @definition.type_parameter)) @visible
+(function_definition type_parameters: (type_parameter
+  (type [(identifier) @name (constrained_type . (type (identifier) @name)) (splat_type (identifier) @name)]) @definition.type_parameter)) @visible
+
+; Instance attributes: self.x = value. They are members of the class that holds the method.
+(pattern/attribute
+  object: (identifier) @_recv
+  attribute: (identifier) @name @definition.field
+  (#eq? @_recv "self")
+  (#set! definition.owner "true"))
+
+; Parameters.
+(parameter/identifier) @name @definition.parameter
+(parameter/default_parameter name: (identifier) @name @definition.parameter)
+(parameter/typed_default_parameter name: (identifier) @name @definition.parameter)
+(parameter/typed_parameter . (identifier) @name @definition.parameter)
+(parameter/list_splat_pattern (identifier) @name @definition.parameter)
+(parameter/dictionary_splat_pattern (identifier) @name @definition.parameter)
+
+; References: every identifier is one, unless a more specific pattern says otherwise.
+(identifier) @reference
+(attribute attribute: (identifier) @reference.member)
+(keyword_argument name: (identifier) @ignore)

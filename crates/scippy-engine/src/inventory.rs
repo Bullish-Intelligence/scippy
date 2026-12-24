@@ -1,0 +1,183 @@
+//! The inventory: every file that the pack claims, read once and sealed.
+//!
+//! A [`FileId`] comes from an inventory and names a file of it. No other code makes one, so an
+//! id never dangles. The inventory holds the text of each file, so no later stage reads a file
+//! again.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+use scippy_model::{InputLoss, LossReason, ProjectRelativePath, sha256_hex};
+
+use crate::pack::{Claim, Pack};
+use crate::roots::{Roots, dir_of};
+
+/// A file of an inventory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileId(u32);
+
+impl FileId {
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// A file as a caller read it from the project.
+#[derive(Clone, Debug)]
+pub struct RawFile {
+    pub path: ProjectRelativePath,
+    pub bytes: Vec<u8>,
+}
+
+/// A source file of the inventory.
+#[derive(Debug)]
+pub struct SourceFile {
+    path: ProjectRelativePath,
+    text: Arc<str>,
+    sha256: String,
+}
+
+impl SourceFile {
+    pub fn path(&self) -> &ProjectRelativePath {
+        &self.path
+    }
+
+    pub fn text(&self) -> &Arc<str> {
+        &self.text
+    }
+
+    /// The SHA-256 of the bytes that the run read.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+/// A manifest of the inventory.
+#[derive(Debug)]
+pub(crate) struct ManifestFile {
+    pub path: ProjectRelativePath,
+    pub text: String,
+}
+
+/// Two files with one path.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DuplicatePath(pub ProjectRelativePath);
+
+impl fmt::Display for DuplicatePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the input holds the path {} twice", self.0)
+    }
+}
+
+impl std::error::Error for DuplicatePath {}
+
+pub struct Inventory {
+    pack: Arc<Pack>,
+    files: Vec<SourceFile>,
+    by_path: HashMap<String, FileId>,
+    manifests: Vec<ManifestFile>,
+    roots: Roots,
+    losses: Vec<InputLoss>,
+}
+
+impl Inventory {
+    /// The files that `pack` claims, in the order of their paths. A file that is not valid UTF-8
+    /// is a loss, and the inventory does not hold it.
+    pub fn new(pack: Arc<Pack>, mut raw: Vec<RawFile>) -> Result<Self, DuplicatePath> {
+        raw.sort_by(|a, b| a.path.cmp(&b.path));
+        if let Some(pair) = raw.windows(2).find(|w| w[0].path == w[1].path) {
+            return Err(DuplicatePath(pair[0].path.clone()));
+        }
+        let mut inventory = Self {
+            pack,
+            files: Vec::new(),
+            by_path: HashMap::new(),
+            manifests: Vec::new(),
+            roots: Roots::default(),
+            losses: Vec::new(),
+        };
+        for file in raw {
+            inventory.admit(file);
+        }
+        inventory.read_roots();
+        Ok(inventory)
+    }
+
+    fn read_roots(&mut self) {
+        let Some(table) = &self.pack.paths else {
+            return;
+        };
+        let mut dirs = HashSet::new();
+        for file in &self.files {
+            let mut dir = dir_of(file.path.as_str());
+            while dirs.insert(dir.to_owned()) && !dir.is_empty() {
+                dir = dir_of(dir);
+            }
+        }
+        let (roots, losses) = Roots::read(table, &self.manifests, |d| dirs.contains(d));
+        self.roots = roots;
+        self.losses.extend(losses);
+    }
+
+    fn admit(&mut self, file: RawFile) {
+        let Some(claim) = self.pack.claims(&file.path) else {
+            return;
+        };
+        let sha256 = sha256_hex(&file.bytes);
+        let reason = match claim {
+            Claim::Source => LossReason::InvalidUtf8,
+            Claim::Manifest => LossReason::ManifestError,
+        };
+        let Ok(text) = String::from_utf8(file.bytes) else {
+            self.losses.push(InputLoss::at(file.path, reason));
+            return;
+        };
+        match claim {
+            Claim::Source => {
+                let id = FileId(self.files.len() as u32);
+                self.by_path.insert(file.path.as_str().to_owned(), id);
+                self.files.push(SourceFile {
+                    path: file.path,
+                    text: text.into(),
+                    sha256,
+                });
+            }
+            Claim::Manifest => self.manifests.push(ManifestFile { path: file.path, text }),
+        }
+    }
+
+    pub fn pack(&self) -> &Arc<Pack> {
+        &self.pack
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = FileId> + use<> {
+        (0..self.files.len() as u32).map(FileId)
+    }
+
+    pub fn file(&self, id: FileId) -> &SourceFile {
+        &self.files[id.index()]
+    }
+
+    /// The file at `path`, as a project path text.
+    pub fn id_of(&self, path: &str) -> Option<FileId> {
+        self.by_path.get(path).copied()
+    }
+
+    pub(crate) fn roots(&self) -> &Roots {
+        &self.roots
+    }
+
+    /// The input that the inventory did not take.
+    pub fn losses(&self) -> &[InputLoss] {
+        &self.losses
+    }
+}

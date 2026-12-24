@@ -1,0 +1,322 @@
+//! The type layer, part one: the types that the code writes.
+//!
+//! The layer follows written facts only: annotations, declared return types, constructor
+//! calls, declared bases, and `isinstance`. It never infers a return type from the body of a
+//! function, never follows control flow, and never solves a type variable. A name with no
+//! written type has the type `Unknown`, and every answer that depends on it stays unresolved.
+
+use scippy_model::DeclKind;
+
+use crate::capture::{Packing, Receiver};
+use crate::facts::{Binding, Expr, Written};
+use crate::inventory::FileId;
+use crate::outcome::{DefId, Outcome, Target};
+use crate::resolver::Resolver;
+use crate::span::Span;
+use crate::tables::Pick;
+
+/// How deep the type layer follows written types, such as an alias that names an alias.
+pub(crate) const MAX_TYPE_DEPTH: u32 = 40;
+
+/// What an expression can be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Atom {
+    /// An instance of a class of the project, with the type arguments that the code wrote.
+    Inst(DefId, Vec<Ty>),
+    Class(DefId),
+    /// A function, and the instance that it is bound to.
+    Func(DefId, Option<Box<Atom>>),
+    Module(FileId),
+    /// A name outside the project, with the arguments that the code wrote.
+    Ext(String, Vec<Ty>),
+    None,
+    /// `super()` inside a class.
+    Super(DefId),
+    /// The code does not say.
+    Unknown,
+}
+
+/// A union of atoms. An empty type says nothing.
+pub(crate) type Ty = Vec<Atom>;
+
+/// Add the atoms that the type does not hold yet.
+pub(crate) fn extend_unique(into: &mut Ty, atoms: impl IntoIterator<Item = Atom>) {
+    for atom in atoms {
+        if !into.contains(&atom) {
+            into.push(atom);
+        }
+    }
+}
+
+pub(crate) fn unknown() -> Ty {
+    vec![Atom::Unknown]
+}
+
+/// The arguments that `pick` names.
+pub(crate) fn pick(args: &[Ty], pick: Pick) -> Ty {
+    let mut out = Ty::new();
+    for (i, arg) in args.iter().enumerate() {
+        if pick == Pick::All || pick == Pick::Nth(i) {
+            extend_unique(&mut out, arg.iter().cloned());
+        }
+    }
+    out
+}
+
+/// A class that stands for its instances when a type names it.
+fn instance(atom: Atom) -> Ty {
+    match atom {
+        Atom::Class(class) => vec![Atom::Inst(class, Vec::new())],
+        other => vec![other],
+    }
+}
+
+impl Resolver<'_> {
+    /// The type of what an outcome names.
+    pub fn ty_of_outcome(&self, outcome: &Outcome, depth: u32) -> Ty {
+        match outcome {
+            Outcome::Resolved(Target::Entity(entity)) => self.defs_ty(entity.sites(), depth),
+            Outcome::Resolved(Target::Module(file)) => vec![Atom::Module(*file)],
+            Outcome::Ambiguous(candidates) => {
+                let sites: Vec<DefId> = candidates.iter().flat_map(|e| e.sites().iter().copied()).collect();
+                self.defs_ty(&sites, depth)
+            }
+            Outcome::Resolved(Target::Builtin) | Outcome::Unresolved(_) => unknown(),
+        }
+    }
+
+    /// The type of a name that several declarations bind. A written type wins.
+    fn defs_ty(&self, ids: &[DefId], depth: u32) -> Ty {
+        let written: Vec<DefId> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.def(*id).written().is_some_and(|w| w.ty.is_some()))
+            .collect();
+        let used = if written.is_empty() { ids } else { &written };
+        let mut out = Ty::new();
+        for id in used {
+            extend_unique(&mut out, self.def_ty(*id, depth + 1));
+        }
+        out
+    }
+
+    /// The type of a declaration. A declaration in the middle of its own type is unknown.
+    pub fn def_ty(&self, id: DefId, depth: u32) -> Ty {
+        if depth > MAX_TYPE_DEPTH {
+            return unknown();
+        }
+        if let Some(known) = self.memo.borrow().get(&id) {
+            return known.clone().unwrap_or_else(unknown);
+        }
+        self.memo.borrow_mut().insert(id, None);
+        let ty = self.compute_def_ty(id, depth);
+        self.memo.borrow_mut().insert(id, Some(ty.clone()));
+        ty
+    }
+
+    fn compute_def_ty(&self, id: DefId, depth: u32) -> Ty {
+        let def = self.def(id);
+        let written = match &def.binding {
+            Binding::Imported(_) => return self.ty_of_outcome(&self.follow(id, 0), depth),
+            Binding::Declared(decl) => &decl.written,
+        };
+        if self.is_callable(id) {
+            return vec![Atom::Func(id, None)];
+        }
+        if self.member_scope(id).is_some() {
+            return vec![Atom::Class(id)];
+        }
+        if let Some(receiver) = written.receiver {
+            return self.receiver_ty(id, receiver);
+        }
+        if let Some(ty) = written.ty {
+            return self.packed(written.packing, self.ty_of_annotation(id.file(), ty, None, depth + 1));
+        }
+        self.ty_of_assignment(id, written, depth)
+    }
+
+    /// The first parameter of a method holds the instance, or the class.
+    fn receiver_ty(&self, id: DefId, receiver: Receiver) -> Ty {
+        let facts = self.facts(id.file());
+        let class = facts
+            .scope(self.def(id).scope)
+            .parent
+            .filter(|p| facts.scope(*p).members)
+            .and_then(|p| self.class_of_scope(id.file(), p));
+        match (class, receiver) {
+            (Some(class), Receiver::Instance) => vec![Atom::Inst(class, Vec::new())],
+            (Some(class), Receiver::Class) => vec![Atom::Class(class)],
+            (None, _) => unknown(),
+        }
+    }
+
+    /// `*args: T` holds a tuple of `T`, and `**kwargs: T` holds a mapping from text to `T`.
+    fn packed(&self, packing: Option<Packing>, element: Ty) -> Ty {
+        let (Some(packing), Some(names)) = (packing, &self.pack.types.packing) else {
+            return element;
+        };
+        match packing {
+            Packing::Positional => vec![Atom::Ext(names.positional.clone(), vec![element])],
+            Packing::Keyword => {
+                let keys = vec![Atom::Ext(names.keys.clone(), Vec::new())];
+                vec![Atom::Ext(names.keyword.clone(), vec![keys, element])]
+            }
+        }
+    }
+
+    /// The type of a name with no annotation: the values that the code assigns to it, the
+    /// elements of the loop that binds it, or what the `with` block enters.
+    fn ty_of_assignment(&self, id: DefId, written: &Written, depth: u32) -> Ty {
+        let file = id.file();
+        if !written.values.is_empty() {
+            let mut out = Ty::new();
+            for &value in &written.values {
+                let ty = self.ty_of_expr(file, value, depth + 1);
+                extend_unique(&mut out, self.element_of(ty, written.element));
+            }
+            return out;
+        }
+        if let Some(iter) = written.iter {
+            let elements = self.iter_elem(&self.ty_of_expr(file, iter, depth + 1), depth + 1);
+            return self.element_of(elements, written.element);
+        }
+        if let Some(enter) = written.enter {
+            return self.enter_ty(&self.ty_of_expr(file, enter, depth + 1), depth + 1);
+        }
+        unknown()
+    }
+
+    /// `a, b = value`: element `n` of the type, or the whole type for a plain name.
+    fn element_of(&self, ty: Ty, element: Option<usize>) -> Ty {
+        match element {
+            Some(n) => self.tuple_at(&ty, n),
+            None => ty,
+        }
+    }
+
+    /// The type that a written annotation names. Names outside the project are `Ext`.
+    pub fn ty_of_annotation(&self, file: FileId, span: Span, holder: Option<Atom>, depth: u32) -> Ty {
+        if depth > MAX_TYPE_DEPTH {
+            return unknown();
+        }
+        let Some(expr) = self.facts(file).exprs.get(&span) else {
+            return self.annotation_name(file, span, holder, depth);
+        };
+        match expr {
+            Expr::Wrap { head } => self.ty_of_annotation(file, *head, holder, depth + 1),
+            Expr::None => vec![Atom::None],
+            Expr::Union(args) | Expr::Tuple(args) => {
+                let mut out = Ty::new();
+                for arg in args {
+                    extend_unique(&mut out, self.ty_of_annotation(file, *arg, holder.clone(), depth + 1));
+                }
+                out
+            }
+            Expr::Str(text) => self.forward_reference(file, span, text, holder, depth),
+            Expr::Index { head, args } => self.generic_annotation(file, *head, args, holder, depth),
+            Expr::Attr { .. } => {
+                let ty = self.ty_of_expr(file, span, depth + 1);
+                if ty.iter().all(|a| matches!(a, Atom::Unknown)) {
+                    let last = self.text(file, span).rsplit('.').next().unwrap_or("");
+                    return vec![Atom::Ext(last.to_owned(), Vec::new())];
+                }
+                ty.into_iter().flat_map(instance).collect()
+            }
+            Expr::Call { .. } | Expr::Await { .. } => unknown(),
+        }
+    }
+
+    /// A plain name in an annotation.
+    fn annotation_name(&self, file: FileId, span: Span, holder: Option<Atom>, depth: u32) -> Ty {
+        if self.facts(file).ref_at(span).is_none() {
+            return unknown();
+        }
+        let name = self.text(file, span);
+        let types = &self.pack.types;
+        if let (true, Some(holder)) = (types.self_names.iter().any(|s| s == name), holder) {
+            return vec![holder];
+        }
+        let answer = self.plain(file, name, span.start, 0);
+        match &answer.outcome {
+            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => vec![Atom::Ext(name.to_owned(), Vec::new())],
+            Outcome::Resolved(Target::Entity(entity)) if entity.sites().len() == 1 => {
+                self.alias_or_type(entity.sites()[0], &answer.outcome, depth)
+            }
+            other => self.ty_of_outcome(other, depth).into_iter().flat_map(instance).collect(),
+        }
+    }
+
+    /// A name that holds a type: `Alias = Foo | Bar` is read again as a type.
+    fn alias_or_type(&self, id: DefId, outcome: &Outcome, depth: u32) -> Ty {
+        let def = self.def(id);
+        if let Some(written) = def.written() {
+            let is_variable = def.kind() == Some(DeclKind::Variable);
+            if is_variable && written.ty.is_none() && written.values.len() == 1 {
+                return self.ty_of_annotation(id.file(), written.values[0], None, depth + 1);
+            }
+        }
+        self.ty_of_outcome(outcome, depth).into_iter().flat_map(instance).collect()
+    }
+
+    /// A forward reference: `"Foo"`, `"a.Foo | None"`.
+    fn forward_reference(&self, file: FileId, at: Span, text: &str, holder: Option<Atom>, depth: u32) -> Ty {
+        let types = &self.pack.types;
+        let mut out = Ty::new();
+        for part in text.split('|').map(str::trim) {
+            let part_ty = if part == "None" {
+                vec![Atom::None]
+            } else if let (true, Some(holder)) = (types.self_names.iter().any(|s| s == part), &holder) {
+                vec![holder.clone()]
+            } else if !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                self.dotted_name(file, at, part, depth)
+            } else {
+                unknown()
+            };
+            extend_unique(&mut out, part_ty);
+        }
+        out
+    }
+
+    fn dotted_name(&self, file: FileId, at: Span, text: &str, depth: u32) -> Ty {
+        let mut segments = text.split('.');
+        let first = segments.next().unwrap_or("");
+        let answer = self.plain(file, first, at.start, 0);
+        let mut ty = match &answer.outcome {
+            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => vec![Atom::Ext(first.to_owned(), Vec::new())],
+            other => self.ty_of_outcome(other, depth),
+        };
+        for segment in segments {
+            ty = self.member_ty(&ty, segment, depth + 1);
+        }
+        ty.into_iter().flat_map(instance).collect()
+    }
+
+    /// `Base[X, Y]`: a class of the project with arguments, a wrapper of the pack, or a name
+    /// outside the project.
+    fn generic_annotation(&self, file: FileId, head: Span, args: &[Span], holder: Option<Atom>, depth: u32) -> Ty {
+        let types = &self.pack.types;
+        let args: Vec<Ty> = args
+            .iter()
+            .map(|a| self.ty_of_annotation(file, *a, holder.clone(), depth + 1))
+            .collect();
+        if let [Atom::Class(class)] = self.ty_of_expr(file, head, depth + 1).as_slice() {
+            return vec![Atom::Inst(*class, args)];
+        }
+        let name = self.text(file, head).rsplit('.').next().unwrap_or("");
+        if let Some(spec) = types.wrappers.get(name) {
+            let out = pick(&args, *spec);
+            return if out.is_empty() { unknown() } else { out };
+        }
+        if types.class_wrappers.iter().any(|w| w == name) {
+            return args
+                .concat()
+                .into_iter()
+                .map(|a| match a {
+                    Atom::Inst(class, _) => Atom::Class(class),
+                    _ => Atom::Unknown,
+                })
+                .collect();
+        }
+        vec![Atom::Ext(name.to_owned(), args)]
+    }
+}

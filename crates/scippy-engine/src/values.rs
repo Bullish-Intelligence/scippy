@@ -1,0 +1,254 @@
+//! The type layer, part two: the types of expressions, calls, members, loops, and indexes.
+//!
+//! A call gives the declared return type of its function, or the instance of its class. A
+//! function with no written return type gives `Unknown`.
+
+use crate::facts::{Expr, RefKind};
+use crate::inventory::FileId;
+use crate::members::{Lookup, Search};
+use crate::outcome::{DefId, Outcome, Target};
+use crate::resolver::Resolver;
+use crate::span::Span;
+use crate::typing::{Atom, MAX_TYPE_DEPTH, Ty, extend_unique, pick, unknown};
+
+/// A call, and whether the code awaits its result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Calling {
+    Direct,
+    Awaited,
+}
+
+impl Resolver<'_> {
+    /// The type of an expression that the code reads as a value.
+    pub fn ty_of_expr(&self, file: FileId, span: Span, depth: u32) -> Ty {
+        if depth > MAX_TYPE_DEPTH {
+            return unknown();
+        }
+        let facts = self.facts(file);
+        if let Some(expr) = facts.exprs.get(&span) {
+            return self.ty_of_node(file, expr, depth);
+        }
+        if let Some(&reference) = facts.index.qualified.get(&span) {
+            let answer = self.resolve_reference(file, reference, depth + 1);
+            return self.ty_of_outcome(&answer.outcome, depth);
+        }
+        match facts.ref_at(span) {
+            Some(r) if facts.reference(r).kind == RefKind::Plain => self.ty_of_name(file, span, depth),
+            _ => unknown(),
+        }
+    }
+
+    fn ty_of_node(&self, file: FileId, expr: &Expr, depth: u32) -> Ty {
+        match expr {
+            Expr::Wrap { head } => self.ty_of_expr(file, *head, depth + 1),
+            Expr::None => vec![Atom::None],
+            Expr::Attr { head, member } => {
+                let object = self.ty_of_expr(file, *head, depth + 1);
+                self.member_ty(&object, self.text(file, *member), depth + 1)
+            }
+            Expr::Call { head } => self.call_ty(file, *head, Calling::Direct, depth + 1),
+            Expr::Await { head } => match self.facts(file).exprs.get(head) {
+                Some(Expr::Call { head: callee }) => self.call_ty(file, *callee, Calling::Awaited, depth + 1),
+                _ => unknown(),
+            },
+            Expr::Index { head, .. } => self.index_elem(&self.ty_of_expr(file, *head, depth + 1)),
+            Expr::Union(_) | Expr::Tuple(_) | Expr::Str(_) => unknown(),
+        }
+    }
+
+    /// A plain name: the type that `isinstance` narrows it to, or the type of its declaration.
+    fn ty_of_name(&self, file: FileId, span: Span, depth: u32) -> Ty {
+        let facts = self.facts(file);
+        let name = self.text(file, span);
+        let narrowed = facts
+            .narrows
+            .iter()
+            .filter(|n| n.name == name && n.range.contains(span))
+            .min_by_key(|n| n.range.len());
+        if let Some(narrow) = narrowed {
+            return self.ty_of_annotation(file, narrow.ty, None, depth + 1);
+        }
+        let answer = self.plain(file, name, span.start, 0);
+        match answer.outcome {
+            Outcome::Resolved(Target::Builtin) => vec![Atom::Ext(name.to_owned(), Vec::new())],
+            other => self.ty_of_outcome(&other, depth),
+        }
+    }
+
+    /// The type of a call. `callee` is the span of the called expression.
+    fn call_ty(&self, file: FileId, callee: Span, calling: Calling, depth: u32) -> Ty {
+        if self.pack.types.super_names.iter().any(|s| s == self.text(file, callee)) {
+            return self
+                .class_at(file, callee.start)
+                .map_or_else(unknown, |class| vec![Atom::Super(class)]);
+        }
+        let mut out = Ty::new();
+        for atom in self.ty_of_expr(file, callee, depth + 1) {
+            let result = match (&atom, calling) {
+                (Atom::Class(class), Calling::Direct) => vec![Atom::Inst(*class, Vec::new())],
+                (Atom::Func(func, bound), _) => self.returned(*func, bound.as_deref(), calling, depth),
+                _ => unknown(),
+            };
+            extend_unique(&mut out, result);
+        }
+        out
+    }
+
+    /// The written return type of a function. An async function gives it to a call that the
+    /// code awaits, and a plain function gives it to a call that it does not await.
+    fn returned(&self, func: DefId, bound: Option<&Atom>, calling: Calling, depth: u32) -> Ty {
+        let Some(written) = self.def(func).written() else {
+            return unknown();
+        };
+        let awaited = calling == Calling::Awaited;
+        match written.returns {
+            Some(returns) if written.is_async == awaited => {
+                let holder = bound.cloned().or_else(|| self.owner_atom(func));
+                self.ty_of_annotation(func.file(), returns, holder, depth + 1)
+            }
+            _ => unknown(),
+        }
+    }
+
+    /// The instance type of the class that holds a method.
+    fn owner_atom(&self, method: DefId) -> Option<Atom> {
+        self.class_at(method.file(), self.def(method).name_span.start)
+            .map(|class| Atom::Inst(class, Vec::new()))
+    }
+
+    /// Element `n` of a tuple type.
+    pub fn tuple_at(&self, ty: &Ty, n: usize) -> Ty {
+        let mut out = Ty::new();
+        for atom in ty {
+            let element = match atom {
+                Atom::Ext(name, args) if self.pack.types.tuples.contains(name) && n < args.len() => args[n].clone(),
+                _ => unknown(),
+            };
+            extend_unique(&mut out, element);
+        }
+        out
+    }
+
+    /// The types of the element that a loop over `ty` yields.
+    pub fn iter_elem(&self, ty: &Ty, depth: u32) -> Ty {
+        let mut out = Ty::new();
+        for atom in ty {
+            let element = match atom {
+                Atom::Ext(name, args) => self.pack.types.iterate.get(name).map_or_else(unknown, |p| pick(args, *p)),
+                Atom::Inst(class, _) => self.iterated_instance(atom, *class, depth),
+                _ => unknown(),
+            };
+            extend_unique(&mut out, element);
+        }
+        out
+    }
+
+    /// An instance that declares an iteration method with a written return type.
+    fn iterated_instance(&self, atom: &Atom, class: DefId, depth: u32) -> Ty {
+        match self.written_member(class, &self.pack.types.iter_methods, depth) {
+            Some(method) => self.iter_elem(&self.returned_by(method, atom, depth), depth + 1),
+            None => unknown(),
+        }
+    }
+
+    /// The first of the named members that the class declares, when it declares it once and
+    /// writes a return type for it.
+    fn written_member(&self, class: DefId, names: &[String], depth: u32) -> Option<DefId> {
+        for name in names {
+            if let Lookup::Found(found) = self.class_members(class, name, Search::OwnAndBases, depth + 1) {
+                return match found.as_slice() {
+                    [one] if self.def(*one).written().is_some_and(|w| w.returns.is_some()) => Some(*one),
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+
+    fn returned_by(&self, method: DefId, holder: &Atom, depth: u32) -> Ty {
+        match self.def(method).written().and_then(|w| w.returns) {
+            Some(returns) => self.ty_of_annotation(method.file(), returns, Some(holder.clone()), depth + 1),
+            None => unknown(),
+        }
+    }
+
+    pub fn index_elem(&self, ty: &Ty) -> Ty {
+        let mut out = Ty::new();
+        for atom in ty {
+            let element = match atom {
+                Atom::Ext(name, args) => self.pack.types.index.get(name).map_or_else(unknown, |p| pick(args, *p)),
+                _ => unknown(),
+            };
+            extend_unique(&mut out, element);
+        }
+        out
+    }
+
+    /// What `with x as y` binds: the result of the enter member.
+    pub fn enter_ty(&self, ty: &Ty, depth: u32) -> Ty {
+        let mut out = Ty::new();
+        for atom in ty {
+            let entered = match atom {
+                Atom::Inst(class, _) => match self.written_member(*class, &self.pack.types.enter, depth) {
+                    Some(method) => self.returned_by(method, atom, depth),
+                    None => unknown(),
+                },
+                _ => unknown(),
+            };
+            extend_unique(&mut out, entered);
+        }
+        out
+    }
+
+    /// The type of the member `name` of every atom of `object`.
+    pub fn member_ty(&self, object: &Ty, name: &str, depth: u32) -> Ty {
+        let mut out = Ty::new();
+        for atom in object {
+            let member = match atom {
+                Atom::Module(unit) => self.module_member_ty(*unit, name, depth),
+                Atom::Inst(class, _) | Atom::Class(class) | Atom::Super(class) => {
+                    let search = if matches!(atom, Atom::Super(_)) { Search::BasesOnly } else { Search::OwnAndBases };
+                    self.class_member_ty(atom, *class, name, search, depth)
+                }
+                Atom::Ext(..) | Atom::None => vec![Atom::Ext(name.to_owned(), Vec::new())],
+                Atom::Func(..) | Atom::Unknown => unknown(),
+            };
+            extend_unique(&mut out, member);
+        }
+        out
+    }
+
+    fn module_member_ty(&self, unit: FileId, name: &str, depth: u32) -> Ty {
+        match self.top_member(unit, name, 0) {
+            Outcome::Unresolved(_) => self
+                .child_module(unit, name)
+                .map_or_else(unknown, |child| vec![Atom::Module(child)]),
+            found => self.ty_of_outcome(&found, depth),
+        }
+    }
+
+    fn class_member_ty(&self, owner: &Atom, class: DefId, name: &str, search: Search, depth: u32) -> Ty {
+        let Lookup::Found(found) = self.class_members(class, name, search, depth) else {
+            return unknown();
+        };
+        let mut out = Ty::new();
+        for member in found {
+            let ty = if self.is_callable(member) {
+                self.method_ty(owner, member, depth)
+            } else {
+                self.def_ty(member, depth + 1)
+            };
+            extend_unique(&mut out, ty);
+        }
+        out
+    }
+
+    /// A method is a function bound to its owner. Reading a property calls it.
+    fn method_ty(&self, owner: &Atom, method: DefId, depth: u32) -> Ty {
+        let written = self.def(method).written();
+        if written.is_some_and(|w| w.property) && matches!(owner, Atom::Inst(..)) {
+            return self.returned_by(method, owner, depth);
+        }
+        vec![Atom::Func(method, Some(Box::new(owner.clone())))]
+    }
+}

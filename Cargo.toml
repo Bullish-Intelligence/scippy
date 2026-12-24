@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/scippy-model",
+    "crates/scippy-engine",
     "crates/scippy-core",
     "crates/scippy-metalayer",
     "crates/scippy-cli",
@@ -11,6 +12,7 @@ members = [
 ]
 default-members = [
     "crates/scippy-model",
+    "crates/scippy-engine",
     "crates/scippy-core",
     "crates/scippy-metalayer",
     "crates/scippy-cli",

@@ -1,0 +1,174 @@
+//! Matches to drafts: run the queries of a pack on a tree and report what each match says.
+//!
+//! The extractor reads rules and spans. It holds no language knowledge, and it never fails: the
+//! load of the pack proved that each rule finds its captures in every match.
+
+use std::collections::BTreeMap;
+
+use crate::assemble::{DefDraft, Drafts, ImportDraft, ScopeDraft};
+use crate::capture::{DefinitionRule, ExprRule, MemberRule, Rule};
+use crate::facts::{Expr, Glob, Narrow, Ref, RefKind, Written};
+use crate::pack::Pack;
+use crate::span::Span;
+use crate::syntax::{Match, Tree};
+
+/// What the queries of `pack` say about a file.
+pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
+    let mut out = Collector::default();
+    for file in &pack.queries {
+        file.query.for_each_match(tree, text, |m| out.take(&file.rules[m.pattern], &m, text));
+    }
+    out.finish()
+}
+
+#[derive(Default)]
+struct Collector {
+    drafts: Drafts,
+    refs: BTreeMap<Span, RefKind>,
+}
+
+fn slice(text: &str, span: Span) -> &str {
+    &text[span.start as usize..span.end as usize]
+}
+
+/// How specific a reference is. A more specific reference replaces a less specific one.
+fn rank(kind: &RefKind) -> u8 {
+    match kind {
+        RefKind::ImportName { .. } => 0,
+        RefKind::Plain => 1,
+        RefKind::Member => 2,
+        RefKind::Qualified { .. } => 3,
+        RefKind::Own => 4,
+        RefKind::Named { .. } | RefKind::PathSegment { .. } => 5,
+    }
+}
+
+impl Collector {
+    fn take(&mut self, rule: &Rule, m: &Match, text: &str) {
+        match rule {
+            Rule::Scope(r) => self.drafts.scopes.push(ScopeDraft {
+                span: m.one(r.whole),
+                hide_from_children: r.hide_from_children,
+                members: r.members,
+            }),
+            Rule::Definition(r) => self.drafts.defs.push(definition(r, m)),
+            Rule::Import(r) => self.drafts.imports.push(ImportDraft {
+                name_span: m.one(r.name),
+                whole: m.one(r.whole),
+                module: slice(text, m.one(r.module)).to_owned(),
+                item: r.item.and_then(|s| m.first(s)),
+            }),
+            Rule::Glob { module } => self.drafts.globs.push(Glob {
+                module: slice(text, m.one(*module)).to_owned(),
+            }),
+            Rule::Plain(slot) => self.offer(m.one(*slot), RefKind::Plain),
+            Rule::Member(r) => self.member(r, m),
+            Rule::Named { name, callee } => {
+                let kind = RefKind::Named { callee: m.one(*callee) };
+                self.offer(m.one(*name), kind);
+            }
+            Rule::PathSegment { segment, module, dots } => {
+                let (segment, module) = (m.one(*segment), m.one(*module));
+                let dots = dots.and_then(|d| m.first(d)).map_or("", |d| slice(text, d));
+                let prefix = format!("{dots}{}", slice(text, Span::new(module.start as usize, segment.end as usize)));
+                self.offer(segment, RefKind::PathSegment { prefix });
+            }
+            Rule::Ignore(slot) => self.drafts.ignore.push(m.one(*slot)),
+            Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
+            Rule::Expr(r) => self.expression(r, m, text),
+            Rule::Narrow { name, ty, range } => self.drafts.narrows.push(Narrow {
+                name: slice(text, m.one(*name)).to_owned(),
+                ty: m.one(*ty),
+                range: m.one(*range),
+            }),
+        }
+    }
+
+    fn member(&mut self, rule: &MemberRule, m: &Match) {
+        match rule {
+            MemberRule::Bare { name } => self.offer(m.one(*name), RefKind::Member),
+            MemberRule::Own { name } => self.offer(m.one(*name), RefKind::Own),
+            MemberRule::Qualified { name, object, whole } => {
+                let kind = RefKind::Qualified {
+                    object: m.one(*object),
+                    whole: m.one(*whole),
+                };
+                self.offer(m.one(*name), kind);
+            }
+        }
+    }
+
+    fn offer(&mut self, span: Span, kind: RefKind) {
+        match self.refs.get(&span) {
+            Some(old) if rank(old) >= rank(&kind) => {}
+            _ => {
+                self.refs.insert(span, kind);
+            }
+        }
+    }
+
+    fn expression(&mut self, rule: &ExprRule, m: &Match, text: &str) {
+        let args = |slot: &Option<crate::syntax::Slot>| -> Vec<Span> {
+            slot.iter().flat_map(|s| m.all(*s)).collect()
+        };
+        let (whole, expr) = match rule {
+            ExprRule::Attr { whole, head, member } => (*whole, Expr::Attr { head: m.one(*head), member: m.one(*member) }),
+            ExprRule::Call { whole, head } => (*whole, Expr::Call { head: m.one(*head) }),
+            ExprRule::Await { whole, head } => (*whole, Expr::Await { head: m.one(*head) }),
+            ExprRule::Wrap { whole, head } => (*whole, Expr::Wrap { head: m.one(*head) }),
+            ExprRule::Index { whole, head, args: a } => (*whole, Expr::Index { head: m.one(*head), args: args(a) }),
+            ExprRule::Union { whole, args: a } => (*whole, Expr::Union(args(a))),
+            ExprRule::Tuple { whole, args: a } => (*whole, Expr::Tuple(args(a))),
+            ExprRule::Str { whole, text: t } => (*whole, Expr::Str(slice(text, m.one(*t)).to_owned())),
+            ExprRule::None { whole } => (*whole, Expr::None),
+        };
+        match self.drafts.exprs.get_mut(&m.one(whole)) {
+            Some(old) => absorb(old, expr),
+            None => {
+                self.drafts.exprs.insert(m.one(whole), expr);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Drafts {
+        self.drafts.refs = self.refs.into_iter().map(|(span, kind)| Ref { span, kind }).collect();
+        self.drafts
+    }
+}
+
+/// Several matches of one node name its arguments one by one.
+fn absorb(old: &mut Expr, new: Expr) {
+    let (Expr::Index { args: mine, .. } | Expr::Union(mine) | Expr::Tuple(mine), Expr::Index { args: theirs, .. } | Expr::Union(theirs) | Expr::Tuple(theirs)) = (old, new) else {
+        return;
+    };
+    for arg in theirs {
+        if !mine.contains(&arg) {
+            mine.push(arg);
+        }
+    }
+}
+
+fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
+    let first = |slot: Option<crate::syntax::Slot>| slot.and_then(|s| m.first(s));
+    DefDraft {
+        kind: rule.kind,
+        name_span: m.one(rule.name),
+        extent: m.one(rule.whole),
+        body: first(rule.body),
+        visible: first(rule.visible),
+        owner: rule.owner,
+        written: Written {
+            ty: first(rule.ty),
+            values: first(rule.value).into_iter().collect(),
+            iter: first(rule.iter),
+            enter: first(rule.enter),
+            returns: first(rule.returns),
+            bases: first(rule.base).into_iter().collect(),
+            receiver: rule.receiver,
+            packing: rule.packing,
+            is_async: rule.is_async,
+            property: rule.property,
+            element: rule.element,
+        },
+    }
+}

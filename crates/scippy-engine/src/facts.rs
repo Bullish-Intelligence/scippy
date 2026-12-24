@@ -1,0 +1,292 @@
+//! The facts of one file: scopes, declarations, imports, references, and the expressions that the
+//! type layer reads. Only [`crate::assemble`] makes them, so every id and every span in them
+//! belongs to the file that holds them.
+
+use std::collections::{BTreeMap, HashMap};
+
+use scippy_model::DeclKind;
+
+use crate::capture::{Packing, Receiver};
+use crate::span::Span;
+
+/// A scope of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScopeId(pub(crate) u32);
+
+impl ScopeId {
+    /// The scope of the whole file.
+    pub(crate) const ROOT: ScopeId = ScopeId(0);
+}
+
+/// A declaration or an import of one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LocalDef(pub(crate) u32);
+
+/// A reference of one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RefIndex(pub(crate) u32);
+
+#[derive(Clone, Debug)]
+pub(crate) struct Scope {
+    pub span: Span,
+    pub parent: Option<ScopeId>,
+    pub hide_from_children: bool,
+    pub members: bool,
+}
+
+/// The scopes of a file, sorted by start, then by end with the longest first. The first scope is
+/// the whole file.
+#[derive(Debug)]
+pub(crate) struct Scopes(pub(crate) Vec<Scope>);
+
+impl Scopes {
+    pub fn get(&self, id: ScopeId) -> &Scope {
+        &self.0[id.0 as usize]
+    }
+
+    /// The scope and its parents, innermost first.
+    pub fn chain(&self, from: ScopeId) -> impl Iterator<Item = ScopeId> + '_ {
+        std::iter::successors(Some(from), |s| self.get(*s).parent)
+    }
+
+    /// The innermost scope that holds the byte at `at`. The last scope that starts at or before
+    /// `at` is that scope or lies inside it, so the search climbs from there.
+    pub fn at(&self, at: u32) -> ScopeId {
+        let after = self.0.partition_point(|s| s.span.start <= at);
+        let last = ScopeId(after.saturating_sub(1) as u32);
+        self.chain(last)
+            .find(|s| self.get(*s).span.holds(at))
+            .unwrap_or(ScopeId::ROOT)
+    }
+
+    /// The innermost scope that holds `extent` without being `extent`, and holds members when
+    /// `members` asks for it.
+    pub fn enclosing(&self, extent: Span, members: bool) -> ScopeId {
+        self.chain(self.at(extent.start))
+            .find(|s| {
+                let scope = self.get(*s);
+                scope.span.contains(extent) && scope.span != extent && (!members || scope.members)
+            })
+            .unwrap_or(ScopeId::ROOT)
+    }
+}
+
+/// Where code can see a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Code inside `visible` sees the name. The pack gave the range when `explicit` is true, so
+    /// a scope that hides its names from its children does not apply.
+    Lexical { visible: Span, explicit: bool },
+    /// Only a value that holds the name sees it: a field or a method.
+    Member,
+}
+
+/// What the code writes about a name. The type layer follows these facts and nothing else.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Written {
+    /// The annotation of a parameter, a variable, or a field.
+    pub ty: Option<Span>,
+    /// The expressions that the code assigns to the name.
+    pub values: Vec<Span>,
+    /// `for x in <iter>`: the name is an element of this expression.
+    pub iter: Option<Span>,
+    /// `with <enter> as x`: the name is what the context manager enters.
+    pub enter: Option<Span>,
+    /// The annotation of the return value of a function.
+    pub returns: Option<Span>,
+    /// The base-class expressions of a class.
+    pub bases: Vec<Span>,
+    /// The first parameter of a method holds the instance, or the class.
+    pub receiver: Option<Receiver>,
+    /// The parameter collects the extra arguments of a call.
+    pub packing: Option<Packing>,
+    pub is_async: bool,
+    /// Reading the name calls the function.
+    pub property: bool,
+    /// `a, b = value`: the name is this element of the value.
+    pub element: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Decl {
+    pub kind: DeclKind,
+    pub body: Option<Span>,
+    pub written: Written,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Import {
+    /// The module path as written.
+    pub module: String,
+    /// The name that `from module import item` takes from the module.
+    pub item: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Binding {
+    Declared(Decl),
+    Imported(Import),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Def {
+    pub name: String,
+    pub name_span: Span,
+    pub extent: Span,
+    pub scope: ScopeId,
+    pub reach: Reach,
+    pub binding: Binding,
+}
+
+impl Def {
+    pub fn decl(&self) -> Option<&Decl> {
+        match &self.binding {
+            Binding::Declared(d) => Some(d),
+            Binding::Imported(_) => None,
+        }
+    }
+
+    pub fn written(&self) -> Option<&Written> {
+        self.decl().map(|d| &d.written)
+    }
+
+    pub fn kind(&self) -> Option<DeclKind> {
+        self.decl().map(|d| d.kind)
+    }
+}
+
+/// How a reference names its target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RefKind {
+    Plain,
+    /// The name after a dot, when the object is not known from the text.
+    Member,
+    /// `object.name`: `whole` is the span of the whole qualified name.
+    Qualified { object: Span, whole: Span },
+    /// A member of the value that holds the code, such as `self.x`.
+    Own,
+    /// The name that an import takes: it names the imported item.
+    ImportName { binding: LocalDef },
+    /// `f(name=value)`: `name` is a parameter of the callee.
+    Named { callee: Span },
+    /// A segment of a module path. `prefix` is the path up to this segment.
+    PathSegment { prefix: String },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Ref {
+    pub span: Span,
+    pub kind: RefKind,
+}
+
+/// `from module import *`
+#[derive(Clone, Debug)]
+pub(crate) struct Glob {
+    pub module: String,
+}
+
+/// `if isinstance(name, T):` the name has type T inside `range`.
+#[derive(Clone, Debug)]
+pub(crate) struct Narrow {
+    pub name: String,
+    pub ty: Span,
+    pub range: Span,
+}
+
+/// An expression node that a pattern named. Plain names are references, not expressions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Expr {
+    Attr { head: Span, member: Span },
+    Call { head: Span },
+    Await { head: Span },
+    Index { head: Span, args: Vec<Span> },
+    Wrap { head: Span },
+    Union(Vec<Span>),
+    Tuple(Vec<Span>),
+    Str(String),
+    None,
+}
+
+/// Everything that one file states.
+#[derive(Debug)]
+pub struct FileFacts {
+    pub(crate) scopes: Scopes,
+    pub(crate) defs: Vec<Def>,
+    pub(crate) refs: Vec<Ref>,
+    pub(crate) globs: Vec<Glob>,
+    pub(crate) exprs: BTreeMap<Span, Expr>,
+    pub(crate) narrows: Vec<Narrow>,
+    pub(crate) syntax_error: bool,
+    pub(crate) index: Index,
+}
+
+/// Lookups that the resolver repeats.
+#[derive(Debug, Default)]
+pub(crate) struct Index {
+    pub by_name: HashMap<String, Vec<LocalDef>>,
+    pub def_at: HashMap<Span, LocalDef>,
+    /// The lexical declarations that are not imports, by the extent of the declaration.
+    pub by_extent: HashMap<Span, LocalDef>,
+    /// The qualified references, by the span of the whole qualified name.
+    pub qualified: HashMap<Span, RefIndex>,
+    pub scope_by_span: HashMap<Span, ScopeId>,
+    pub ref_at: HashMap<Span, RefIndex>,
+}
+
+impl FileFacts {
+    pub(crate) fn def(&self, id: LocalDef) -> &Def {
+        &self.defs[id.0 as usize]
+    }
+
+    pub(crate) fn scope(&self, id: ScopeId) -> &Scope {
+        self.scopes.get(id)
+    }
+
+    pub(crate) fn reference(&self, id: RefIndex) -> &Ref {
+        &self.refs[id.0 as usize]
+    }
+
+    pub(crate) fn def_ids(&self) -> impl Iterator<Item = LocalDef> + use<> {
+        (0..self.defs.len() as u32).map(LocalDef)
+    }
+
+    pub(crate) fn ref_ids(&self) -> impl Iterator<Item = RefIndex> + use<> {
+        (0..self.refs.len() as u32).map(RefIndex)
+    }
+
+    /// The names that the declarations of the file bind, as the input of the encoder.
+    pub fn declaration_count(&self) -> usize {
+        self.defs.iter().filter(|d| d.decl().is_some()).count()
+    }
+
+    pub fn reference_count(&self) -> usize {
+        self.refs.len()
+    }
+
+    /// The code of the file has a syntax error, so the facts can miss names.
+    pub fn has_syntax_error(&self) -> bool {
+        self.syntax_error
+    }
+
+    pub(crate) fn scope_at(&self, at: u32) -> ScopeId {
+        self.scopes.at(at)
+    }
+
+    /// The scope that opens at exactly `span`, such as the body of a class.
+    pub(crate) fn scope_of_extent(&self, span: Span) -> Option<ScopeId> {
+        self.index.scope_by_span.get(&span).copied()
+    }
+
+    /// The scope and its parents, innermost first.
+    pub(crate) fn scope_chain(&self, from: ScopeId) -> impl Iterator<Item = ScopeId> + '_ {
+        self.scopes.chain(from)
+    }
+
+    pub(crate) fn defs_named(&self, name: &str) -> &[LocalDef] {
+        self.index.by_name.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn ref_at(&self, span: Span) -> Option<RefIndex> {
+        self.index.ref_at.get(&span).copied()
+    }
+}

@@ -1,0 +1,80 @@
+; The written types, the values, and the expressions that the type layer reads.
+
+(parameter/typed_parameter . (identifier) @name @definition.parameter type: (type (_) @type))
+(typed_default_parameter name: (identifier) @name @definition.parameter type: (type (_) @type))
+(assignment left: (identifier) @name @definition.variable type: (type (_) @type))
+(assignment left: (identifier) @name @definition.variable right: (_) @value)
+
+; *args: T holds a tuple of T. **kwargs: T holds a mapping from text to T.
+((parameter/typed_parameter (list_splat_pattern (identifier) @name @definition.parameter) type: (type (_) @type))
+  (#set! definition.packing "positional"))
+((parameter/typed_parameter (dictionary_splat_pattern (identifier) @name @definition.parameter) type: (type (_) @type))
+  (#set! definition.packing "keyword"))
+
+(for_statement left: (identifier) @name @definition.variable right: (_) @iter)
+((for_statement left: (pattern_list . (identifier) @name @definition.variable) right: (_) @iter) (#set! definition.element "0"))
+((for_statement left: (pattern_list . (_) . (identifier) @name @definition.variable) right: (_) @iter) (#set! definition.element "1"))
+((for_statement left: (pattern_list . (_) . (_) . (identifier) @name @definition.variable) right: (_) @iter) (#set! definition.element "2"))
+((assignment left: (pattern_list . (identifier) @name @definition.variable) right: (_) @value) (#set! definition.element "0"))
+((assignment left: (pattern_list . (_) . (identifier) @name @definition.variable) right: (_) @value) (#set! definition.element "1"))
+((assignment left: (pattern_list . (_) . (_) . (identifier) @name @definition.variable) right: (_) @value) (#set! definition.element "2"))
+(for_in_clause left: (identifier) @name @definition.variable right: (_) @iter)
+(with_item value: (as_pattern (_) @enter alias: (as_pattern_target (identifier) @name @definition.variable)))
+
+; Functions: the written return type, async, and properties.
+(function_definition name: (identifier) @name return_type: (type (_) @returns)) @definition.function
+((function_definition "async" name: (identifier) @name) @definition.function
+  (#set! definition.async "true"))
+((decorated_definition (decorator (identifier) @_decor) definition: (function_definition name: (identifier) @name) @definition.function)
+  (#match? @_decor "^(property|cached_property)$")
+  (#set! definition.property "true"))
+
+; Classes: the declared bases.
+(class_definition name: (identifier) @name
+  superclasses: (argument_list [(identifier) (attribute) (subscript)] @base)) @definition.class
+
+; self.x: T = v   and   self.x = v
+((assignment left: (attribute object: (identifier) @_recv attribute: (identifier) @name @definition.field) type: (type (_) @type))
+  (#eq? @_recv "self")
+  (#set! definition.owner "true"))
+((assignment left: (attribute object: (identifier) @_recv attribute: (identifier) @name @definition.field) right: (_) @value)
+  (#eq? @_recv "self")
+  (#set! definition.owner "true"))
+
+; The first parameter of a method holds the instance, or the class for a classmethod.
+((class_definition body: (block (function_definition parameters: (parameters . (identifier) @name @definition.parameter))))
+  (#set! definition.receiver "instance"))
+((class_definition body: (block (decorated_definition (decorator (_) @_decor)
+    definition: (function_definition parameters: (parameters . (identifier) @name @definition.parameter)))))
+  (#not-match? @_decor "^(staticmethod|classmethod)$")
+  (#set! definition.receiver "instance"))
+((class_definition body: (block (decorated_definition (decorator (_) @_decor)
+    definition: (function_definition parameters: (parameters . (identifier) @name @definition.parameter)))))
+  (#eq? @_decor "classmethod")
+  (#set! definition.receiver "class"))
+
+; Expression nodes.
+(attribute object: (_) @expr.head attribute: (identifier) @expr.member) @expr.attr
+(call function: (_) @expr.head) @expr.call
+(await (_) @expr.head) @expr.await
+(subscript value: (_) @expr.head subscript: (_) @expr.arg) @expr.index
+(generic_type (_) @expr.head (type_parameter (type (_) @expr.arg))) @expr.index
+(parenthesized_expression (_) @expr.head) @expr.wrap
+(binary_operator left: (_) @expr.arg operator: "|" right: (_) @expr.arg) @expr.union
+(tuple (_) @expr.arg) @expr.tuple
+(none) @expr.none
+(string (string_content) @expr.text) @expr.str
+
+; if isinstance(x, T): x has type T inside the block.
+((if_statement condition: (call function: (identifier) @_fn
+    arguments: (argument_list . (identifier) @narrow.name . (_) @narrow.type .))
+  consequence: (_) @narrow.range)
+  (#eq? @_fn "isinstance"))
+((elif_clause condition: (call function: (identifier) @_fn
+    arguments: (argument_list . (identifier) @narrow.name . (_) @narrow.type .))
+  consequence: (_) @narrow.range)
+  (#eq? @_fn "isinstance"))
+
+; type X = ...   (the alias is a name that holds a type)
+(type_alias_statement . (type . (identifier) @name @definition.variable) . (type (_) @value))
+(type_alias_statement . (type (generic_type . (identifier) @name @definition.variable)) . (type (_) @value))

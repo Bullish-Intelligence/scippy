@@ -1,0 +1,49 @@
+//! The Scippy engine: facts from source files, with a language as data.
+//!
+//! The engine holds no language name and no language rule. A pack (`pack.toml` and query files)
+//! gives the grammar name, the rules, and the tables. The stages are types, and each type proves
+//! the work of its stage:
+//!
+//! ```text
+//! PackSource -> Pack          the grammar, the queries, the captures, and the tables are valid
+//! RawFile    -> Inventory     every file that the pack claims, read once; ids that never dangle
+//! Inventory  -> ParsedFiles   text, hash, and facts of each file, bound together
+//!            -> LinkedFacts   each reference has exactly one outcome
+//!            -> CompleteFacts nothing was lost
+//! ```
+//!
+//! There are two ways to look a name up. The scope lookup serves names in code. The path lookup
+//! serves module paths, with the ordered steps of the pack. The type layer follows written types
+//! only: it never infers a type from the body of a function.
+
+mod assemble;
+mod capture;
+mod complete;
+mod extract;
+mod facts;
+mod inventory;
+mod link;
+mod members;
+mod outcome;
+mod pack;
+mod parsed;
+mod paths;
+mod references;
+mod resolver;
+mod roots;
+mod span;
+mod syntax;
+mod tables;
+mod typing;
+mod values;
+
+pub use complete::{CompleteFacts, Incomplete};
+pub use facts::{FileFacts, LocalDef, RefIndex};
+pub use inventory::{DuplicatePath, FileId, Inventory, RawFile, SourceFile};
+pub use link::{Declaration, LinkedFacts, ReferenceSite};
+pub use outcome::{DefId, Entity, Linked, Outcome, Reason, Route, Target};
+pub use pack::{Claim, Grammars, Pack, PackError, PackSource};
+pub use parsed::{NoTree, ParsedFile, ParsedFiles};
+pub use span::Span;
+pub use syntax::Grammar;
+pub use tables::TableError;

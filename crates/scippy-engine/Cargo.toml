@@ -1,0 +1,22 @@
+[package]
+name = "scippy-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "scippy_engine"
+path = "src/lib.rs"
+
+# The engine depends on the model and on the parser runtime only. A caller hands it the grammars,
+# so no grammar crate and no language pack crate is a dependency.
+[dependencies]
+scippy-model = { path = "../scippy-model" }
+serde = { version = "1", features = ["derive"] }
+streaming-iterator = "0.1"
+toml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-language = "0.1"
+
+[dev-dependencies]
+tree-sitter-python.workspace = true

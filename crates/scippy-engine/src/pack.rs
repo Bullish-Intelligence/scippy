@@ -1,0 +1,248 @@
+//! A language pack: a table (`pack.toml`) and query files.
+//!
+//! [`Pack::load`] is the one way to make a pack. It fails when the grammar is unknown, a query
+//! does not compile, a capture or a setting is outside the closed list, a pattern does not state
+//! one rule, or a table holds a key or a value that the engine cannot use. A pack that loaded
+//! holds no error that a later stage must check.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::path::Path;
+
+use scippy_model::ProjectRelativePath;
+use serde::Deserialize;
+
+use crate::capture::{Rule, rules_of};
+use crate::syntax::{Grammar, Query};
+use crate::tables::{PathTable, TableError, TypeTable};
+
+/// The grammars that a caller offers to the packs, by name.
+#[derive(Clone, Default)]
+pub struct Grammars(HashMap<String, Grammar>);
+
+impl Grammars {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with(mut self, name: &str, grammar: Grammar) -> Self {
+        self.0.insert(name.to_owned(), grammar);
+        self
+    }
+}
+
+/// The text of a pack: the table and the query files.
+#[derive(Clone, Debug)]
+pub struct PackSource {
+    pub table: String,
+    /// File name and text of each query file.
+    pub queries: Vec<(String, String)>,
+}
+
+impl PackSource {
+    /// Read `pack.toml` and every `.scm` file of a folder.
+    pub fn read_dir(dir: &Path) -> std::io::Result<Self> {
+        let table = std::fs::read_to_string(dir.join("pack.toml"))?;
+        let mut queries = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "scm") {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                let text = std::fs::read_to_string(&path)?;
+                queries.extend(name.map(|n| (n, text)));
+            }
+        }
+        queries.sort();
+        Ok(Self { table, queries })
+    }
+}
+
+/// Why a pack does not load.
+#[derive(Debug)]
+pub enum PackError {
+    /// `pack.toml` is not valid TOML, or holds an unknown key, or a key of the wrong type.
+    Table(String),
+    /// A table holds a value that the engine cannot use.
+    Value(TableError),
+    /// The pack names a grammar that the caller did not offer.
+    UnknownGrammar(String),
+    /// `pack.queries` names a file that the source does not hold.
+    MissingQuery(String),
+    /// The source holds a query file that `pack.queries` does not name.
+    UnlistedQuery(String),
+    /// A query does not compile.
+    Query { file: String, message: String },
+    /// A capture, a setting, or a pattern breaks the rules of the query vocabulary.
+    Rule { file: String, message: String },
+    /// The queries and the tables do not fit together.
+    Mismatch(&'static str),
+}
+
+impl fmt::Display for PackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Table(m) => write!(f, "pack.toml: {m}"),
+            Self::Value(e) => write!(f, "pack.toml: {e}"),
+            Self::UnknownGrammar(g) => write!(f, "no grammar named {g:?}"),
+            Self::MissingQuery(q) => write!(f, "pack.queries names {q}, which the pack does not hold"),
+            Self::UnlistedQuery(q) => write!(f, "the pack holds {q}, which pack.queries does not name"),
+            Self::Query { file, message } | Self::Rule { file, message } => write!(f, "{file}: {message}"),
+            Self::Mismatch(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for PackError {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPack {
+    pack: RawMeta,
+    #[serde(default)]
+    names: RawNames,
+    #[serde(default)]
+    types: crate::tables::RawTypes,
+    paths: Option<crate::tables::RawPaths>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMeta {
+    id: String,
+    grammar: String,
+    extensions: Vec<String>,
+    #[serde(default)]
+    skip_dirs: Vec<String>,
+    queries: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNames {
+    #[serde(default)]
+    builtins: Vec<String>,
+}
+
+/// A query file with the rule of each of its patterns.
+pub(crate) struct QueryFile {
+    pub query: Query,
+    pub rules: Vec<Rule>,
+}
+
+/// What a pack does with a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// The pack parses the file as source.
+    Source,
+    /// The pack reads the file to learn where the packages of the project lie.
+    Manifest,
+}
+
+pub struct Pack {
+    id: String,
+    pub(crate) grammar: Grammar,
+    extensions: Vec<String>,
+    skip_dirs: HashSet<String>,
+    pub(crate) queries: Vec<QueryFile>,
+    pub(crate) builtins: HashSet<String>,
+    pub(crate) types: TypeTable,
+    pub(crate) paths: Option<PathTable>,
+}
+
+impl Pack {
+    pub fn load(source: &PackSource, grammars: &Grammars) -> Result<Self, PackError> {
+        let raw: RawPack = toml::from_str(&source.table).map_err(|e| PackError::Table(e.to_string()))?;
+        let grammar = grammars
+            .0
+            .get(&raw.pack.grammar)
+            .ok_or_else(|| PackError::UnknownGrammar(raw.pack.grammar.clone()))?
+            .clone();
+        let queries = load_queries(&raw.pack.queries, &source.queries, &grammar)?;
+        let types = TypeTable::try_from(raw.types).map_err(PackError::Value)?;
+        let paths = raw.paths.map(PathTable::try_from).transpose().map_err(PackError::Value)?;
+        let pack = Self {
+            id: raw.pack.id,
+            grammar,
+            extensions: raw.pack.extensions,
+            skip_dirs: raw.pack.skip_dirs.into_iter().collect(),
+            queries,
+            builtins: raw.names.builtins.into_iter().collect(),
+            types,
+            paths,
+        };
+        pack.check_fit()?;
+        Ok(pack)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// What the pack does with the file at `path`, or `None` when it ignores the file.
+    pub fn claims(&self, path: &ProjectRelativePath) -> Option<Claim> {
+        let name = path.as_str().rsplit('/').next().unwrap_or("");
+        let manifest = self.paths.iter().flat_map(|p| &p.manifests).any(|m| m.file == name);
+        if manifest {
+            Some(Claim::Manifest)
+        } else if self.extensions.iter().any(|e| name.ends_with(e.as_str())) {
+            Some(Claim::Source)
+        } else {
+            None
+        }
+    }
+
+    /// The pack never looks inside a folder of this name.
+    pub fn skips_dir(&self, name: &str) -> bool {
+        self.skip_dirs.contains(name)
+    }
+
+    fn rules(&self) -> impl Iterator<Item = &Rule> {
+        self.queries.iter().flat_map(|q| &q.rules)
+    }
+
+    /// The tables must hold what the rules of the queries need.
+    fn check_fit(&self) -> Result<(), PackError> {
+        let imports = self
+            .rules()
+            .any(|r| matches!(r, Rule::Import(_) | Rule::Glob { .. } | Rule::PathSegment { .. }));
+        if imports && self.paths.is_none() {
+            return Err(PackError::Mismatch("the queries import modules, and the pack has no [paths]"));
+        }
+        let packing = self
+            .rules()
+            .any(|r| matches!(r, Rule::Definition(d) if d.packing.is_some()));
+        if packing && self.types.packing.is_none() {
+            return Err(PackError::Mismatch("the queries set definition.packing, and the pack has no [types.packing]"));
+        }
+        Ok(())
+    }
+}
+
+fn load_queries(
+    listed: &[String],
+    held: &[(String, String)],
+    grammar: &Grammar,
+) -> Result<Vec<QueryFile>, PackError> {
+    let names: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
+    if let Some((name, _)) = held.iter().find(|(n, _)| !names.contains(n.as_str())) {
+        return Err(PackError::UnlistedQuery(name.clone()));
+    }
+    listed
+        .iter()
+        .map(|name| {
+            let (_, text) = held
+                .iter()
+                .find(|(n, _)| n == name)
+                .ok_or_else(|| PackError::MissingQuery(name.clone()))?;
+            let query = Query::compile(grammar, text).map_err(|e| PackError::Query {
+                file: name.clone(),
+                message: e.to_string(),
+            })?;
+            let rules = rules_of(&query).map_err(|e| PackError::Rule {
+                file: name.clone(),
+                message: e.to_string(),
+            })?;
+            Ok(QueryFile { query, rules })
+        })
+        .collect()
+}

@@ -1561,6 +1561,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "scippy-engine"
+version = "0.7.0"
+dependencies = [
+ "scippy-model",
+ "serde",
+ "streaming-iterator",
+ "toml",
+ "tree-sitter",
+ "tree-sitter-language",
+ "tree-sitter-python",
+]
+
+[[package]]
 name = "scippy-loci"
 version = "0.7.0"
 dependencies = [

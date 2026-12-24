@@ -1,0 +1,183 @@
+# The Python pack: the table. The queries are in the `.scm` files of this folder.
+#
+# The engine reads names from this file and knows no language. A value that the engine cannot use
+# stops the load of the pack.
+
+[pack]
+id = "python"
+grammar = "python"
+extensions = [".py"]
+skip_dirs = [".git", ".venv", "__pycache__", "node_modules", ".devenv", "target"]
+queries = ["declarations.scm", "scopes.scm", "types.scm"]
+
+# Names that need no declaration.
+[names]
+builtins = [
+    "print", "len", "range", "str", "int", "float", "bool", "list", "dict", "set", "tuple",
+    "isinstance", "issubclass", "type", "super", "open", "enumerate", "zip", "map", "filter",
+    "sorted", "reversed", "min", "max", "sum", "any", "all", "abs", "getattr", "setattr",
+    "hasattr", "repr", "id", "iter", "next", "bytes", "bytearray", "object", "property",
+    "staticmethod", "classmethod", "callable", "format", "hash", "vars", "dir", "round",
+    "divmod", "ord", "chr", "input", "None", "True", "False", "Exception", "BaseException",
+    "ValueError", "TypeError", "KeyError", "IndexError", "AttributeError", "RuntimeError",
+    "NotImplementedError", "StopIteration", "OSError", "ImportError", "AssertionError",
+    "NotImplemented", "Ellipsis", "__name__", "__file__", "frozenset", "slice", "memoryview",
+    "complex", "ArithmeticError", "LookupError", "TimeoutError", "FileNotFoundError",
+    "PermissionError", "ConnectionError", "UnicodeDecodeError", "KeyboardInterrupt",
+    "SystemExit", "GeneratorExit", "StopAsyncIteration", "ExceptionGroup", "BaseExceptionGroup",
+    "ZeroDivisionError", "OverflowError", "RecursionError", "NameError", "UnboundLocalError",
+    "EOFError", "MemoryError", "BufferError", "FileExistsError", "IsADirectoryError",
+    "NotADirectoryError", "BrokenPipeError", "InterruptedError", "ProcessLookupError",
+    "ChildProcessError", "UnicodeError", "UnicodeEncodeError", "Warning", "UserWarning",
+    "DeprecationWarning", "RuntimeWarning", "FutureWarning", "ImportWarning", "ResourceWarning",
+    "SyntaxWarning", "PendingDeprecationWarning", "BytesWarning", "EncodingWarning", "aiter",
+    "anext", "ascii", "bin", "breakpoint", "compile", "copyright", "credits", "delattr", "eval",
+    "exec", "exit", "globals", "hex", "license", "locals", "oct", "pow", "quit", "SyntaxError",
+    "IndentationError", "TabError", "ModuleNotFoundError", "ConnectionResetError",
+    "ConnectionAbortedError", "ConnectionRefusedError", "BlockingIOError", "IOError",
+    "EnvironmentError", "SystemError", "ReferenceError", "FloatingPointError",
+    "UnicodeTranslateError", "__import__", "__build_class__", "__debug__", "__doc__",
+    "__package__", "__spec__", "__loader__", "__builtins__",
+]
+
+# Module paths, `import a.b` and `from .a import b`.
+#
+# A module path is looked up by the steps below, in order. The first step that decides wins.
+#   external       the first segment is a standard library module: it lies outside the project.
+#   roots          the search roots, as `roots.rs` orders them: the roots above the file first
+#                  (the nearest first), then the others.
+#   package-parent the nearest directory above the file that has no `__init__.py`, as for a
+#                  script. A name that a manifest lists as a dependency never matches here.
+# A directory of a sibling file is not a root. A script that imports a neighbor finds it through
+# `package-parent`, after the standard library and after the declared roots.
+[paths]
+separator = "."
+climb = "."
+templates = ["{path}.py", "{path}/__init__.py"]
+package_file = "__init__.py"
+steps = ["external", "roots", "package-parent"]
+# Roots that need no declaration, relative to the project and to each folder with a manifest.
+# A root that holds no file is dropped.
+implicit_roots = ["", "src"]
+external = [
+    "__future__", "abc", "aifc", "argparse", "array", "ast", "asynchat", "asyncio", "asyncore",
+    "atexit", "audioop", "base64", "bdb", "binascii", "binhex", "bisect", "builtins", "bz2",
+    "cProfile", "calendar", "cgi", "cgitb", "chunk", "cmath", "cmd", "code", "codecs", "codeop",
+    "collections", "colorsys", "compileall", "concurrent", "configparser", "contextlib",
+    "contextvars", "copy", "copyreg", "crypt", "csv", "ctypes", "curses", "dataclasses",
+    "datetime", "dbm", "decimal", "difflib", "dis", "distutils", "doctest", "dummy_threading",
+    "email", "encodings", "ensurepip", "enum", "errno", "faulthandler", "fcntl", "filecmp",
+    "fileinput", "fnmatch", "formatter", "fractions", "ftplib", "functools", "gc",
+    "genericpath", "getopt", "getpass", "gettext", "glob", "graphlib", "grp", "gzip", "hashlib",
+    "heapq", "hmac", "html", "http", "imaplib", "imghdr", "imp", "importlib", "inspect", "io",
+    "ipaddress", "itertools", "json", "keyword", "linecache", "locale", "logging", "lzma",
+    "macpath", "mailbox", "mailcap", "marshal", "math", "mimetypes", "mmap", "modulefinder",
+    "msilib", "msvcrt", "multiprocessing", "netrc", "nis", "nntplib", "nt", "ntpath",
+    "nturl2path", "numbers", "opcode", "operator", "optparse", "os", "ossaudiodev", "parser",
+    "pathlib", "pdb", "pickle", "pickletools", "pipes", "pkgutil", "platform", "plistlib",
+    "poplib", "posix", "posixpath", "pprint", "profile", "pstats", "pty", "pwd", "py_compile",
+    "pyclbr", "pydoc", "pydoc_data", "pyexpat", "queue", "quopri", "random", "re", "readline",
+    "reprlib", "resource", "rlcompleter", "runpy", "sched", "secrets", "select", "selectors",
+    "shelve", "shlex", "shutil", "signal", "site", "smtpd", "smtplib", "sndhdr", "socket",
+    "socketserver", "spwd", "sqlite3", "sre_compile", "sre_constants", "sre_parse", "ssl",
+    "stat", "statistics", "string", "stringprep", "struct", "subprocess", "sunau", "symbol",
+    "symtable", "sys", "sysconfig", "syslog", "tabnanny", "tarfile", "telnetlib", "tempfile",
+    "termios", "textwrap", "threading", "time", "timeit", "tkinter", "token", "tokenize",
+    "tomllib", "trace", "traceback", "tracemalloc", "tty", "turtle", "types", "typing",
+    "unicodedata", "unittest", "urllib", "uu", "uuid", "venv", "warnings", "wave", "weakref",
+    "webbrowser", "winreg", "winsound", "wsgiref", "xdrlib", "xml", "xmlrpc", "zipapp",
+    "zipfile", "zipimport", "zlib", "zoneinfo",
+]
+
+# The locations that `pyproject.toml` declares. Each key is a path in the TOML tree.
+# `*` stands for each item of a list or each value of a table.
+[[paths.manifests]]
+file = "pyproject.toml"
+# The values are directories, relative to the folder of the manifest.
+roots = [
+    "tool.setuptools.packages.find.where",
+    "tool.setuptools.package-dir.*",
+    "tool.poetry.packages.*.from",
+    "tool.pdm.build.package-dir",
+    "tool.uv.build-backend.module-root",
+    "tool.maturin.python-source",
+    "tool.pytest.ini_options.pythonpath",
+]
+# The values are paths of packages, such as `src/pkg`. The folder above a package is a root.
+package_parents = [
+    "tool.hatch.build.targets.wheel.packages",
+    "tool.hatch.build.targets.sdist.packages",
+]
+# The values list the requirements of the project. The names stand for installed packages.
+dependencies = [
+    "project.dependencies",
+    "project.optional-dependencies.*",
+    "dependency-groups.*",
+    "tool.poetry.dependencies",
+    "tool.poetry.group.*.dependencies",
+]
+
+# Facts about written types.
+[types]
+constructor = "__init__"
+self_names = ["Self"]
+super_names = ["super"]
+ignore_bases = ["object", "Generic", "Protocol", "ABC"]
+class_wrappers = ["Type", "type"]
+enter = ["__enter__", "__aenter__"]
+iter_methods = ["__iter__", "__aiter__"]
+# A star import skips names that start with this text.
+glob_private = "_"
+tuples = ["tuple", "Tuple"]
+
+# `*args: T` holds a `tuple` of `T`. `**kwargs: T` holds a `dict` from `str` to `T`.
+[types.packing]
+positional = "tuple"
+keyword = "dict"
+keys = "str"
+
+# Written wrappers that pass an argument through: `Optional[X]` is `X`.
+# "0" is the first argument, and "*" is every argument.
+[types.wrappers]
+Optional = "0"
+Union = "*"
+Annotated = "0"
+Final = "0"
+ClassVar = "0"
+Required = "0"
+NotRequired = "0"
+
+# The arguments that a loop over a container yields.
+[types.iterate]
+list = "0"
+set = "0"
+frozenset = "0"
+tuple = "*"
+Sequence = "0"
+MutableSequence = "0"
+Iterable = "0"
+Iterator = "0"
+Collection = "0"
+AsyncIterator = "0"
+AsyncIterable = "0"
+Generator = "0"
+dict = "0"
+Mapping = "0"
+MutableMapping = "0"
+Dict = "0"
+List = "0"
+Set = "0"
+Tuple = "*"
+
+# The arguments that an index of a container yields.
+[types.index]
+list = "0"
+List = "0"
+Sequence = "0"
+MutableSequence = "0"
+tuple = "*"
+Tuple = "*"
+dict = "1"
+Dict = "1"
+Mapping = "1"
+MutableMapping = "1"
