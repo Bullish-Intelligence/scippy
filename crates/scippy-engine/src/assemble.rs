@@ -12,6 +12,7 @@ use crate::facts::{
     RefIndex, RefKind, Scope, ScopeId, Scopes, Written,
 };
 use crate::span::Span;
+use crate::syntax::Tree;
 
 /// What the matches of the queries said about one file.
 #[derive(Default)]
@@ -56,7 +57,7 @@ pub(crate) struct ImportDraft {
 }
 
 /// Make the facts of a file of `text`.
-pub(crate) fn assemble(text: &str, drafts: Drafts, syntax_error: bool) -> FileFacts {
+pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
     let scopes = scopes_of(drafts.scopes, text.len());
     let mut defs = declared(&scopes, text, merged(drafts.defs));
     defs.extend(drafts.imports.iter().map(|i| imported(&scopes, text, i)));
@@ -79,7 +80,7 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, syntax_error: bool) -> FileFa
         globs: drafts.globs,
         exprs: drafts.exprs,
         narrows: drafts.narrows,
-        syntax_error,
+        syntax_error: tree.has_error(),
         index,
     }
 }

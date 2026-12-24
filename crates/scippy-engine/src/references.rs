@@ -11,6 +11,14 @@ use crate::resolver::{Answer, Resolver};
 use crate::span::Span;
 use crate::typing::{Atom, MAX_TYPE_DEPTH, Ty};
 
+/// Whether every base class of a class belongs to the project.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chain {
+    Known,
+    /// A base class outside the project can add members.
+    Open,
+}
+
 impl Resolver<'_> {
     /// The one outcome of a reference.
     pub fn resolve_reference(&self, file: FileId, reference: RefIndex, depth: u32) -> Answer {
@@ -148,13 +156,13 @@ impl Resolver<'_> {
                 .filter(|c| self.is_callable(*c))
                 .filter_map(|c| self.parameters_named(c, name))
                 .collect(),
-            Lookup::Missing => self.fields_named(class, name, true, depth),
-            Lookup::Poison => self.fields_named(class, name, false, depth),
+            Lookup::Missing => self.fields_named(class, name, Chain::Known, depth),
+            Lookup::Poison => self.fields_named(class, name, Chain::Open, depth),
         }
     }
 
     /// Fields that a keyword can name. Behind an external base, only a written field counts.
-    fn fields_named(&self, class: DefId, name: &str, chain_known: bool, depth: u32) -> Vec<Entity> {
+    fn fields_named(&self, class: DefId, name: &str, chain: Chain, depth: u32) -> Vec<Entity> {
         let Lookup::Found(found) = self.class_members(class, name, Search::OwnAndBases, depth + 1)
         else {
             return Vec::new();
@@ -164,7 +172,7 @@ impl Resolver<'_> {
             .filter(|d| {
                 let def = self.def(*d);
                 let is_field = matches!(def.kind(), Some(DeclKind::Variable | DeclKind::Field));
-                is_field && (chain_known || def.written().is_some_and(|w| w.ty.is_some()))
+                is_field && (chain == Chain::Known || def.written().is_some_and(|w| w.ty.is_some()))
             })
             .collect();
         Entity::new(fields).into_iter().collect()

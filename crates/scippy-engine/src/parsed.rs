@@ -76,7 +76,7 @@ impl Inventory {
                     id,
                     text: Arc::clone(source.text()),
                     sha256: source.sha256().to_owned(),
-                    facts: assemble(source.text(), drafts, tree.has_error()),
+                    facts: assemble(source.text(), drafts, &tree),
                 })
             })
             .collect::<Result<_, NoTree>>()?;
