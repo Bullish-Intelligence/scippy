@@ -233,7 +233,7 @@ pub(super) fn order_by_mro(
     let is_external = |s: &SymbolId| externals.contains_key(s);
     let own_members: HashSet<(u32, u32)> = doc.facts.own_members.iter().copied().collect();
     for r in reconciled {
-        if r.kind != ReferenceKind::Member {
+        if r.kind != Some(ReferenceKind::Member) {
             continue;
         }
         let candidates: Vec<SymbolId> = match &r.resolution.outcome {

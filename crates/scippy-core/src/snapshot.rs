@@ -50,7 +50,7 @@ pub(crate) fn reference_record(r: &Reconciled) -> AnalysisReference {
         start: r.reference.start_byte,
         end: r.reference.end_byte,
         outcome,
-        kind: r.kind_known.then_some(r.kind),
+        kind: r.kind,
     }
 }
 

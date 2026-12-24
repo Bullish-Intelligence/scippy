@@ -405,14 +405,15 @@ fn reconcile_native(
                     kind,
                 },
             )| {
-                let kind_known = kind.is_some();
-                let kind = kind.unwrap_or(ReferenceKind::Plain);
+                // The policy of the model reads a kind. A pack that says none names its target
+                // in one way.
+                let policy_kind = kind.unwrap_or(ReferenceKind::Plain);
                 let mut joined: Vec<(&Place, &SymbolId)> = places
                     .iter()
                     .filter_map(|place| declarations.get(place).map(|symbol| (place, symbol)))
                     .collect();
                 let refused =
-                    targeting.refuse(declarations, &reference, kind, &mut joined, |j| j.0);
+                    targeting.refuse(declarations, &reference, policy_kind, &mut joined, |j| j.0);
                 let project_joined = joined.iter().filter(|(place, _)| !place.external).count();
                 let mut resolution = decide(
                     declarations,
@@ -436,7 +437,6 @@ fn reconcile_native(
                 Reconciled {
                     reference,
                     kind,
-                    kind_known,
                     resolution,
                     graph: None,
                 }

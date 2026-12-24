@@ -291,11 +291,8 @@ pub(crate) struct GraphEnds {
 #[derive(Debug)]
 pub(crate) struct Reconciled {
     pub reference: SourceAnchor,
-    /// How the reference names its target in the source.
-    pub kind: ReferenceKind,
-    /// The pack named the kind, so the snapshot records it. A native pack that does not say
-    /// leaves it false, and `kind` is then `Plain`.
-    pub kind_known: bool,
+    /// How the reference names its target in the source. `None`: a native pack did not say.
+    pub kind: Option<ReferenceKind>,
     pub resolution: Resolution,
     /// The raw ends. `None` for a native reference.
     pub graph: Option<GraphEnds>,
@@ -579,8 +576,7 @@ pub(crate) fn reconcile(
             );
             Reconciled {
                 reference,
-                kind,
-                kind_known: true,
+                kind: Some(kind),
                 resolution,
                 graph: Some(GraphEnds {
                     ends: groups.len(),
