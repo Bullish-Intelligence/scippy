@@ -1805,6 +1805,130 @@ mod encoder_facts {
     }
 }
 
+/// The repair of a file with a syntax error, which the caller gives to the parse stage.
+mod repair {
+    use std::cell::Cell;
+
+    use scippy_engine::Origin;
+
+    use super::*;
+
+    const BROKEN: &str = "x = 1 +\ny = 2\n";
+
+    /// The parse of one file with a repair. The result holds what a caller asks.
+    struct Parsed {
+        origin: Origin,
+        text: String,
+        sha256: String,
+        names: Vec<String>,
+        losses: usize,
+        calls: usize,
+    }
+
+    fn parse(files: &[(&str, &str)], repair: &dyn Fn(&str) -> Option<String>) -> Vec<Parsed> {
+        let inventory = Inventory::new(pack(), raw(files)).expect("builds");
+        let calls = Cell::new(0);
+        let counted = |text: &str| {
+            calls.set(calls.get() + 1);
+            repair(text)
+        };
+        let parsed = inventory.parse_with(&counted).expect("parses");
+        let linked = LinkedFacts::link(parsed);
+        inventory
+            .ids()
+            .map(|id| {
+                let file = linked.file(id);
+                Parsed {
+                    origin: file.origin(),
+                    text: file.text().to_owned(),
+                    sha256: file.sha256().to_owned(),
+                    names: linked.declarations(id).map(|d| d.name.to_owned()).collect(),
+                    losses: linked.losses().len(),
+                    calls: calls.get(),
+                }
+            })
+            .collect()
+    }
+
+    fn blank_the_plus(text: &str) -> Option<String> {
+        Some(text.replace('+', " "))
+    }
+
+    #[test]
+    fn a_repair_that_keeps_the_shape_and_fixes_the_tree_is_kept() {
+        let parsed = parse(&[("m.py", BROKEN)], &blank_the_plus);
+        let one = &parsed[0];
+        assert_eq!(one.origin, Origin::Repaired);
+        assert_eq!(one.text, "x = 1  \ny = 2\n");
+        assert_eq!(one.names, ["x", "y"]);
+        assert_eq!(one.losses, 0);
+        assert_eq!(
+            one.sha256,
+            scippy_model::sha256_hex(BROKEN.as_bytes()),
+            "the hash of what the run read"
+        );
+    }
+
+    #[test]
+    fn a_repair_that_changes_the_length_is_not_kept() {
+        let parsed = parse(&[("m.py", BROKEN)], &|t: &str| Some(t.replace("+", "")));
+        let one = &parsed[0];
+        assert_eq!(one.origin, Origin::AsRead);
+        assert_eq!(one.text, BROKEN);
+        assert_eq!(one.losses, 1);
+        assert_eq!(one.names, ["x"], "the facts of the text as read");
+    }
+
+    #[test]
+    fn a_repair_that_moves_a_line_break_is_not_kept() {
+        let parsed = parse(&[("m.py", BROKEN)], &|t: &str| {
+            Some(t.replace("+\n", "\n+"))
+        });
+        assert_eq!(parsed[0].origin, Origin::AsRead);
+        assert_eq!(parsed[0].losses, 1);
+    }
+
+    #[test]
+    fn a_repair_that_does_not_help_is_not_kept() {
+        let parsed = parse(&[("m.py", BROKEN)], &|t: &str| Some(t.to_owned()));
+        assert_eq!(parsed[0].origin, Origin::AsRead);
+        assert_eq!(parsed[0].text, BROKEN);
+        assert_eq!(parsed[0].losses, 1);
+    }
+
+    #[test]
+    fn a_repair_that_gives_nothing_leaves_the_file_as_read() {
+        let parsed = parse(&[("m.py", BROKEN)], &|_: &str| None);
+        assert_eq!(parsed[0].origin, Origin::AsRead);
+        assert_eq!(parsed[0].losses, 1);
+    }
+
+    #[test]
+    fn a_clean_file_never_reaches_the_repair() {
+        let parsed = parse(
+            &[("a.py", "x = 1\n"), ("b.py", BROKEN), ("c.py", "y = 2\n")],
+            &blank_the_plus,
+        );
+        assert!(
+            parsed.iter().all(|p| p.calls == 1),
+            "one call for the one broken file"
+        );
+        assert_eq!(
+            parsed.iter().map(|p| p.origin).collect::<Vec<_>>(),
+            [Origin::AsRead, Origin::Repaired, Origin::AsRead]
+        );
+    }
+
+    #[test]
+    fn a_caller_without_a_repair_parses_as_before() {
+        let inventory = Inventory::new(pack(), raw(&[("m.py", BROKEN)])).expect("builds");
+        let parsed = inventory.parse().expect("parses");
+        let id = inventory.id_of("m.py").expect("m");
+        assert_eq!(parsed.get(id).origin(), Origin::AsRead);
+        assert_eq!(LinkedFacts::link(parsed).losses().len(), 1);
+    }
+}
+
 mod positional_only {
     use super::*;
 
