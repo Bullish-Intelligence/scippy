@@ -35,6 +35,8 @@ pub(crate) struct Drafts {
     pub globs: Vec<Glob>,
     /// Loops: their code can run again.
     pub loops: Vec<Span>,
+    /// Code in these spans runs later than its place in the text says.
+    pub deferred: Vec<Span>,
     pub exports: Vec<ExportDraft>,
 }
 
@@ -101,6 +103,7 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
         globs: drafts.globs,
         exprs: drafts.exprs,
         narrows: drafts.narrows,
+        deferred: disjoint(&drafts.deferred),
         exports: export_list(text, &drafts.exports),
         syntax_error: tree.has_error(),
         index,

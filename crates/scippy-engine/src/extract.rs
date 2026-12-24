@@ -89,6 +89,7 @@ impl Collector {
             Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
+            Rule::Deferred(slot) => self.drafts.deferred.push(m.one(*slot)),
             Rule::Export(r) => self.drafts.exports.push(ExportDraft {
                 source: m.one(r.source),
                 sequence: r.sequence.is_some(),

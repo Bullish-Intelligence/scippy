@@ -39,24 +39,24 @@
 
 ; The first parameter of a method holds the instance, or the class for a classmethod. It can
 ; carry an annotation. A static method has no receiver.
-((class_definition body: (block (function_definition parameters: (parameters . (identifier) @name @definition.parameter))))
+((class_definition body: (block (function_definition parameters: (parameters . (comment)? . (identifier) @name @definition.parameter))))
   (#set! definition.receiver "instance"))
-((class_definition body: (block (function_definition parameters: (parameters . (typed_parameter . (identifier) @name @definition.parameter)))))
+((class_definition body: (block (function_definition parameters: (parameters . (comment)? . (typed_parameter . (identifier) @name @definition.parameter)))))
   (#set! definition.receiver "instance"))
 ((class_definition body: (block (decorated_definition (decorator (_) @_decor)
-    definition: (function_definition parameters: (parameters . (identifier) @name @definition.parameter)))))
+    definition: (function_definition parameters: (parameters . (comment)? . (identifier) @name @definition.parameter)))))
   (#not-match? @_decor "^(staticmethod|classmethod)$")
   (#set! definition.receiver "instance"))
 ((class_definition body: (block (decorated_definition (decorator (_) @_decor)
-    definition: (function_definition parameters: (parameters . (typed_parameter . (identifier) @name @definition.parameter))))))
+    definition: (function_definition parameters: (parameters . (comment)? . (typed_parameter . (identifier) @name @definition.parameter))))))
   (#not-match? @_decor "^(staticmethod|classmethod)$")
   (#set! definition.receiver "instance"))
 ((class_definition body: (block (decorated_definition (decorator (_) @_decor)
-    definition: (function_definition parameters: (parameters . (identifier) @name @definition.parameter)))))
+    definition: (function_definition parameters: (parameters . (comment)? . (identifier) @name @definition.parameter)))))
   (#eq? @_decor "classmethod")
   (#set! definition.receiver "class"))
 ((class_definition body: (block (decorated_definition (decorator (_) @_decor)
-    definition: (function_definition parameters: (parameters . (typed_parameter . (identifier) @name @definition.parameter))))))
+    definition: (function_definition parameters: (parameters . (comment)? . (typed_parameter . (identifier) @name @definition.parameter))))))
   (#eq? @_decor "classmethod")
   (#set! definition.receiver "class"))
 
@@ -101,3 +101,6 @@
 ; type X = ...   (the alias is a name that holds a type)
 (type_alias_statement . (type . (identifier) @name @definition.variable) . (type (_) @value))
 (type_alias_statement . (type (generic_type . (identifier) @name @definition.variable)) . (type (_) @value))
+
+; An annotation reads every binding of the module, as the type checkers read it.
+(type) @deferred

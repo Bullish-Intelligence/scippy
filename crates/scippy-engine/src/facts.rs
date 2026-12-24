@@ -263,6 +263,8 @@ pub struct FileFacts {
     pub(crate) globs: Vec<Glob>,
     pub(crate) exprs: BTreeMap<Span, Expr>,
     pub(crate) narrows: Vec<Narrow>,
+    /// Spans of code that run later than their place in the text says.
+    pub(crate) deferred: Vec<Span>,
     /// The names that the module lists as its exports, when it lists them in full.
     pub(crate) exports: Option<Vec<String>>,
     pub(crate) syntax_error: bool,

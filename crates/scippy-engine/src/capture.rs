@@ -99,6 +99,7 @@ enum Capture {
     NoDefinition,
     Owner,
     Loop,
+    Deferred,
     ExportSource,
     ExportSequence,
     ExportElement,
@@ -131,7 +132,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 41] = [
+const FIXED: [(&str, Capture); 42] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -162,6 +163,7 @@ const FIXED: [(&str, Capture); 41] = [
     ("no-definition", Capture::NoDefinition),
     ("owner", Capture::Owner),
     ("loop", Capture::Loop),
+    ("deferred", Capture::Deferred),
     ("exports.source", Capture::ExportSource),
     ("exports.sequence", Capture::ExportSequence),
     ("exports.element", Capture::ExportElement),
@@ -234,6 +236,9 @@ pub(crate) enum Rule {
     NoDefinition(Slot),
     /// A loop: its code can run again, so a name that the loop binds is visible from all of it.
     Loop(Slot),
+    /// Code in this span runs later than its place in the text says, such as an annotation that
+    /// the program reads as a text. It sees every binding.
+    Deferred(Slot),
     /// A line of the list of names that a module exports.
     Export(ExportRule),
     /// An expression node for the type layer.
@@ -602,6 +607,7 @@ impl<'q> Shape<'q> {
             Anchor::Unbind => Rule::Unbind(self.required(C::Unbind)?),
             Anchor::NoDefinition => Rule::NoDefinition(self.required(C::NoDefinition)?),
             Anchor::Loop => Rule::Loop(self.required(C::Loop)?),
+            Anchor::Deferred => Rule::Deferred(self.required(C::Deferred)?),
             Anchor::Export => Rule::Export(ExportRule {
                 source: self.required(C::ExportSource)?,
                 sequence: self.optional(C::ExportSequence)?,
@@ -736,6 +742,7 @@ enum Anchor {
     Unbind,
     NoDefinition,
     Loop,
+    Deferred,
     Export,
     Expr(ExprKind),
     Narrow,
@@ -755,6 +762,7 @@ impl Anchor {
             Capture::Unbind => Self::Unbind,
             Capture::NoDefinition => Self::NoDefinition,
             Capture::Loop => Self::Loop,
+            Capture::Deferred => Self::Deferred,
             Capture::ExportSource => Self::Export,
             Capture::Expr(kind) => Self::Expr(kind),
             Capture::NarrowName => Self::Narrow,

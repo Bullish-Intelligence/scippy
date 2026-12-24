@@ -1301,6 +1301,17 @@ mod limits {
     }
 
     #[test]
+    fn a_package_that_imports_its_own_submodule_by_name_finds_the_submodule() {
+        let r = run(&[
+            ("pkg/__init__.py", "from . import sub\n"),
+            ("pkg/sub.py", "x = 1\n"),
+            ("u.py", "from pkg import sub\n"),
+        ]);
+        assert_eq!(r.at("pkg/__init__.py", "sub", 1), "module pkg/sub.py");
+        assert_eq!(r.at("u.py", "sub", 1), "module pkg/sub.py");
+    }
+
+    #[test]
     fn a_star_import_cycle_is_an_import_cycle() {
         let r = run(&[
             ("a.py", "from b import *\n"),
@@ -1365,6 +1376,14 @@ mod receivers {
         let code = "class A:\n    def put(self: \"A\"):\n        self.n = 1\n    def get(self):\n        return self.n\n";
         let r = run(&[("m.py", code)]);
         assert_eq!(r.at("m.py", "n", 1), "m.py:n@3");
+    }
+
+    #[test]
+    fn a_comment_before_the_first_parameter_does_not_hide_the_receiver() {
+        let code = "class A:\n    def put(  # note\n        self,\n        other,\n    ):\n        self.n = 1\n    def get(\n        self,  # first\n        # about other\n        other,\n    ):\n        return self.n, other.k\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@6");
+        assert_eq!(r.at("m.py", "k", 1), "unresolved receiver-unknown");
     }
 
     #[test]
@@ -1451,6 +1470,25 @@ mod order_in_text {
         assert_eq!(r.at("m.py", "last", 1), "m.py:last@3");
         assert_eq!(r.at("m.py", "last", 2), "m.py:last@3");
         assert_eq!(r.at("m.py", "more", 1), "unresolved no-binding");
+    }
+
+    #[test]
+    fn an_annotation_sees_every_binding_of_the_module() {
+        let code =
+            "class A:\n    def m(self, other: B) -> B: ...\nx: B = None\nclass B: ...\ny = B\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "B", 1), "m.py:B@4");
+        assert_eq!(r.at("m.py", "B", 2), "m.py:B@4");
+        assert_eq!(r.at("m.py", "B", 3), "m.py:B@4");
+        assert_eq!(r.at("m.py", "B", 4), "m.py:B@4");
+    }
+
+    #[test]
+    fn a_recursive_alias_and_a_lambda_that_names_its_variable_see_the_binding() {
+        let code = "type Json = dict[str, Json] | int\nf = lambda n: f(n)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "Json", 1), "m.py:Json@1");
+        assert_eq!(r.at("m.py", "f", 1), "m.py:f@2");
     }
 
     #[test]

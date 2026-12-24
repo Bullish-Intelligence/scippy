@@ -15,7 +15,7 @@ use crate::outcome::{DefId, Entity, Outcome, Reason, Route, Site, Target};
 use crate::pack::Pack;
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::paths::{Located, Paths};
-use crate::span::Span;
+use crate::span::{Span, containing};
 use crate::typing::Ty;
 
 /// An outcome and the mechanism that decided it.
@@ -139,8 +139,9 @@ impl<'a> Resolver<'a> {
         let later = facts
             .scope_chain(here)
             .take_while(|s| *s != def.scope)
-            .any(|s| facts.scope(s).deferred);
-        !in_own_value(def, pos) && (pos >= from || later || repeat.is_some_and(|l| l.holds(pos)))
+            .any(|s| facts.scope(s).deferred)
+            || containing(&facts.deferred, Span::new(pos as usize, pos as usize + 1)).is_some();
+        later || (!in_own_value(def, pos) && (pos >= from || repeat.is_some_and(|l| l.holds(pos))))
     }
 
     /// What a plain name means at `pos` of `file`.
@@ -261,9 +262,9 @@ impl<'a> Resolver<'a> {
             return Outcome::module(unit);
         };
         match self.top_member(unit, item) {
-            Outcome::Unresolved(Reason::NameNotInModule) => self
+            Outcome::Unresolved(reason @ (Reason::NameNotInModule | Reason::ImportCycle)) => self
                 .child_module(unit, item)
-                .map_or_else(|| Outcome::no(Reason::NameNotInModule), Outcome::module),
+                .map_or_else(|| Outcome::no(reason), Outcome::module),
             found => found,
         }
     }
