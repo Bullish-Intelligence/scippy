@@ -101,6 +101,8 @@ enum Capture {
     Loop,
     Deferred,
     Binds,
+    Dotted,
+    DottedSegment,
     Decorated,
     DecoratedDefinition,
     ExportSource,
@@ -135,7 +137,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 45] = [
+const FIXED: [(&str, Capture); 47] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -168,6 +170,8 @@ const FIXED: [(&str, Capture); 45] = [
     ("loop", Capture::Loop),
     ("deferred", Capture::Deferred),
     ("binds", Capture::Binds),
+    ("dotted", Capture::Dotted),
+    ("dotted.segment", Capture::DottedSegment),
     ("decorated", Capture::Decorated),
     ("decorated.definition", Capture::DecoratedDefinition),
     ("exports.source", Capture::ExportSource),
@@ -248,6 +252,9 @@ pub(crate) enum Rule {
     /// A target that binds names: every name that the target holds, through the container nodes
     /// that `[targets]` of the pack lists, is a variable.
     Binds(Slot),
+    /// One name of a path of names in one node, such as `a.b.c`, that is not an expression. Every
+    /// name after the first is a member of the path before it.
+    Dotted { whole: Slot, segment: Slot },
     /// A declaration with decorators. A summary of the declaration starts at the decorators.
     Decorated { whole: Slot, definition: Slot },
     /// A line of the list of names that a module exports.
@@ -623,6 +630,10 @@ impl<'q> Shape<'q> {
             Anchor::Loop => Rule::Loop(self.required(C::Loop)?),
             Anchor::Deferred => Rule::Deferred(self.required(C::Deferred)?),
             Anchor::Binds => Rule::Binds(self.required(C::Binds)?),
+            Anchor::Dotted => Rule::Dotted {
+                whole: self.required(C::Dotted)?,
+                segment: self.required(C::DottedSegment)?,
+            },
             Anchor::Decorated => Rule::Decorated {
                 whole: self.required(C::Decorated)?,
                 definition: self.required(C::DecoratedDefinition)?,
@@ -764,6 +775,7 @@ enum Anchor {
     Loop,
     Deferred,
     Binds,
+    Dotted,
     Decorated,
     Export,
     Expr(ExprKind),
@@ -786,6 +798,7 @@ impl Anchor {
             Capture::Loop => Self::Loop,
             Capture::Deferred => Self::Deferred,
             Capture::Binds => Self::Binds,
+            Capture::DottedSegment => Self::Dotted,
             Capture::Decorated => Self::Decorated,
             Capture::ExportSource => Self::Export,
             Capture::Expr(kind) => Self::Expr(kind),

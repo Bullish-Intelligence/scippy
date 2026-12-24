@@ -8,7 +8,7 @@ id = "python"
 grammar = "python"
 extensions = [".py"]
 skip_dirs = [".git", ".venv", "__pycache__", "node_modules", ".devenv", "target"]
-queries = ["declarations.scm", "scopes.scm", "types.scm"]
+queries = ["declarations.scm", "match.scm", "scopes.scm", "types.scm"]
 
 # Names that need no declaration, by what they are. The kinds are those of the builtins stub of
 # the Stack Graphs Python crate. `True`, `False`, and `None` are constants that the stub lacks.

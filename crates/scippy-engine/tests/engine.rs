@@ -2041,6 +2041,78 @@ mod targets {
     }
 }
 
+/// The patterns of a match statement: a name binds, a dotted name reads, a keyword names a field.
+mod patterns {
+    use super::*;
+
+    const MOD: &str = "class Const:\n    Inner = 1\nclass Cls: ...\n";
+    const MATCH: &str = "import mod\nclass Point:\n    x = 0\n    y = 0\nmatch p:\n    case mod.Const.Inner:\n        pass\n    case Point(x=0, y=yy):\n        print(yy)\n    case mod.Cls():\n        pass\n    case {\"k\": v, **rest}:\n        print(v, rest)\n    case [a, b, *others]:\n        print(a, b, others)\n    case Point() | mod.Cls():\n        pass\n    case (c, d) as both:\n        print(c, d, both)\n    case int(n):\n        print(n)\n    case _:\n        pass\n";
+
+    fn report() -> Report {
+        run(&[("mod.py", MOD), ("m.py", MATCH)])
+    }
+
+    #[test]
+    fn a_dotted_value_pattern_reads_each_name_through_the_one_before() {
+        let r = report();
+        assert_eq!(r.at("m.py", "mod", 1), "module mod.py");
+        assert_eq!(r.at("m.py", "Const", 1), "mod.py:Const@1");
+        assert_eq!(r.at("m.py", "Inner", 1), "mod.py:Inner@2");
+    }
+
+    #[test]
+    fn a_class_pattern_reads_its_class_and_its_keywords_name_fields() {
+        let r = report();
+        assert_eq!(r.at("m.py", "Point", 1), "m.py:Point@2");
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@3");
+        assert_eq!(r.at("m.py", "y", 1), "m.py:y@4");
+        assert_eq!(r.at("m.py", "Cls", 1), "mod.py:Cls@3");
+        assert_eq!(r.at("m.py", "Cls", 2), "mod.py:Cls@3");
+    }
+
+    #[test]
+    fn a_capture_name_binds_in_every_form_of_a_pattern() {
+        let r = report();
+        for (name, line) in [
+            ("yy", 8),
+            ("v", 12),
+            ("rest", 12),
+            ("a", 14),
+            ("b", 14),
+            ("others", 14),
+            ("c", 18),
+            ("d", 18),
+            ("both", 18),
+            ("n", 20),
+        ] {
+            assert_eq!(
+                r.at("m.py", name, 1),
+                format!("m.py:{name}@{line}"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_capture_name_in_an_or_pattern_and_the_wildcard_leave_no_reference_without_a_binding() {
+        let r = report();
+        assert!(
+            r.rows
+                .iter()
+                .filter(|x| x.path == "m.py")
+                .all(|x| !x.answer.contains("no-binding") || x.text == "p")
+        );
+    }
+
+    #[test]
+    fn a_keyword_of_a_class_pattern_names_a_member_that_the_class_declares_in_a_method() {
+        let code = "class P:\n    def __init__(self):\n        self.size = 1\nmatch q:\n    case P(size=s):\n        print(s)\n    case P(nothing=t):\n        pass\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "size", 1), "m.py:size@3");
+        assert_eq!(r.at("m.py", "nothing", 1), "unresolved member-not-found");
+    }
+}
+
 /// The engine holds no language name and no language rule: a search of its source finds none.
 mod no_language_in_the_engine {
     use super::*;

@@ -29,6 +29,8 @@ struct Collector<'a> {
     tree: &'a Tree,
     drafts: Drafts,
     refs: BTreeMap<Span, RefKind>,
+    /// The names of each path of names, by the span of the path.
+    paths: BTreeMap<Span, Vec<Span>>,
 }
 
 fn slice(text: &str, span: Span) -> &str {
@@ -53,6 +55,7 @@ impl<'a> Collector<'a> {
             tree,
             drafts: Drafts::default(),
             refs: BTreeMap::new(),
+            paths: BTreeMap::new(),
         }
     }
 
@@ -102,6 +105,12 @@ impl<'a> Collector<'a> {
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
             Rule::Binds(slot) => self.binds(m.one(*slot)),
+            Rule::Dotted { whole, segment } => {
+                self.paths
+                    .entry(m.one(*whole))
+                    .or_default()
+                    .push(m.one(*segment));
+            }
             Rule::Deferred(slot) => self.drafts.deferred.push(m.one(*slot)),
             Rule::Decorated { whole, definition } => self
                 .drafts
@@ -119,6 +128,26 @@ impl<'a> Collector<'a> {
                 ty: m.one(*ty),
                 range: m.one(*range),
             }),
+        }
+    }
+
+    /// Each name after the first reads a member of the names before it. The expression of the
+    /// names up to one name is known to the type layer, as for an attribute.
+    fn dotted(&mut self, names: &[Span]) {
+        let Some(first) = names.first() else {
+            return;
+        };
+        for (i, member) in names.iter().enumerate().skip(1) {
+            let object = Span::new(first.start as usize, names[i - 1].end as usize);
+            let whole = Span::new(first.start as usize, member.end as usize);
+            self.drafts.exprs.insert(
+                whole,
+                Expr::Attr {
+                    head: object,
+                    member: *member,
+                },
+            );
+            self.offer(*member, RefKind::Qualified { object, whole });
         }
     }
 
@@ -213,6 +242,11 @@ impl<'a> Collector<'a> {
     }
 
     fn finish(mut self) -> Drafts {
+        for mut names in std::mem::take(&mut self.paths).into_values() {
+            names.sort();
+            names.dedup();
+            self.dotted(&names);
+        }
         self.drafts.refs = self
             .refs
             .into_iter()
