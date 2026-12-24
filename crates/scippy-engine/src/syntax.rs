@@ -3,7 +3,11 @@
 //! The rest of the engine sees grammars, trees, queries, slots, and spans. A move to another
 //! version of the runtime changes this file only.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use streaming_iterator::StreamingIterator;
 use tree_sitter_language::LanguageFn;
@@ -12,13 +16,27 @@ use crate::span::Span;
 
 /// A grammar that a caller hands to the engine.
 #[derive(Clone)]
-pub struct Grammar(tree_sitter::Language);
+pub struct Grammar {
+    language: tree_sitter::Language,
+    /// Tells grammars apart, so that a thread keeps one parser for each.
+    id: usize,
+}
 
 impl Grammar {
     /// The grammar of a `tree-sitter-*` crate: `Grammar::new(tree_sitter_x::LANGUAGE)`.
     pub fn new(language: LanguageFn) -> Self {
-        Self(tree_sitter::Language::from(language))
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self {
+            language: tree_sitter::Language::from(language),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
     }
+}
+
+thread_local! {
+    /// One parser for each grammar and each thread. Making a parser costs more than parsing a
+    /// small file.
+    static PARSERS: RefCell<HashMap<usize, tree_sitter::Parser>> = RefCell::new(HashMap::new());
 }
 
 /// The syntax tree of one text.
@@ -28,9 +46,18 @@ impl Tree {
     /// Parse `text`. The result is `None` when the runtime gives up, which it does not do for
     /// a grammar that loaded.
     pub fn parse(grammar: &Grammar, text: &str) -> Option<Self> {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&grammar.0).ok()?;
-        parser.parse(text, None).map(Self)
+        PARSERS.with(|parsers| {
+            let mut parsers = parsers.borrow_mut();
+            let parser = match parsers.entry(grammar.id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(slot) => {
+                    let mut parser = tree_sitter::Parser::new();
+                    parser.set_language(&grammar.language).ok()?;
+                    slot.insert(parser)
+                }
+            };
+            parser.parse(text, None).map(Self)
+        })
     }
 
     /// The tree holds an error node or a missing node.
@@ -69,7 +96,7 @@ pub struct Query(tree_sitter::Query);
 
 impl Query {
     pub fn compile(grammar: &Grammar, text: &str) -> Result<Self, QueryError> {
-        tree_sitter::Query::new(&grammar.0, text)
+        tree_sitter::Query::new(&grammar.language, text)
             .map(Self)
             .map_err(|e| {
                 QueryError(format!(

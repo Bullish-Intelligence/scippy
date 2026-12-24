@@ -97,14 +97,17 @@ fn write_tables(linked: &LinkedFacts<'_>, prefix: &Path) -> std::io::Result<()> 
         std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("defs.tsv"))?);
     let mut refs =
         std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("refs.tsv"))?);
+    let all_lines: std::collections::HashMap<_, _> = inventory
+        .ids()
+        .map(|id| (id, Lines::new(linked.file(id).text())))
+        .collect();
     let site = |id: scippy_engine::DefId, span: Span| {
-        let file = linked.file(id.file());
-        let (line, col) = Lines::new(file.text()).at(span.start);
+        let (line, col) = all_lines[&id.file()].at(span.start);
         format!("{}:{line}:{col}", inventory.file(id.file()).path())
     };
     for id in inventory.ids() {
         let path = inventory.file(id).path();
-        let lines = Lines::new(linked.file(id).text());
+        let lines = &all_lines[&id];
         for decl in linked.declarations(id) {
             let (line, col) = lines.at(decl.name_span.start);
             writeln!(
