@@ -330,3 +330,56 @@ fn a_default_value_in_a_class_body_names_a_class_variable() {
         .collect();
     assert_eq!(links, ["scippy python workspace . m/C#base."]);
 }
+
+/// The symbol that an index gives to the reference at `line` and `start` of `m.py`.
+fn symbol_at(index: &Index, line: i32, start: i32) -> Option<String> {
+    occurrences(index, false)
+        .into_iter()
+        .find(|(path, range, _)| path == "m.py" && range[0] == line && range[1] == start)
+        .map(|(_, _, symbol)| symbol)
+}
+
+#[test]
+fn both_engines_give_a_name_of_the_standard_library_the_same_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "m.py",
+        "from typing import Optional\nimport json\n\n\ndef f(x: Optional[int]) -> str:\n    return json.dumps(x)\n",
+    );
+    let (stack, _) = index(dir.path(), "stack-graphs");
+    let (scippy, _) = index(dir.path(), "scippy");
+    // Stack Graphs links the module and the name in the import statement only.
+    for (line, start) in [(0, 5), (0, 19)] {
+        let wanted = symbol_at(&stack, line, start).unwrap_or_else(|| {
+            panic!(
+                "no link at {line}:{start}: {:?}",
+                occurrences(&stack, false)
+            )
+        });
+        assert_eq!(
+            symbol_at(&scippy, line, start),
+            Some(wanted),
+            "{line}:{start}"
+        );
+    }
+    // The Scippy engine also links the uses of the name, with the same symbol.
+    let optional = symbol_at(&scippy, 0, 19).unwrap();
+    assert!(optional.ends_with(" typing/Optional."), "{optional}");
+    assert_eq!(symbol_at(&scippy, 4, 9), Some(optional));
+    // It links the first member of a module. The engine does not know the kind of the name, so it
+    // writes a term.
+    let dumps = symbol_at(&scippy, 5, 16).unwrap();
+    assert!(dumps.ends_with(" json/dumps."), "{dumps}");
+}
+
+#[test]
+fn the_scippy_engine_names_a_module_that_is_not_in_the_library_by_its_first_name() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "m.py", "import numpy as np\n\nnp.array(1)\n");
+    let (scippy, _) = index(dir.path(), "scippy");
+    let module = symbol_at(&scippy, 0, 7).expect("the import names the module");
+    assert_eq!(module, "scippy python numpy . numpy/");
+    let name = symbol_at(&scippy, 2, 3).expect("the first member names a name");
+    assert_eq!(name, "scippy python numpy . numpy/array.");
+}

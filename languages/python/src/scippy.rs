@@ -13,11 +13,11 @@ use scippy_core::{
     Analysis, DeclKind, Descriptor, Engine, EngineLanguage, ExternalIdentity, HeaderSupertype,
     HierarchyFailure, InputProblem, LanguagePack, Manifest, NativeAnalysis, NativeInput,
     NativeOutput, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
-    ProjectRelativePath, Redeclaration, RootMode, Scope, analyze_with_engine,
+    ProjectRelativePath, Redeclaration, RootMode, Scope, SymbolKind, analyze_with_engine,
 };
-use scippy_engine::{Claim, Grammar, Grammars, Pack, PackSource};
+use scippy_engine::{Claim, Grammar, Grammars, Listing, Outside, Pack, PackSource};
 
-use super::{BUILTINS_MODULE, PythonModel, PythonPack, describe, stub_version};
+use super::{BUILTINS_MODULE, PythonModel, PythonPack, STDLIB_MANAGER, describe, stub_version};
 
 /// The Python pack that uses the Scippy engine. `PythonPack` is the one that uses Stack Graphs.
 pub struct PythonScippyPack;
@@ -159,6 +159,49 @@ impl EngineLanguage for Prepared {
             descriptors: identity.descriptors,
             kind: identity.kind,
             display_name: identity.display_name,
+        }
+    }
+
+    /// A module is a namespace of its path, and a name in it is a term below the namespaces. The
+    /// engine does not know what the name is, and the stubs write an alias such as `List = list`
+    /// as a name of its own, so the symbol of a name is not the symbol of what it aliases.
+    fn outside_identity(&self, outside: &Outside) -> ExternalIdentity {
+        let mut descriptors: Vec<Descriptor> = outside
+            .path()
+            .iter()
+            .map(|segment| Descriptor::Namespace(segment.clone()))
+            .collect();
+        let (kind, display_name) = match outside.name() {
+            Some(name) => {
+                descriptors.push(Descriptor::Term(name.to_owned()));
+                (SymbolKind::Unspecified, name.to_owned())
+            }
+            None => (
+                SymbolKind::Module,
+                outside.path().last().cloned().unwrap_or_default(),
+            ),
+        };
+        ExternalIdentity {
+            package: self.outside_package(outside),
+            descriptors,
+            kind,
+            display_name,
+        }
+    }
+}
+
+impl Prepared {
+    /// The package of an outside module. The standard library has its own package, at the version
+    /// of the builtins. Any other module is in the package that its first name gives, and the
+    /// engine does not know its version.
+    fn outside_package(&self, outside: &Outside) -> Package {
+        match (outside.listing(), outside.path().first()) {
+            (Listing::Unlisted, Some(first)) => Package {
+                manager: STDLIB_MANAGER.to_owned(),
+                name: first.clone(),
+                version: String::new(),
+            },
+            _ => self.stdlib.clone(),
         }
     }
 }

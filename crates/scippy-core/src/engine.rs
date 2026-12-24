@@ -12,6 +12,7 @@
 //! | ambiguous | the name spans of the sites of every candidate |
 //! | module | the span `(0, 0)` of its document |
 //! | builtin | the virtual symbol of the name |
+//! | outside | the virtual symbol of the module, or of the name in the module |
 //! | unresolved | none, and the reason of the engine |
 //!
 //! The adapter drops no input. A loss of the engine goes through [`NativeOutput::lose`].
@@ -20,7 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scippy_engine::{
-    DefId, FileId, Inventory, LinkedFacts, Origin, Outcome, Pack, RawFile, Span, Target,
+    DefId, FileId, Inventory, LinkedFacts, Origin, Outcome, Outside, Pack, RawFile, Span, Target,
 };
 use scippy_model::{
     DeclKind, Diagnostic, InputProblem, LossReason, LossScope, Role, Severity, Stage,
@@ -39,6 +40,9 @@ pub trait EngineLanguage: Send + Sync {
     fn repair_syntax(&self, source: &str) -> Option<String>;
     /// The identity of the symbol of a name that the pack lists as built in, with what it is.
     fn builtin_identity(&self, name: &str, kind: DeclKind) -> ExternalIdentity;
+    /// The identity of the symbol of a module that lies outside the project, or of a name in it.
+    /// The code names it in an import, and the language does not know what the name is.
+    fn outside_identity(&self, outside: &Outside) -> ExternalIdentity;
 }
 
 /// Index the sources and the manifests of `input` with the engine.
@@ -104,7 +108,7 @@ fn translate(
 ) -> NativeOutput {
     let inventory = linked.inventory();
     let mut output = NativeOutput::default();
-    let mut builtins: BTreeMap<String, VirtualSymbol> = BTreeMap::new();
+    let mut externals: BTreeMap<String, VirtualSymbol> = BTreeMap::new();
     for id in inventory.ids() {
         let path = inventory.file(id).path();
         let declarations = linked
@@ -136,13 +140,23 @@ fn translate(
                     }
                     Outcome::Resolved(Target::Module(file)) => vec![module(inventory, *file)],
                     Outcome::Resolved(Target::Builtin(kind)) => {
-                        builtins
+                        externals
                             .entry(site.text.to_owned())
                             .or_insert_with(|| VirtualSymbol {
                                 key: site.text.to_owned(),
                                 identity: language.builtin_identity(site.text, *kind),
                             });
                         vec![NativeTarget::Virtual(site.text.to_owned())]
+                    }
+                    Outcome::Resolved(Target::Outside(outside)) => {
+                        let key = outside_key(outside);
+                        externals
+                            .entry(key.clone())
+                            .or_insert_with(|| VirtualSymbol {
+                                key: key.clone(),
+                                identity: language.outside_identity(outside),
+                            });
+                        vec![NativeTarget::Virtual(key)]
                     }
                     Outcome::Ambiguous(candidates) => {
                         let all: Vec<DefId> = candidates
@@ -191,7 +205,7 @@ fn translate(
             });
         }
     }
-    output.virtual_symbols = builtins.into_values().collect();
+    output.virtual_symbols = externals.into_values().collect();
     lose_unclaimed(inventory, input, &mut output);
     for loss in linked.losses() {
         let path = match &loss.scope {
@@ -218,6 +232,13 @@ fn translate(
         ));
     }
     output
+}
+
+/// The key of the virtual symbol of an outside target. A builtin has its name for a key, and a
+/// name never holds a colon, so the keys of the two kinds never meet.
+fn outside_key(outside: &Outside) -> String {
+    let name = outside.name().unwrap_or("");
+    format!("outside:{}:{name}", outside.path().join("."))
 }
 
 /// The module of a file: the empty span at its start.
