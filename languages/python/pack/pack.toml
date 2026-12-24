@@ -46,6 +46,12 @@ variable = [
     "__spec__", "copyright", "credits", "exit", "license", "quit",
 ]
 
+# The nodes through which a target binds names: `a, (b, *c) = v`, `with f() as (a, b)`.
+# A name inside a call or in an item of a value is no binding.
+[targets]
+containers = ["tuple", "list", "list_splat", "tuple_pattern", "list_pattern", "pattern_list", "list_splat_pattern", "parenthesized_expression"]
+leaf = "identifier"
+
 # Module paths, `import a.b` and `from .a import b`.
 #
 # A module path is looked up by the steps below, in order. The first step that decides wins.

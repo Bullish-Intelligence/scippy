@@ -72,6 +72,31 @@ impl Tree {
         digest_walk(&self.0, text, entries)
     }
 
+    /// The spans of the names that a target binds. The target is the node at `target`. A name is
+    /// a node of kind `leaf`, found through the nodes of the kinds in `containers` only: a name
+    /// inside a call or an item of a value is no binding.
+    pub fn leaves(&self, target: Span, containers: &[String], leaf: &str) -> Vec<Span> {
+        let Some(node) = self
+            .0
+            .root_node()
+            .descendant_for_byte_range(target.start as usize, target.end as usize)
+        else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        let mut open = vec![node];
+        while let Some(node) = open.pop() {
+            if node.kind() == leaf {
+                found.push(Span::new(node.start_byte(), node.end_byte()));
+            } else if containers.iter().any(|c| c == node.kind()) {
+                let mut cursor = node.walk();
+                open.extend(node.named_children(&mut cursor));
+            }
+        }
+        found.sort();
+        found
+    }
+
     /// The tree holds an error node or a missing node.
     pub fn has_error(&self) -> bool {
         self.0.root_node().has_error()

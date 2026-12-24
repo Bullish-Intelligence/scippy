@@ -18,6 +18,8 @@
 (pattern/identifier) @name @definition.variable
 (named_expression name: (identifier) @name @definition.variable)
 (as_pattern alias: (as_pattern_target (identifier) @name @definition.variable))
+; A target that holds several names: `with f() as (host, port)`.
+(as_pattern alias: (as_pattern_target) @binds)
 (splat_pattern (identifier) @name @definition.variable)
 (pattern/list_splat_pattern (identifier) @name @definition.variable)
 

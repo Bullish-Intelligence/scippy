@@ -100,6 +100,7 @@ enum Capture {
     Owner,
     Loop,
     Deferred,
+    Binds,
     Decorated,
     DecoratedDefinition,
     ExportSource,
@@ -134,7 +135,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 44] = [
+const FIXED: [(&str, Capture); 45] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -166,6 +167,7 @@ const FIXED: [(&str, Capture); 44] = [
     ("owner", Capture::Owner),
     ("loop", Capture::Loop),
     ("deferred", Capture::Deferred),
+    ("binds", Capture::Binds),
     ("decorated", Capture::Decorated),
     ("decorated.definition", Capture::DecoratedDefinition),
     ("exports.source", Capture::ExportSource),
@@ -243,6 +245,9 @@ pub(crate) enum Rule {
     /// Code in this span runs later than its place in the text says, such as an annotation that
     /// the program reads as a text. It sees every binding.
     Deferred(Slot),
+    /// A target that binds names: every name that the target holds, through the container nodes
+    /// that `[targets]` of the pack lists, is a variable.
+    Binds(Slot),
     /// A declaration with decorators. A summary of the declaration starts at the decorators.
     Decorated { whole: Slot, definition: Slot },
     /// A line of the list of names that a module exports.
@@ -617,6 +622,7 @@ impl<'q> Shape<'q> {
             Anchor::NoDefinition => Rule::NoDefinition(self.required(C::NoDefinition)?),
             Anchor::Loop => Rule::Loop(self.required(C::Loop)?),
             Anchor::Deferred => Rule::Deferred(self.required(C::Deferred)?),
+            Anchor::Binds => Rule::Binds(self.required(C::Binds)?),
             Anchor::Decorated => Rule::Decorated {
                 whole: self.required(C::Decorated)?,
                 definition: self.required(C::DecoratedDefinition)?,
@@ -757,6 +763,7 @@ enum Anchor {
     NoDefinition,
     Loop,
     Deferred,
+    Binds,
     Decorated,
     Export,
     Expr(ExprKind),
@@ -778,6 +785,7 @@ impl Anchor {
             Capture::NoDefinition => Self::NoDefinition,
             Capture::Loop => Self::Loop,
             Capture::Deferred => Self::Deferred,
+            Capture::Binds => Self::Binds,
             Capture::Decorated => Self::Decorated,
             Capture::ExportSource => Self::Export,
             Capture::Expr(kind) => Self::Expr(kind),

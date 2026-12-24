@@ -1952,6 +1952,95 @@ mod positional_only {
     }
 }
 
+/// Every place where the code binds names through a target.
+mod targets {
+    use super::*;
+
+    /// The uses of the bound names, in order, resolve to the declarations on the given lines.
+    fn bound(code: &str, uses: &[(&str, usize)]) {
+        let r = run(&[("m.py", code)]);
+        for (name, line) in uses {
+            let wanted = format!("m.py:{name}@{line}");
+            // The name after the line of the use: the last use of the name is the one to check.
+            let nth = r
+                .rows
+                .iter()
+                .filter(|x| x.path == "m.py" && x.text == *name)
+                .count();
+            assert_eq!(r.at("m.py", name, nth), wanted, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_with_target_that_is_a_tuple_or_a_list_binds_its_names() {
+        bound(
+            "with f() as (host, port):\n    pass\nprint(host, port)\n",
+            &[("host", 1), ("port", 1)],
+        );
+        bound(
+            "with f() as [a, b]:\n    pass\nprint(a, b)\n",
+            &[("a", 1), ("b", 1)],
+        );
+    }
+
+    #[test]
+    fn a_with_target_binds_nested_and_starred_names() {
+        let code = "with f() as x, g() as (y, (z, *rest)):\n    pass\nprint(x, y, z, rest)\n";
+        bound(code, &[("x", 1), ("y", 1), ("z", 1), ("rest", 1)]);
+    }
+
+    #[test]
+    fn an_async_with_target_binds_its_names() {
+        let code = "async def h():\n    async with f() as (p, q):\n        print(p, q)\n";
+        bound(code, &[("p", 2), ("q", 2)]);
+    }
+
+    #[test]
+    fn a_with_target_that_is_an_attribute_or_an_item_binds_no_name() {
+        let code = "obj = 1\nwith f() as obj.attr:\n    pass\nwith f() as obj[0]:\n    pass\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "obj", 1), "m.py:obj@1");
+        assert_eq!(r.at("m.py", "obj", 2), "m.py:obj@1");
+    }
+
+    #[test]
+    fn a_for_target_binds_nested_and_starred_names() {
+        bound(
+            "for (a, b), *rest in xs:\n    print(a, b, rest)\n",
+            &[("a", 1), ("b", 1), ("rest", 1)],
+        );
+        bound("for x, in xs:\n    print(x)\n", &[("x", 1)]);
+        bound(
+            "async def h():\n    async for (a, b), c in xs:\n        print(a, b, c)\n",
+            &[("a", 2), ("b", 2), ("c", 2)],
+        );
+    }
+
+    #[test]
+    fn a_comprehension_target_binds_nested_names() {
+        bound(
+            "vals = [a + b + c for a, (b, c) in xs]\n",
+            &[("a", 1), ("b", 1), ("c", 1)],
+        );
+        bound(
+            "vals = {k: v for (k, v), *_ in xs}\n",
+            &[("k", 1), ("v", 1)],
+        );
+    }
+
+    #[test]
+    fn an_assignment_target_binds_nested_and_starred_names() {
+        bound(
+            "(a, b), c = 1, 2\nprint(a, b, c)\n",
+            &[("a", 1), ("b", 1), ("c", 1)],
+        );
+        bound(
+            "[d, e] = 1\nf, *g = 1\nprint(d, e, f, g)\n",
+            &[("d", 1), ("e", 1), ("f", 2), ("g", 2)],
+        );
+    }
+}
+
 /// The engine holds no language name and no language rule: a search of its source finds none.
 mod no_language_in_the_engine {
     use super::*;

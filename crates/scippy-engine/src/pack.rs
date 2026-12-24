@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::capture::{Rule, rules_of};
 use crate::syntax::{Grammar, Query};
-use crate::tables::{PathTable, TableError, TypeTable};
+use crate::tables::{PathTable, TableError, Targets, TypeTable};
 
 /// The grammars that a caller offers to the packs, by name.
 #[derive(Clone, Default)]
@@ -109,6 +109,7 @@ struct RawPack {
     #[serde(default)]
     types: crate::tables::RawTypes,
     paths: Option<crate::tables::RawPaths>,
+    targets: Option<crate::tables::RawTargets>,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +187,7 @@ pub struct Pack {
     pub(crate) builtins: HashMap<String, DeclKind>,
     pub(crate) types: TypeTable,
     pub(crate) paths: Option<PathTable>,
+    pub(crate) targets: Option<Targets>,
 }
 
 impl Pack {
@@ -204,6 +206,11 @@ impl Pack {
             .map(PathTable::try_from)
             .transpose()
             .map_err(PackError::Value)?;
+        let targets = raw
+            .targets
+            .map(Targets::try_from)
+            .transpose()
+            .map_err(PackError::Value)?;
         let pack = Self {
             id: raw.pack.id,
             grammar,
@@ -213,6 +220,7 @@ impl Pack {
             builtins: raw.names.builtins.by_name()?,
             types,
             paths,
+            targets,
         };
         pack.check_fit()?;
         Ok(pack)
@@ -259,6 +267,11 @@ impl Pack {
         if imports && self.paths.is_none() {
             return Err(PackError::Mismatch(
                 "the queries import modules, and the pack has no [paths]",
+            ));
+        }
+        if self.targets.is_none() && self.rules().any(|r| matches!(r, Rule::Binds(_))) {
+            return Err(PackError::Mismatch(
+                "the queries bind targets, and the pack has no [targets]",
             ));
         }
         let packing = self

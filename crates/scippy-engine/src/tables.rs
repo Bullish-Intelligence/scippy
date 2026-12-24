@@ -253,6 +253,36 @@ fn key_paths(raw: Vec<String>) -> Result<Vec<KeyPath>, TableError> {
     raw.iter().map(|t| KeyPath::parse(t)).collect()
 }
 
+/// The nodes through which a target binds names.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawTargets {
+    containers: Vec<String>,
+    leaf: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct Targets {
+    /// The kinds of the nodes that hold other targets: a tuple, a list, a starred name.
+    pub containers: Vec<String>,
+    /// The kind of the node that is one name.
+    pub leaf: String,
+}
+
+impl TryFrom<RawTargets> for Targets {
+    type Error = TableError;
+
+    fn try_from(raw: RawTargets) -> Result<Self, TableError> {
+        if raw.leaf.is_empty() || raw.containers.iter().any(String::is_empty) {
+            return Err(bad("targets names an empty kind"));
+        }
+        Ok(Self {
+            containers: raw.containers,
+            leaf: raw.leaf,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawPaths {

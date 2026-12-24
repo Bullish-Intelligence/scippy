@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use scippy_model::DeclKind;
+
 use crate::assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft};
 use crate::capture::{DefinitionRule, ExprRule, MemberRule, Rule};
 use crate::facts::{Expr, Glob, Narrow, Ref, RefKind, Written};
@@ -14,7 +16,7 @@ use crate::syntax::{Match, Tree};
 
 /// What the queries of `pack` say about a file.
 pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
-    let mut out = Collector::default();
+    let mut out = Collector::new(pack, tree);
     for file in &pack.queries {
         file.query
             .for_each_match(tree, text, |m| out.take(&file.rules[m.pattern], &m, text));
@@ -22,8 +24,9 @@ pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
     out.finish()
 }
 
-#[derive(Default)]
-struct Collector {
+struct Collector<'a> {
+    pack: &'a Pack,
+    tree: &'a Tree,
     drafts: Drafts,
     refs: BTreeMap<Span, RefKind>,
 }
@@ -43,7 +46,16 @@ fn rank(kind: &RefKind) -> u8 {
     }
 }
 
-impl Collector {
+impl<'a> Collector<'a> {
+    fn new(pack: &'a Pack, tree: &'a Tree) -> Self {
+        Self {
+            pack,
+            tree,
+            drafts: Drafts::default(),
+            refs: BTreeMap::new(),
+        }
+    }
+
     fn take(&mut self, rule: &Rule, m: &Match, text: &str) {
         match rule {
             Rule::Scope(r) => self.drafts.scopes.push(ScopeDraft {
@@ -89,6 +101,7 @@ impl Collector {
             Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
+            Rule::Binds(slot) => self.binds(m.one(*slot)),
             Rule::Deferred(slot) => self.drafts.deferred.push(m.one(*slot)),
             Rule::Decorated { whole, definition } => self
                 .drafts
@@ -106,6 +119,25 @@ impl Collector {
                 ty: m.one(*ty),
                 range: m.one(*range),
             }),
+        }
+    }
+
+    /// Every name of a target is a variable.
+    fn binds(&mut self, target: Span) {
+        let Some(targets) = &self.pack.targets else {
+            return;
+        };
+        for name in self.tree.leaves(target, &targets.containers, &targets.leaf) {
+            self.drafts.defs.push(DefDraft {
+                kind: DeclKind::Variable,
+                name_span: name,
+                extent: name,
+                body: None,
+                visible: None,
+                owner: None,
+                hidden_in_head: false,
+                written: Written::default(),
+            });
         }
     }
 
