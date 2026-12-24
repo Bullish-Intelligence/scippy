@@ -112,7 +112,11 @@ fn render(linked: &LinkedFacts<'_>, outcome: &Outcome) -> String {
 }
 
 fn run(files: &[(&str, &str)]) -> Report {
-    let inventory = Inventory::new(pack(), raw(files)).expect("no path twice");
+    run_with(pack(), files)
+}
+
+fn run_with(pack: Arc<Pack>, files: &[(&str, &str)]) -> Report {
+    let inventory = Inventory::new(pack, raw(files)).expect("no path twice");
     let linked = LinkedFacts::link(inventory.parse().expect("every file parses"));
     let mut rows = Vec::new();
     for id in inventory.ids() {
@@ -1090,6 +1094,184 @@ mod stages {
             .expect("a loss");
         assert_eq!(incomplete.losses.len(), 1);
         assert_eq!(incomplete.facts.losses().len(), 1);
+    }
+}
+
+/// Bindings that reach different places are never one answer.
+mod bindings {
+    use super::*;
+
+    #[test]
+    fn two_imports_of_one_name_from_two_files_are_two_entities() {
+        let r = run(&[
+            ("a.py", "def f(x):\n    return x\n"),
+            ("b.py", "def f(y):\n    return y\n"),
+            ("t.py", "try:\n    from a import f\nexcept ImportError:\n    from b import f\n\nf(1)\n"),
+        ]);
+        assert_eq!(r.at("t.py", "f", 1), "a.py:f@1");
+        assert_eq!(r.at("t.py", "f", 2), "b.py:f@1");
+        assert_eq!(r.at("t.py", "f", 3), "ambiguous [a.py:f@1 | b.py:f@1]");
+    }
+
+    #[test]
+    fn two_imports_that_reach_one_entity_are_one_entity() {
+        let r = run(&[
+            ("a.py", "def f(x):\n    return x\n"),
+            ("t.py", "from a import f\nfrom a import f\nf(1)\n"),
+        ]);
+        assert_eq!(r.at("t.py", "f", 3), "a.py:f@1");
+    }
+
+    const FALLBACK: &str = "try:\n    from yaml import load\nexcept ImportError:\n    def load(s):\n        return s\n\nload(1)\n";
+
+    #[test]
+    fn a_fallback_beside_an_import_from_outside_is_not_certain() {
+        let r = run(&[("ext.py", FALLBACK), ("useext.py", "from ext import load\n\nload(2)\n")]);
+        assert_eq!(r.at("ext.py", "load", 1), "unresolved external-module");
+        assert_eq!(r.at("ext.py", "load", 2), "unresolved partly-outside");
+        assert_eq!(r.at("useext.py", "load", 1), "unresolved partly-outside");
+        assert_eq!(r.at("useext.py", "load", 2), "unresolved partly-outside");
+    }
+
+    #[test]
+    fn a_module_and_a_declaration_under_one_name_conflict() {
+        let r = run(&[
+            ("a.py", "x = 1\n"),
+            ("t.py", "try:\n    import a as m\nexcept ImportError:\n    m = 1\nprint(m)\n"),
+        ]);
+        assert_eq!(r.at("t.py", "m", 1), "unresolved conflicting-bindings");
+    }
+}
+
+mod class_order {
+    use super::*;
+
+    const DIAMOND: &str = "class A:\n    def m(self): ...\nclass B(A): ...\nclass C(A):\n    def m(self): ...\nclass D(B, C): ...\n\ndef g(d: D):\n    d.m()\n";
+
+    #[test]
+    fn the_c3_order_puts_the_override_of_a_later_base_before_the_shared_root() {
+        let r = run(&[("diamond.py", DIAMOND)]);
+        assert_eq!(r.at("diamond.py", "m", 1), "diamond.py:m@5");
+    }
+
+    #[test]
+    fn super_walks_the_order_after_the_class() {
+        let code = "class A:\n    def m(self): ...\nclass C(A):\n    def m(self): ...\nclass B(A): ...\nclass D(B, C):\n    def go(self):\n        super().m()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@4");
+    }
+
+    const INCONSISTENT: &str = "class A:\n    def m(self): ...\nclass B:\n    def m(self): ...\nclass X(A, B): ...\nclass Y(B, A): ...\nclass Z(X, Y): ...\n\ndef g(z: Z):\n    z.m()\n";
+
+    #[test]
+    fn an_inconsistent_hierarchy_has_no_order() {
+        let r = run(&[("m.py", INCONSISTENT)]);
+        assert_eq!(r.at("m.py", "m", 1), "unresolved no-class-order");
+    }
+
+    #[test]
+    fn the_pack_can_ask_for_the_depth_first_order_when_the_hierarchy_is_inconsistent() {
+        let source = pack_source();
+        let old = "inconsistent_order = \"no-order\"";
+        assert!(source.table.contains(old));
+        let table = source.table.replacen(old, "inconsistent_order = \"depth-first\"", 1);
+        let pack = Arc::new(Pack::load(&PackSource { table, ..source }, &grammars()).expect("loads"));
+        let r = run_with(pack, &[("m.py", INCONSISTENT)]);
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@2");
+    }
+
+    #[test]
+    fn a_base_outside_the_project_that_comes_first_may_hold_the_member() {
+        let code = "import ext\nclass A:\n    def m(self): ...\nclass P(ext.Base, A): ...\nclass Q(A, ext.Base): ...\ndef g(p: P, q: Q):\n    p.m()\n    q.m()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "unresolved member-may-be-in-external-base");
+        assert_eq!(r.at("m.py", "m", 2), "m.py:m@3");
+    }
+
+    #[test]
+    fn a_class_that_names_itself_as_a_base_still_finds_its_own_members() {
+        let code = "class A(A):\n    def m(self): ...\n    def n(self): ...\ndef g(a: A):\n    a.m()\n    a.zz()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@2");
+        assert_eq!(r.at("m.py", "zz", 1), "unresolved member-may-be-in-external-base");
+    }
+}
+
+mod augmented_assignment {
+    use super::*;
+
+    #[test]
+    fn an_augmented_assignment_to_a_member_declares_no_field() {
+        let code = "class A:\n    def __init__(self):\n        self.n = 0\nclass B(A):\n    def go(self):\n        self.n += 1\n        return self.n\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@3");
+        assert_eq!(r.at("m.py", "n", 2), "m.py:n@3");
+    }
+
+    #[test]
+    fn an_augmented_assignment_in_a_nested_function_declares_no_field() {
+        let code = "class Base:\n    def __init__(self):\n        self.n = 0\nclass Sub(Base):\n    def go(self):\n        def cb(a):\n            self.n += a\n        return cb\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@3");
+    }
+
+    #[test]
+    fn an_augmented_assignment_to_a_plain_name_makes_it_local() {
+        let code = "x = 1\ndef f():\n    x += 1\n    return x\ndef g():\n    global x\n    x += 1\n    return x\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@3");
+        assert_eq!(r.at("m.py", "x", 3), "m.py:x@1");
+        assert_eq!(r.at("m.py", "x", 4), "m.py:x@1");
+    }
+}
+
+mod limits {
+    use super::*;
+
+    #[test]
+    fn a_chain_of_assignments_deeper_than_the_limit_is_too_deep() {
+        let mut code = String::from("class A:\n    def m(self): ...\nx0 = A()\n");
+        for i in 1..=60 {
+            code.push_str(&format!("x{i} = x{}\n", i - 1));
+        }
+        code.push_str("x60.m()\nx3.m()\n");
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "m", 1), "unresolved too-deep");
+        assert_eq!(r.at("m.py", "m", 2), "m.py:m@2");
+    }
+
+    #[test]
+    fn a_hierarchy_deeper_than_the_limit_is_too_deep() {
+        let mut code = String::from("class C0:\n    def m(self): ...\n");
+        for i in 1..=60 {
+            code.push_str(&format!("class C{i}(C{}): ...\n", i - 1));
+        }
+        code.push_str("def g(a: C60, b: C3):\n    a.m()\n    b.m()\n");
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "m", 1), "unresolved too-deep");
+        assert_eq!(r.at("m.py", "m", 2), "m.py:m@2");
+    }
+
+    #[test]
+    fn a_chain_of_re_exports_deeper_than_the_limit_is_too_deep() {
+        let mut files = vec![("m0.py".to_owned(), "x = 1\n".to_owned())];
+        for i in 1..=12 {
+            files.push((format!("m{i}.py"), format!("from m{} import x\n", i - 1)));
+        }
+        files.push(("use.py".to_owned(), "from m12 import x\nfrom m2 import x as y\n".to_owned()));
+        let borrowed: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let r = run(&borrowed);
+        assert_eq!(r.at("use.py", "x", 1), "unresolved too-deep");
+        assert_eq!(r.at("use.py", "x", 2), "m0.py:x@1");
+    }
+
+    #[test]
+    fn a_name_that_a_global_statement_rebinds_keeps_the_reference_of_its_import() {
+        let code = "x = 1\n\ndef h():\n    global x\n    import os as x\n    return x\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@1");
+        assert_eq!(r.at("m.py", "x", 2), "m.py:x@1");
+        assert_eq!(r.at("m.py", "x", 3), "m.py:x@1");
     }
 }
 
