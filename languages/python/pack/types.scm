@@ -104,3 +104,15 @@
 
 ; An annotation reads every binding of the module, as the type checkers read it.
 (type) @deferred
+
+; A quoted annotation holds code. The engine reads the code when the string is one piece. The
+; strings of `Literal` and `Annotated` are values, not annotations.
+(_
+  [type: (type (string (string_content) @embedded))
+   return_type: (type (string (string_content) @embedded))])
+((generic_type (identifier) @_head (type_parameter (type (string (string_content) @embedded))))
+  (#not-match? @_head "^(Literal|Annotated)$"))
+((type (subscript value: (_) @_head subscript: (string (string_content) @embedded)))
+  (#not-match? @_head "(^|\\.)(Literal|Annotated)$"))
+(type (binary_operator [left: (string (string_content) @embedded) right: (string (string_content) @embedded)]))
+(type (binary_operator left: (binary_operator [left: (string (string_content) @embedded) right: (string (string_content) @embedded)])))

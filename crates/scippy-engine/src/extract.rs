@@ -21,6 +21,7 @@ pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
         file.query
             .for_each_match(tree, text, |m| out.take(&file.rules[m.pattern], &m, text));
     }
+    out.read_embedded(text);
     out.finish()
 }
 
@@ -31,6 +32,8 @@ struct Collector<'a> {
     refs: BTreeMap<Span, RefKind>,
     /// The names of each path of names, by the span of the path.
     paths: BTreeMap<Span, Vec<Span>>,
+    /// The texts of strings that hold code.
+    embedded: Vec<Span>,
 }
 
 fn slice(text: &str, span: Span) -> &str {
@@ -56,6 +59,7 @@ impl<'a> Collector<'a> {
             drafts: Drafts::default(),
             refs: BTreeMap::new(),
             paths: BTreeMap::new(),
+            embedded: Vec::new(),
         }
     }
 
@@ -105,6 +109,7 @@ impl<'a> Collector<'a> {
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
             Rule::Binds(slot) => self.binds(m.one(*slot)),
+            Rule::Embedded(slot) => self.embedded.push(m.one(*slot)),
             Rule::Dotted { whole, segment } => {
                 self.paths
                     .entry(m.one(*whole))
@@ -128,6 +133,35 @@ impl<'a> Collector<'a> {
                 ty: m.one(*ty),
                 range: m.one(*range),
             }),
+        }
+    }
+
+    /// The code in the strings that the pack marks. A string with an escape, or code that does not
+    /// parse, gives nothing: the span of a name in it would not be certain. The references and the
+    /// expressions of the code get their spans in the file.
+    fn read_embedded(&mut self, text: &str) {
+        for string in std::mem::take(&mut self.embedded) {
+            if !self.tree.is_plain(string) {
+                continue;
+            }
+            let code = slice(text, string);
+            let Some(tree) = Tree::parse(&self.pack.grammar, code).filter(|t| !t.has_error())
+            else {
+                continue;
+            };
+            for file in &self.pack.queries {
+                file.query
+                    .for_each_match_at(&tree, code, string.start, |m| {
+                        self.take_reading(&file.rules[m.pattern], &m, text)
+                    });
+            }
+        }
+    }
+
+    /// The rules that read names. Code in a string declares nothing.
+    fn take_reading(&mut self, rule: &Rule, m: &Match, text: &str) {
+        if matches!(rule, Rule::Plain(_) | Rule::Member(_) | Rule::Expr(_)) {
+            self.take(rule, m, text);
         }
     }
 

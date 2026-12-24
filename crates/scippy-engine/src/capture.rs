@@ -101,6 +101,7 @@ enum Capture {
     Loop,
     Deferred,
     Binds,
+    Embedded,
     Dotted,
     DottedSegment,
     Decorated,
@@ -137,7 +138,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 47] = [
+const FIXED: [(&str, Capture); 48] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -170,6 +171,7 @@ const FIXED: [(&str, Capture); 47] = [
     ("loop", Capture::Loop),
     ("deferred", Capture::Deferred),
     ("binds", Capture::Binds),
+    ("embedded", Capture::Embedded),
     ("dotted", Capture::Dotted),
     ("dotted.segment", Capture::DottedSegment),
     ("decorated", Capture::Decorated),
@@ -252,6 +254,9 @@ pub(crate) enum Rule {
     /// A target that binds names: every name that the target holds, through the container nodes
     /// that `[targets]` of the pack lists, is a variable.
     Binds(Slot),
+    /// The text of a string that holds code, such as a quoted annotation. The engine reads the code
+    /// when the text is one piece, and the references of the code get their own spans.
+    Embedded(Slot),
     /// One name of a path of names in one node, such as `a.b.c`, that is not an expression. Every
     /// name after the first is a member of the path before it.
     Dotted { whole: Slot, segment: Slot },
@@ -630,6 +635,7 @@ impl<'q> Shape<'q> {
             Anchor::Loop => Rule::Loop(self.required(C::Loop)?),
             Anchor::Deferred => Rule::Deferred(self.required(C::Deferred)?),
             Anchor::Binds => Rule::Binds(self.required(C::Binds)?),
+            Anchor::Embedded => Rule::Embedded(self.required(C::Embedded)?),
             Anchor::Dotted => Rule::Dotted {
                 whole: self.required(C::Dotted)?,
                 segment: self.required(C::DottedSegment)?,
@@ -775,6 +781,7 @@ enum Anchor {
     Loop,
     Deferred,
     Binds,
+    Embedded,
     Dotted,
     Decorated,
     Export,
@@ -798,6 +805,7 @@ impl Anchor {
             Capture::Loop => Self::Loop,
             Capture::Deferred => Self::Deferred,
             Capture::Binds => Self::Binds,
+            Capture::Embedded => Self::Embedded,
             Capture::DottedSegment => Self::Dotted,
             Capture::Decorated => Self::Decorated,
             Capture::ExportSource => Self::Export,

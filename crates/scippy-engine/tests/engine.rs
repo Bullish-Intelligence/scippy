@@ -2113,6 +2113,65 @@ mod patterns {
     }
 }
 
+/// The names in a quoted annotation are references with their own spans.
+mod quoted_annotations {
+    use super::*;
+
+    const CODE: &str = "import mod\nclass C: ...\nclass D:\n    def m(self, x: \"C | D\", y: list[\"C\"], z: \"mod.E\" = None, w: Optional[\"C\"] = None, k: t.List[\"C\"] = 1) -> \"C\":\n        v: \"C\" = None\n        u: \"C\" | \"D\" | None = None\n        lit: Literal[\"abc\"] = \"abc\"\n        w2 = \"C\"\n        return \"E\\n\"\n";
+
+    fn report() -> Report {
+        run(&[("mod.py", "class E: ...\n"), ("m.py", CODE)])
+    }
+
+    fn count(r: &Report, text: &str) -> usize {
+        r.rows
+            .iter()
+            .filter(|x| x.path == "m.py" && x.text == text)
+            .count()
+    }
+
+    #[test]
+    fn each_name_in_a_quoted_annotation_is_a_reference_that_resolves() {
+        let r = report();
+        assert_eq!(count(&r, "C"), 7, "x, y, w, k, the return type, v, u");
+        for nth in 1..=7 {
+            assert_eq!(r.at("m.py", "C", nth), "m.py:C@2", "C {nth}");
+        }
+        assert_eq!(r.at("m.py", "D", 1), "m.py:D@3");
+        assert_eq!(r.at("m.py", "D", 2), "m.py:D@3");
+        assert_eq!(r.at("m.py", "mod", 2), "module mod.py");
+        assert_eq!(r.at("m.py", "E", 1), "mod.py:E@1");
+    }
+
+    #[test]
+    fn a_string_that_is_no_annotation_or_holds_an_escape_or_a_literal_gives_no_reference() {
+        let r = report();
+        assert_eq!(count(&r, "abc"), 0, "a literal value");
+        assert_eq!(
+            count(&r, "E"),
+            1,
+            "only the one of mod.E; the string with an escape gives none"
+        );
+    }
+
+    #[test]
+    fn a_quoted_annotation_that_does_not_parse_gives_no_reference() {
+        let code = "class C: ...\ndef f(a: \"C |\", b: \"not valid code\", c: \"\") -> None: ...\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(count(&r, "C"), 0);
+        assert_eq!(count(&r, "valid"), 0);
+    }
+
+    #[test]
+    fn a_multi_line_quoted_annotation_gives_references_at_their_own_lines() {
+        let code =
+            "class C: ...\nclass D: ...\ndef f(a: \"\"\"(\n    C\n    | D\n)\"\"\") -> None: ...\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "C", 1), "m.py:C@1");
+        assert_eq!(r.at("m.py", "D", 1), "m.py:D@2");
+    }
+}
+
 /// The engine holds no language name and no language rule: a search of its source finds none.
 mod no_language_in_the_engine {
     use super::*;

@@ -97,6 +97,18 @@ impl Tree {
         found
     }
 
+    /// The node at `span` has no child: it is one piece of text, with no escape or interpolation.
+    pub fn is_plain(&self, span: Span) -> bool {
+        self.0
+            .root_node()
+            .descendant_for_byte_range(span.start as usize, span.end as usize)
+            .is_some_and(|n| {
+                n.start_byte() == span.start as usize
+                    && n.end_byte() == span.end as usize
+                    && n.child_count() == 0
+            })
+    }
+
     /// The tree holds an error node or a missing node.
     pub fn has_error(&self) -> bool {
         self.0.root_node().has_error()
@@ -179,7 +191,19 @@ impl Query {
     }
 
     /// Call `each` for every match of the query in `tree`.
-    pub fn for_each_match(&self, tree: &Tree, text: &str, mut each: impl FnMut(Match)) {
+    pub fn for_each_match(&self, tree: &Tree, text: &str, each: impl FnMut(Match)) {
+        self.for_each_match_at(tree, text, 0, each);
+    }
+
+    /// Call `each` for every match of the query in `tree` of `text`, which is a part of a larger
+    /// text. `offset` is the place of `text` in that text: the spans of the captures count from it.
+    pub fn for_each_match_at(
+        &self,
+        tree: &Tree,
+        text: &str,
+        offset: u32,
+        mut each: impl FnMut(Match),
+    ) {
         let mut cursor = tree_sitter::QueryCursor::new();
         let mut matches = cursor.matches(&self.0, tree.0.root_node(), text.as_bytes());
         while let Some(found) = matches.next() {
@@ -189,7 +213,10 @@ impl Query {
                 .map(|c| {
                     (
                         Slot(c.index as usize),
-                        Span::new(c.node.start_byte(), c.node.end_byte()),
+                        Span::new(
+                            c.node.start_byte() + offset as usize,
+                            c.node.end_byte() + offset as usize,
+                        ),
                     )
                 })
                 .collect();
