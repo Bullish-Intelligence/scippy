@@ -28,6 +28,7 @@ fn pack_source() -> PackSource {
         table: include_str!("../pack/pack.toml").to_owned(),
         queries: [
             ("declarations.scm", include_str!("../pack/declarations.scm")),
+            ("match.scm", include_str!("../pack/match.scm")),
             ("scopes.scm", include_str!("../pack/scopes.scm")),
             ("types.scm", include_str!("../pack/types.scm")),
         ]
