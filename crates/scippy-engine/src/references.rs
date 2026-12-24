@@ -2,6 +2,7 @@
 
 use scippy_model::DeclKind;
 
+use crate::capture::Packing;
 use crate::facts::{LocalDef, RefIndex, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
@@ -10,6 +11,14 @@ use crate::paths::Located;
 use crate::resolver::{Answer, Resolver};
 use crate::span::Span;
 use crate::typing::{Atom, MAX_TYPE_DEPTH, Ty};
+
+/// What a function does with a keyword argument.
+enum Parameter {
+    Named(Entity),
+    /// A parameter that collects the extra keyword arguments takes it.
+    Collected,
+    Absent,
+}
 
 /// Whether every base class of a class belongs to the project.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,7 +122,11 @@ impl Resolver<'_> {
         let mut limit = None;
         for atom in self.ty_of_expr(file, callee, depth + 1) {
             match atom {
-                Atom::Func(func, _) => groups.extend(self.parameters_named(func, name)),
+                Atom::Func(func, _) => match self.parameter_named(func, name) {
+                    Parameter::Named(entity) => groups.push(entity),
+                    Parameter::Collected => limit = Some(Reason::KeywordCollected),
+                    Parameter::Absent => {}
+                },
                 Atom::Class(class) => match self.class_keyword(class, name, depth) {
                     Ok(found) => groups.extend(found),
                     Err(reason) => limit = Some(reason),
@@ -128,19 +141,32 @@ impl Resolver<'_> {
         }
     }
 
-    fn parameters_named(&self, func: DefId, name: &str) -> Option<Entity> {
+    /// What a function does with the keyword `name`: a parameter of that name takes it, or a
+    /// parameter that collects keywords does. A parameter never takes a keyword by the name that
+    /// it collects the other keywords under.
+    fn parameter_named(&self, func: DefId, name: &str) -> Parameter {
         let facts = self.facts(func.file());
-        let scope = facts.scope_of_extent(self.def(func).extent)?;
-        let sites: Vec<DefId> = facts
-            .defs_named(name)
+        let Some(scope) = facts.scope_of_extent(self.def(func).extent) else {
+            return Parameter::Absent;
+        };
+        let params = facts
+            .index
+            .parameters
+            .get(&scope)
+            .map_or(&[][..], Vec::as_slice);
+        let packing = |l: &LocalDef| facts.def(*l).written().and_then(|w| w.packing);
+        let named: Vec<DefId> = params
             .iter()
-            .filter(|l| {
-                let def = facts.def(**l);
-                def.scope == scope && def.kind() == Some(DeclKind::Parameter)
-            })
+            .filter(|l| facts.def(**l).name == name && packing(l).is_none())
             .map(|l| Self::id(func.file(), *l))
             .collect();
-        self.entities(&sites).into_iter().next()
+        if let Some(entity) = self.entities(&named).into_iter().next() {
+            Parameter::Named(entity)
+        } else if params.iter().any(|l| packing(l) == Some(Packing::Keyword)) {
+            Parameter::Collected
+        } else {
+            Parameter::Absent
+        }
     }
 
     /// The keywords of a call of a class name the parameters of its constructor. A class with
@@ -150,15 +176,33 @@ impl Resolver<'_> {
             return Ok(Vec::new());
         };
         match self.class_members(class, constructor, Search::OwnAndBases, depth + 1) {
-            Lookup::Found(found) => Ok(found
-                .into_iter()
-                .filter(|c| self.is_callable(*c))
-                .filter_map(|c| self.parameters_named(c, name))
-                .collect()),
+            Lookup::Found(found) => self.constructor_keyword(&found, name),
             Lookup::Missing => self.fields_named(class, name, Chain::Known, depth),
             Lookup::Poison => self.fields_named(class, name, Chain::Open, depth),
             Lookup::NoOrder => Err(Reason::NoClassOrder),
             Lookup::TooDeep => Err(Reason::TooDeep),
+        }
+    }
+
+    /// The parameters that the constructors of a class give to the keyword.
+    fn constructor_keyword(
+        &self,
+        constructors: &[DefId],
+        name: &str,
+    ) -> Result<Vec<Entity>, Reason> {
+        let mut named = Vec::new();
+        let mut collected = false;
+        for constructor in constructors.iter().filter(|c| self.is_callable(**c)) {
+            match self.parameter_named(*constructor, name) {
+                Parameter::Named(entity) => named.push(entity),
+                Parameter::Collected => collected = true,
+                Parameter::Absent => {}
+            }
+        }
+        if named.is_empty() && collected {
+            Err(Reason::KeywordCollected)
+        } else {
+            Ok(named)
         }
     }
 

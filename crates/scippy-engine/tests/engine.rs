@@ -979,6 +979,46 @@ mod keywords {
     }
 
     #[test]
+    fn a_parameter_that_collects_keywords_takes_no_keyword_by_its_own_name() {
+        let code =
+            "def f(**opts):\n    pass\nf(opts=1)\ndef g(**opts: int):\n    pass\ng(opts=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "opts", 1), "unresolved keyword-collected");
+        assert_eq!(r.at("m.py", "opts", 2), "unresolved keyword-collected");
+    }
+
+    #[test]
+    fn a_parameter_that_collects_positional_arguments_takes_no_keyword() {
+        let code = "def f(*args):\n    pass\nf(args=1)\ndef g(*args: int):\n    pass\ng(args=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(
+            r.at("m.py", "args", 1),
+            "unresolved keyword-not-a-parameter"
+        );
+        assert_eq!(
+            r.at("m.py", "args", 2),
+            "unresolved keyword-not-a-parameter"
+        );
+    }
+
+    #[test]
+    fn a_normal_parameter_wins_over_the_collecting_one() {
+        let code = "def f(a, *args, key, **extra):\n    pass\nf(a=1, key=2, other=3)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "a", 1), "m.py:a@1");
+        assert_eq!(r.at("m.py", "key", 1), "m.py:key@1");
+        assert_eq!(r.at("m.py", "other", 1), "unresolved keyword-collected");
+    }
+
+    #[test]
+    fn a_keyword_that_a_constructor_collects_has_no_parameter_of_its_own() {
+        let code = "class C:\n    def __init__(self, **opts):\n        pass\nC(opts=1, more=2)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "opts", 1), "unresolved keyword-collected");
+        assert_eq!(r.at("m.py", "more", 1), "unresolved keyword-collected");
+    }
+
+    #[test]
     fn a_keyword_of_a_class_call_names_a_parameter_of_the_constructor() {
         let r = run(&[(
             "m.py",

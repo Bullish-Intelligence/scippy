@@ -340,6 +340,9 @@ fn index_of(scopes: &Scopes, defs: &[Def], refs: &[Ref]) -> Index {
         let id = LocalDef(i as u32);
         index.by_name.entry(d.name.clone()).or_default().push(id);
         index.def_at.insert(d.name_span, id);
+        if d.kind() == Some(DeclKind::Parameter) {
+            index.parameters.entry(d.scope).or_default().push(id);
+        }
         if d.decl().is_some() && matches!(d.reach, Reach::Lexical { .. }) {
             index.by_extent.insert(d.extent, id);
         }

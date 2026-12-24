@@ -31,8 +31,11 @@
 (parameter/default_parameter name: (identifier) @name @definition.parameter)
 (parameter/typed_default_parameter name: (identifier) @name @definition.parameter)
 (parameter/typed_parameter . (identifier) @name @definition.parameter)
-(parameter/list_splat_pattern (identifier) @name @definition.parameter)
-(parameter/dictionary_splat_pattern (identifier) @name @definition.parameter)
+; A parameter that collects the extra arguments of a call. A named argument never names it.
+((parameter/list_splat_pattern (identifier) @name @definition.parameter)
+  (#set! definition.packing "positional"))
+((parameter/dictionary_splat_pattern (identifier) @name @definition.parameter)
+  (#set! definition.packing "keyword"))
 
 ; References: every identifier is one, unless a more specific pattern says otherwise.
 (identifier) @reference

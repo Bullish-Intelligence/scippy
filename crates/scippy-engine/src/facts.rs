@@ -278,6 +278,8 @@ pub(crate) struct Index {
     pub def_at: HashMap<Span, LocalDef>,
     /// The lexical declarations that are not imports, by the extent of the declaration.
     pub by_extent: HashMap<Span, LocalDef>,
+    /// The parameters of each function, by the scope of the function.
+    pub parameters: HashMap<ScopeId, Vec<LocalDef>>,
     /// The qualified references, by the span of the whole qualified name.
     pub qualified: HashMap<Span, RefIndex>,
     pub scope_by_span: HashMap<Span, ScopeId>,

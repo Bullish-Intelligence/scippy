@@ -122,6 +122,9 @@ pub enum Reason {
     NoObject,
     /// A named argument names no parameter that the callee declares.
     KeywordNotAParameter,
+    /// A parameter that collects the extra keyword arguments takes the named argument. The
+    /// argument has no parameter of its own.
+    KeywordCollected,
     /// The name comes round to itself through imports.
     ImportCycle,
     /// A chain of written types or of base classes is longer than the engine follows.
@@ -146,6 +149,7 @@ impl Reason {
             Self::MemberNotFound => "member-not-found",
             Self::NoObject => "no-object",
             Self::KeywordNotAParameter => "keyword-not-a-parameter",
+            Self::KeywordCollected => "keyword-collected",
             Self::ImportCycle => "import-cycle",
             Self::TooDeep => "too-deep",
         }
