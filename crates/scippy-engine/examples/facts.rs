@@ -23,7 +23,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or_else(|| format!("missing {key}"))
     };
     let grammars = Grammars::new().with("python", Grammar::new(tree_sitter_python::LANGUAGE));
-    let pack = Arc::new(Pack::load(&PackSource::read_dir(Path::new(get("--pack")?))?, &grammars)?);
+    let pack = Arc::new(Pack::load(
+        &PackSource::read_dir(Path::new(get("--pack")?))?,
+        &grammars,
+    )?);
     let root = PathBuf::from(get("--root")?);
     let mut raw = Vec::new();
     walk(&root, &root, &pack, &mut raw)?;
@@ -79,7 +82,10 @@ impl<'t> Lines<'t> {
 
     fn at(&self, byte: u32) -> (usize, usize) {
         let line = self.starts.partition_point(|s| *s <= byte as usize) - 1;
-        let col = self.text[self.starts[line]..byte as usize].chars().map(char::len_utf16).sum();
+        let col = self.text[self.starts[line]..byte as usize]
+            .chars()
+            .map(char::len_utf16)
+            .sum();
         (line, col)
     }
 }
@@ -87,8 +93,10 @@ impl<'t> Lines<'t> {
 fn write_tables(linked: &LinkedFacts<'_>, prefix: &Path) -> std::io::Result<()> {
     use std::io::Write;
     let inventory = linked.inventory();
-    let mut defs = std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("defs.tsv"))?);
-    let mut refs = std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("refs.tsv"))?);
+    let mut defs =
+        std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("defs.tsv"))?);
+    let mut refs =
+        std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("refs.tsv"))?);
     let site = |id: scippy_engine::DefId, span: Span| {
         let file = linked.file(id.file());
         let (line, col) = Lines::new(file.text()).at(span.start);
@@ -99,23 +107,41 @@ fn write_tables(linked: &LinkedFacts<'_>, prefix: &Path) -> std::io::Result<()> 
         let lines = Lines::new(linked.file(id).text());
         for decl in linked.declarations(id) {
             let (line, col) = lines.at(decl.name_span.start);
-            writeln!(defs, "{path}\t{line}\t{col}\t{}\t{}\t{}", decl.name, decl.kind.code(), decl.body.is_some())?;
+            writeln!(
+                defs,
+                "{path}\t{line}\t{col}\t{}\t{}\t{}",
+                decl.name,
+                decl.kind.code(),
+                decl.body.is_some()
+            )?;
         }
         for one in linked.references(id) {
             let reference = linked.site(id, one);
             let (line, col) = lines.at(reference.span.start);
             let (kind, targets, reason) = match one.outcome() {
-                Outcome::Resolved(Target::Entity(e)) => ("defs", sites(linked, e.sites(), &site), String::new()),
-                Outcome::Resolved(Target::Module(file)) => ("module", inventory.file(*file).path().to_string(), String::new()),
+                Outcome::Resolved(Target::Entity(e)) => {
+                    ("defs", sites(linked, e.sites(), &site), String::new())
+                }
+                Outcome::Resolved(Target::Module(file)) => (
+                    "module",
+                    inventory.file(*file).path().to_string(),
+                    String::new(),
+                ),
                 Outcome::Resolved(Target::Builtin) => ("builtin", String::new(), String::new()),
                 Outcome::Ambiguous(c) => {
                     let all: Vec<_> = c.iter().flat_map(|e| e.sites().iter().copied()).collect();
                     ("ambiguous", sites(linked, &all, &site), String::new())
                 }
-                Outcome::Unresolved(reason) => ("unresolved", String::new(), reason.code().to_owned()),
+                Outcome::Unresolved(reason) => {
+                    ("unresolved", String::new(), reason.code().to_owned())
+                }
             };
             let route = one.route().map_or("-", |r| r.code());
-            writeln!(refs, "{path}\t{line}\t{col}\t{}\t{kind}\t{route}\t{targets}\t{reason}", reference.text)?;
+            writeln!(
+                refs,
+                "{path}\t{line}\t{col}\t{}\t{kind}\t{route}\t{targets}\t{reason}",
+                reference.text
+            )?;
         }
     }
     defs.flush()?;
@@ -127,6 +153,8 @@ fn sites(
     ids: &[scippy_engine::DefId],
     site: &impl Fn(scippy_engine::DefId, Span) -> String,
 ) -> String {
-    let named = ids.iter().filter_map(|id| linked.declaration(*id).map(|d| site(*id, d.name_span)));
+    let named = ids
+        .iter()
+        .filter_map(|id| linked.declaration(*id).map(|d| site(*id, d.name_span)));
     named.collect::<Vec<_>>().join(";")
 }

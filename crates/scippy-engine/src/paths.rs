@@ -1,4 +1,4 @@
-//! Lookup by path: a module path, such as `a.b.c` or `..a`, to a file of the inventory.
+//! Lookup by path: a module path, a text of segments, to a file of the inventory.
 //!
 //! The pack lists the steps of the lookup in order. The first step that decides gives the answer:
 //! a name outside the project, a root that holds the file, or the directory above the package of
@@ -44,7 +44,9 @@ impl<'a> Paths<'a> {
     /// The file or the outside name that `module` names in the file `from`.
     pub fn locate(&self, from: FileId, module: &str) -> Located {
         if module.starts_with(self.table.climb) {
-            return self.climb(from, module).map_or(Located::Missing, Located::File);
+            return self
+                .climb(from, module)
+                .map_or(Located::Missing, Located::File);
         }
         let segments = self.segments(module);
         let Some(first) = segments.first() else {
@@ -52,11 +54,15 @@ impl<'a> Paths<'a> {
         };
         for step in &self.table.steps {
             let found = match step {
-                Step::External if self.table.external.contains(first.as_str()) => return Located::External,
+                Step::External if self.table.external.contains(first.as_str()) => {
+                    return Located::External;
+                }
                 Step::External => None,
                 Step::Roots => self.in_roots(from, &segments),
                 Step::PackageParent if self.inventory.roots().is_dependency(first) => None,
-                Step::PackageParent => self.package_parent(from).and_then(|dir| self.file_in(&dir, &segments)),
+                Step::PackageParent => self
+                    .package_parent(from)
+                    .and_then(|dir| self.file_in(&dir, &segments)),
             };
             if let Some(file) = found {
                 return Located::File(file);
@@ -83,7 +89,9 @@ impl<'a> Paths<'a> {
     fn in_roots(&self, from: FileId, segments: &[String]) -> Option<FileId> {
         let path = self.inventory.file(from).path().as_str();
         let roots = self.inventory.roots().for_file(path);
-        roots.iter().find_map(|root| self.file_in(&root.dir, segments))
+        roots
+            .iter()
+            .find_map(|root| self.file_in(&root.dir, segments))
     }
 
     /// The file that the segments name below `root`.
@@ -101,7 +109,11 @@ impl<'a> Paths<'a> {
     /// The nearest directory above the file that holds no package file.
     fn package_parent(&self, from: FileId) -> Option<String> {
         let mut dir = dir_of(self.inventory.file(from).path().as_str()).to_owned();
-        while self.inventory.id_of(&join(&dir, &self.table.package_file)).is_some() {
+        while self
+            .inventory
+            .id_of(&join(&dir, &self.table.package_file))
+            .is_some()
+        {
             if dir.is_empty() {
                 return None;
             }
@@ -116,7 +128,13 @@ impl<'a> Paths<'a> {
         let mut dirs = Vec::new();
         for step in &self.table.steps {
             match step {
-                Step::Roots => dirs.extend(self.inventory.roots().for_file(path).iter().map(|r: &&Root| r.dir.clone())),
+                Step::Roots => dirs.extend(
+                    self.inventory
+                        .roots()
+                        .for_file(path)
+                        .iter()
+                        .map(|r: &&Root| r.dir.clone()),
+                ),
                 Step::PackageParent => dirs.extend(self.package_parent(file)),
                 Step::External => {}
             }
@@ -136,16 +154,27 @@ impl<'a> Paths<'a> {
 
     fn find_module_path(&self, file: FileId) -> Option<ModulePath> {
         let path = self.inventory.file(file).path().as_str();
-        let stem = self.table.package_file.rsplit_once('.').map_or(self.table.package_file.as_str(), |s| s.0);
+        let stem = self
+            .table
+            .package_file
+            .rsplit_once('.')
+            .map_or(self.table.package_file.as_str(), |s| s.0);
         for root in self.candidate_roots(file) {
             let Some(inner) = strip_dir(path, &root) else {
                 continue;
             };
             for template in &self.table.templates {
-                let Some(middle) = inner.strip_prefix(&template.before).and_then(|r| r.strip_suffix(&template.after)) else {
+                let Some(middle) = inner
+                    .strip_prefix(&template.before)
+                    .and_then(|r| r.strip_suffix(&template.after))
+                else {
                     continue;
                 };
-                let mut segments: Vec<String> = middle.split('/').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                let mut segments: Vec<String> = middle
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
                 if segments.len() > 1 && segments.last().is_some_and(|s| s == stem) {
                     segments.pop();
                 }
@@ -157,12 +186,22 @@ impl<'a> Paths<'a> {
         None
     }
 
-    /// `..a.b` in a file: climb one package for each dot after the first, then go down.
+    /// A path that starts with climb marks: climb one package for each mark after the first, then go down.
     fn climb(&self, from: FileId, module: &str) -> Option<FileId> {
-        let dots = module.chars().take_while(|c| *c == self.table.climb).count();
+        let dots = module
+            .chars()
+            .take_while(|c| *c == self.table.climb)
+            .count();
         let rest = &module[dots * self.table.climb.len_utf8()..];
         let (root, mut segments) = self.module_path(from)?;
-        let name = self.inventory.file(from).path().as_str().rsplit('/').next().unwrap_or("");
+        let name = self
+            .inventory
+            .file(from)
+            .path()
+            .as_str()
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
         if name != self.table.package_file {
             segments.pop();
         }

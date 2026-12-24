@@ -1,0 +1,1141 @@
+//! The engine, one mechanism at a time. Each test builds a small project in memory, runs the
+//! stages, and checks the outcome of chosen references.
+//!
+//! An answer is written as text: `a.py:name@3` is the declaration of `name` on line 3 of `a.py`,
+//! `module a.py` is a module, `ambiguous [x | y]` lists the entities, and `unresolved reason`
+//! gives the reason code.
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use scippy_engine::{
+    Grammar, Grammars, Inventory, LinkedFacts, Outcome, Pack, PackError, PackSource, RawFile,
+    Target,
+};
+use scippy_model::ProjectRelativePath;
+
+fn grammars() -> Grammars {
+    Grammars::new().with("python", Grammar::new(tree_sitter_python::LANGUAGE))
+}
+
+fn pack_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../languages/python/pack")
+}
+
+fn pack_source() -> PackSource {
+    PackSource::read_dir(&pack_dir()).expect("the pack folder reads")
+}
+
+fn pack() -> Arc<Pack> {
+    static PACK: OnceLock<Arc<Pack>> = OnceLock::new();
+    let pack = PACK
+        .get_or_init(|| Arc::new(Pack::load(&pack_source(), &grammars()).expect("the pack loads")));
+    Arc::clone(pack)
+}
+
+/// One reference and its answer.
+struct Row {
+    path: String,
+    text: String,
+    answer: String,
+    route: String,
+}
+
+/// The answers for every reference of a project.
+struct Report {
+    rows: Vec<Row>,
+    losses: usize,
+}
+
+impl Report {
+    /// The answer for the `nth` reference (from 1) with this text in this file.
+    fn at(&self, path: &str, text: &str, nth: usize) -> &str {
+        &self.row(path, text, nth).answer
+    }
+
+    fn route(&self, path: &str, text: &str, nth: usize) -> &str {
+        &self.row(path, text, nth).route
+    }
+
+    fn row(&self, path: &str, text: &str, nth: usize) -> &Row {
+        self.rows
+            .iter()
+            .filter(|r| r.path == path && r.text == text)
+            .nth(nth - 1)
+            .unwrap_or_else(|| panic!("no reference {nth} of {text:?} in {path}"))
+    }
+}
+
+fn raw(files: &[(&str, &str)]) -> Vec<RawFile> {
+    files
+        .iter()
+        .map(|(path, text)| RawFile {
+            path: ProjectRelativePath::new(path).expect("a project path"),
+            bytes: text.as_bytes().to_vec(),
+        })
+        .collect()
+}
+
+fn render(linked: &LinkedFacts<'_>, outcome: &Outcome) -> String {
+    let site = |id| {
+        let d = linked.declaration(id).expect("a site is a declaration");
+        let file = linked.file(id.file());
+        let line = file.text()[..d.name_span.start as usize]
+            .matches('\n')
+            .count()
+            + 1;
+        format!(
+            "{}:{}@{line}",
+            linked.inventory().file(id.file()).path(),
+            d.name
+        )
+    };
+    let entity = |e: &scippy_engine::Entity| {
+        e.sites()
+            .iter()
+            .map(|s| site(*s))
+            .collect::<Vec<_>>()
+            .join("+")
+    };
+    match outcome {
+        Outcome::Resolved(Target::Entity(e)) => entity(e),
+        Outcome::Resolved(Target::Module(f)) => {
+            format!("module {}", linked.inventory().file(*f).path())
+        }
+        Outcome::Resolved(Target::Builtin) => "builtin".to_owned(),
+        Outcome::Ambiguous(c) => format!(
+            "ambiguous [{}]",
+            c.iter().map(entity).collect::<Vec<_>>().join(" | ")
+        ),
+        Outcome::Unresolved(reason) => format!("unresolved {}", reason.code()),
+    }
+}
+
+fn run(files: &[(&str, &str)]) -> Report {
+    let inventory = Inventory::new(pack(), raw(files)).expect("no path twice");
+    let linked = LinkedFacts::link(inventory.parse().expect("every file parses"));
+    let mut rows = Vec::new();
+    for id in inventory.ids() {
+        for one in linked.references(id) {
+            let site = linked.site(id, one);
+            rows.push(Row {
+                path: inventory.file(id).path().to_string(),
+                text: site.text.to_owned(),
+                answer: render(&linked, one.outcome()),
+                route: one.route().map_or("-", |r| r.code()).to_owned(),
+            });
+        }
+    }
+    Report {
+        rows,
+        losses: linked.losses().len(),
+    }
+}
+
+mod packs {
+    use super::*;
+
+    fn load(table: &str, queries: &[(&str, &str)]) -> Result<Pack, PackError> {
+        let source = PackSource {
+            table: table.to_owned(),
+            queries: queries
+                .iter()
+                .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
+                .collect(),
+        };
+        Pack::load(&source, &grammars())
+    }
+
+    const MINIMAL: &str =
+        "[pack]\nid = \"t\"\ngrammar = \"python\"\nextensions = [\".py\"]\nqueries = [\"q.scm\"]\n";
+    const NAMES: &str = "(identifier) @reference\n(module) @scope\n";
+
+    /// The real pack with one change in its table.
+    fn changed_table(old: &str, new: &str) -> Result<Pack, PackError> {
+        let source = pack_source();
+        assert!(source.table.contains(old), "the pack table holds {old:?}");
+        let table = source.table.replacen(old, new, 1);
+        Pack::load(&PackSource { table, ..source }, &grammars())
+    }
+
+    /// The real pack with one query appended to a file.
+    fn extra_query(extra: &str) -> Result<Pack, PackError> {
+        let mut source = pack_source();
+        source.queries[0].1.push_str(extra);
+        Pack::load(&source, &grammars())
+    }
+
+    #[test]
+    fn the_python_pack_loads() {
+        let pack = pack();
+        assert_eq!(pack.id(), "python");
+    }
+
+    #[test]
+    fn a_minimal_pack_loads() {
+        assert!(load(MINIMAL, &[("q.scm", NAMES)]).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_grammar_fails() {
+        let table = MINIMAL.replace("python", "cobol");
+        assert!(
+            matches!(load(&table, &[("q.scm", NAMES)]), Err(PackError::UnknownGrammar(g)) if g == "cobol")
+        );
+    }
+
+    #[test]
+    fn a_query_that_does_not_compile_fails() {
+        let error = load(MINIMAL, &[("q.scm", "(identifier @reference")])
+            .err()
+            .expect("must fail");
+        assert!(
+            matches!(error, PackError::Query { ref file, .. } if file == "q.scm"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_node_that_the_grammar_lacks_fails() {
+        let error = load(MINIMAL, &[("q.scm", "(no_such_node) @reference")])
+            .err()
+            .expect("must fail");
+        assert!(matches!(error, PackError::Query { .. }), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_capture_fails() {
+        let error = load(MINIMAL, &[("q.scm", "(identifier) @surprise")])
+            .err()
+            .expect("must fail");
+        assert!(
+            error.to_string().contains("unknown capture @surprise"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_helper_capture_needs_no_declaration() {
+        let with_helper = "(identifier) @_probe";
+        let error = load(MINIMAL, &[("q.scm", with_helper)])
+            .err()
+            .expect("a helper alone states no rule");
+        assert!(matches!(error, PackError::Rule { .. }), "{error}");
+        let used = "((identifier) @reference @_probe (#not-eq? @_probe \"x\"))\n(module) @scope";
+        assert!(load(MINIMAL, &[("q.scm", used)]).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_setting_fails() {
+        let error = extra_query("((module) @scope (#set! scope.mystery \"true\"))")
+            .err()
+            .expect("must fail");
+        assert!(error.to_string().contains("scope.mystery"), "{error}");
+    }
+
+    #[test]
+    fn a_setting_with_a_bad_value_fails() {
+        let error = extra_query("((module) @scope (#set! scope.members \"maybe\"))")
+            .err()
+            .expect("must fail");
+        assert!(error.to_string().contains("scope.members"), "{error}");
+        let error = extra_query(
+            "((identifier) @name @definition.variable (#set! definition.receiver \"nobody\"))",
+        )
+        .err()
+        .expect("must fail");
+        assert!(error.to_string().contains("definition.receiver"), "{error}");
+    }
+
+    #[test]
+    fn a_pattern_that_mixes_two_rules_fails() {
+        let error = extra_query("((identifier) @reference @scope)")
+            .err()
+            .expect("must fail");
+        assert!(error.to_string().contains("rules are mixed"), "{error}");
+    }
+
+    #[test]
+    fn a_pattern_that_misses_a_needed_capture_fails() {
+        let error = extra_query("(function_definition) @definition.function")
+            .err()
+            .expect("must fail");
+        assert!(error.to_string().contains("@name"), "{error}");
+    }
+
+    #[test]
+    fn a_capture_that_may_be_absent_cannot_be_required() {
+        let error =
+            extra_query("(function_definition name: (identifier)? @name) @definition.function")
+                .err()
+                .expect("must fail");
+        assert!(error.to_string().contains("@name"), "{error}");
+    }
+
+    #[test]
+    fn a_capture_that_the_rule_does_not_use_fails() {
+        let error = extra_query(
+            "(function_definition name: (identifier) @name @reference.member) @definition.function",
+        )
+        .err()
+        .expect("must fail");
+        assert!(
+            error.to_string().contains("mixed") || error.to_string().contains("does not serve"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_query_file_that_the_table_does_not_list_fails() {
+        let mut source = pack_source();
+        source
+            .queries
+            .push(("extra.scm".to_owned(), "(identifier) @reference".to_owned()));
+        assert!(
+            matches!(Pack::load(&source, &grammars()), Err(PackError::UnlistedQuery(f)) if f == "extra.scm")
+        );
+    }
+
+    #[test]
+    fn a_query_file_that_the_pack_lacks_fails() {
+        let mut source = pack_source();
+        source.queries.pop();
+        assert!(matches!(
+            Pack::load(&source, &grammars()),
+            Err(PackError::MissingQuery(_))
+        ));
+    }
+
+    #[test]
+    fn an_unknown_table_key_fails() {
+        let error = changed_table("[names]", "[names]\nmystery = 1")
+            .err()
+            .expect("must fail");
+        assert!(matches!(error, PackError::Table(_)), "{error}");
+        let error = changed_table("[pack]", "[pack]\nmystery = 1")
+            .err()
+            .expect("must fail");
+        assert!(matches!(error, PackError::Table(_)), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_step_fails() {
+        let error = changed_table(
+            "steps = [\"external\", \"roots\", \"package-parent\"]",
+            "steps = [\"external\", \"nearby\"]",
+        )
+        .err()
+        .expect("must fail");
+        assert!(matches!(error, PackError::Table(_)), "{error}");
+    }
+
+    #[test]
+    fn a_step_listed_twice_fails() {
+        let error = changed_table(
+            "steps = [\"external\", \"roots\", \"package-parent\"]",
+            "steps = [\"roots\", \"roots\"]",
+        )
+        .err()
+        .expect("must fail");
+        assert!(matches!(error, PackError::Value(_)), "{error}");
+    }
+
+    #[test]
+    fn a_template_without_a_place_fails() {
+        let error = changed_table(
+            "templates = [\"{path}.py\", \"{path}/__init__.py\"]",
+            "templates = [\"fixed.py\"]",
+        )
+        .err()
+        .expect("must fail");
+        assert!(error.to_string().contains("{path}"), "{error}");
+    }
+
+    #[test]
+    fn a_climb_mark_of_two_characters_fails() {
+        let error = changed_table("climb = \".\"", "climb = \"..\"")
+            .err()
+            .expect("must fail");
+        assert!(error.to_string().contains("climb"), "{error}");
+    }
+
+    #[test]
+    fn a_bad_manifest_key_path_fails() {
+        let error = changed_table(
+            "\"tool.pytest.ini_options.pythonpath\",",
+            "\"tool..pythonpath\",",
+        )
+        .err()
+        .expect("must fail");
+        assert!(error.to_string().contains("empty segment"), "{error}");
+    }
+
+    #[test]
+    fn a_bad_argument_pick_fails() {
+        let error = changed_table("Optional = \"0\"", "Optional = \"first\"")
+            .err()
+            .expect("must fail");
+        assert!(error.to_string().contains("wrappers"), "{error}");
+    }
+
+    #[test]
+    fn imports_without_a_paths_table_fail() {
+        let source = pack_source();
+        let start = source
+            .table
+            .find("# Module paths")
+            .expect("the paths comment");
+        let end = source
+            .table
+            .find("# Facts about written types")
+            .expect("the types comment");
+        let table = format!("{}{}", &source.table[..start], &source.table[end..]);
+        let error = Pack::load(&PackSource { table, ..source }, &grammars())
+            .err()
+            .expect("must fail");
+        assert!(
+            matches!(error, PackError::Mismatch(m) if m.contains("[paths]")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn packing_without_its_type_names_fails() {
+        let error = changed_table("[types.packing]", "[types.packing_unused]")
+            .err()
+            .expect("must fail");
+        assert!(matches!(error, PackError::Table(_)), "{error}");
+        let source = pack_source();
+        let start = source
+            .table
+            .find("[types.packing]")
+            .expect("the packing table");
+        let end = source
+            .table
+            .find("# Written wrappers")
+            .expect("the wrappers comment");
+        let table = format!("{}{}", &source.table[..start], &source.table[end..]);
+        let error = Pack::load(&PackSource { table, ..source }, &grammars())
+            .err()
+            .expect("must fail");
+        assert!(
+            matches!(error, PackError::Mismatch(m) if m.contains("packing")),
+            "{error}"
+        );
+    }
+}
+
+mod scope {
+    use super::*;
+
+    #[test]
+    fn an_import_binds_the_declaration_of_the_other_file() {
+        let r = run(&[
+            ("a.py", "def helper():\n    return 1\n"),
+            ("b.py", "from a import helper\n\nhelper()\n"),
+        ]);
+        assert_eq!(r.at("b.py", "helper", 1), "a.py:helper@1");
+        assert_eq!(r.at("b.py", "helper", 2), "a.py:helper@1");
+        assert_eq!(r.route("b.py", "helper", 2), "import");
+    }
+
+    #[test]
+    fn a_parameter_shadows_a_name_of_the_module() {
+        let r = run(&[("m.py", "x = 1\ndef f(x):\n    return x\ny = x\n")]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@2");
+        assert_eq!(r.at("m.py", "x", 2), "m.py:x@1");
+    }
+
+    #[test]
+    fn the_names_of_a_class_body_are_hidden_from_its_methods() {
+        let code = "class C:\n    n = 1\n    k = n\n    def m(self):\n        return n\nn = 2\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@2");
+        assert_eq!(r.at("m.py", "n", 2), "m.py:n@6");
+    }
+
+    #[test]
+    fn a_comprehension_has_its_own_scope() {
+        let r = run(&[("m.py", "vals = [i for i in range(3)]\ni = 5\n")]);
+        assert_eq!(r.at("m.py", "i", 1), "m.py:i@1");
+    }
+
+    #[test]
+    fn a_builtin_is_a_builtin_and_an_unknown_name_has_no_binding() {
+        let r = run(&[("m.py", "print(missing)\n")]);
+        assert_eq!(r.at("m.py", "print", 1), "builtin");
+        assert_eq!(r.at("m.py", "missing", 1), "unresolved no-binding");
+    }
+
+    #[test]
+    fn a_global_statement_keeps_the_assignment_on_the_module_name() {
+        let code = "count = 0\ndef bump():\n    global count\n    count = count + 1\n";
+        let r = run(&[("m.py", code)]);
+        for nth in 1..=3 {
+            assert_eq!(
+                r.at("m.py", "count", nth),
+                "m.py:count@1",
+                "reference {nth}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_star_import_brings_public_names_only() {
+        let r = run(&[
+            ("a.py", "def one():\n    pass\n_hidden = 1\n"),
+            ("b.py", "from a import *\none()\n_hidden\n"),
+        ]);
+        assert_eq!(r.at("b.py", "one", 1), "a.py:one@1");
+        assert_eq!(r.route("b.py", "one", 1), "glob");
+        assert_eq!(r.at("b.py", "_hidden", 1), "unresolved glob-import-in-file");
+    }
+
+    #[test]
+    fn a_default_value_reads_the_scope_around_the_function() {
+        let code = "sync = 1\ndef work(sync=sync):\n    return sync\nf = lambda sync=sync: sync\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "sync", 1), "m.py:sync@1");
+        assert_eq!(r.at("m.py", "sync", 2), "m.py:sync@2");
+        assert_eq!(r.at("m.py", "sync", 3), "m.py:sync@1");
+        assert_eq!(r.at("m.py", "sync", 4), "m.py:sync@4");
+    }
+
+    #[test]
+    fn a_class_name_is_visible_in_the_head_of_a_method_and_not_in_its_body() {
+        let code = "class C:\n    N = 1\n    def m(self, n=N) -> N:\n        return N\nN = 2\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "N", 1), "m.py:N@2");
+        assert_eq!(r.at("m.py", "N", 2), "m.py:N@2");
+        assert_eq!(r.at("m.py", "N", 3), "m.py:N@5");
+    }
+
+    #[test]
+    fn two_assignments_are_one_entity_with_two_sites() {
+        let r = run(&[("m.py", "x = 1\nx = 2\nprint(x)\n")]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@1+m.py:x@2");
+    }
+}
+
+mod paths {
+    use super::*;
+
+    #[test]
+    fn a_dotted_import_names_each_module_of_the_path() {
+        let r = run(&[
+            ("pkg/__init__.py", "X = 1\n"),
+            ("pkg/mod.py", "def f():\n    pass\n"),
+            ("main.py", "import pkg.mod\n\npkg.mod.f()\n"),
+        ]);
+        assert_eq!(r.at("main.py", "pkg", 1), "module pkg/__init__.py");
+        assert_eq!(r.at("main.py", "mod", 1), "module pkg/mod.py");
+        assert_eq!(r.route("main.py", "mod", 1), "segment");
+        assert_eq!(r.at("main.py", "mod", 2), "module pkg/mod.py");
+        assert_eq!(r.at("main.py", "f", 1), "pkg/mod.py:f@1");
+    }
+
+    #[test]
+    fn a_relative_import_climbs_from_the_importing_file() {
+        let r = run(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/b.py", "def fb():\n    pass\n"),
+            ("pkg/c.py", "def g():\n    pass\n"),
+            (
+                "pkg/a.py",
+                "from . import b\nfrom .c import g\n\nb.fb()\ng()\n",
+            ),
+        ]);
+        assert_eq!(r.at("pkg/a.py", "b", 1), "module pkg/b.py");
+        assert_eq!(r.at("pkg/a.py", "fb", 1), "pkg/b.py:fb@1");
+        assert_eq!(r.at("pkg/a.py", "c", 1), "module pkg/c.py");
+        assert_eq!(r.at("pkg/a.py", "g", 2), "pkg/c.py:g@1");
+    }
+
+    #[test]
+    fn two_dots_climb_one_package() {
+        let r = run(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/top.py", "def t():\n    pass\n"),
+            ("pkg/sub/__init__.py", ""),
+            ("pkg/sub/leaf.py", "from ..top import t\nt()\n"),
+        ]);
+        assert_eq!(r.at("pkg/sub/leaf.py", "t", 1), "pkg/top.py:t@1");
+    }
+
+    #[test]
+    fn a_standard_library_name_is_outside_the_project() {
+        let r = run(&[("m.py", "import os\nfrom typing import List\nos.path\n")]);
+        assert_eq!(r.at("m.py", "os", 1), "unresolved external-module");
+        assert_eq!(r.at("m.py", "List", 1), "unresolved external-module");
+    }
+
+    #[test]
+    fn a_sibling_file_never_wins_over_the_standard_library() {
+        let r = run(&[
+            ("scripts/typing.py", "def helper():\n    pass\n"),
+            ("scripts/run.py", "import typing\ntyping.helper()\n"),
+        ]);
+        assert_eq!(
+            r.at("scripts/run.py", "typing", 1),
+            "unresolved external-module"
+        );
+        assert_eq!(
+            r.at("scripts/run.py", "helper", 1),
+            "unresolved receiver-unknown"
+        );
+    }
+
+    #[test]
+    fn a_script_finds_the_file_beside_it() {
+        let r = run(&[
+            ("scripts/util.py", "def go():\n    pass\n"),
+            ("scripts/run.py", "import util\nutil.go()\n"),
+        ]);
+        assert_eq!(r.at("scripts/run.py", "util", 1), "module scripts/util.py");
+        assert_eq!(r.at("scripts/run.py", "go", 1), "scripts/util.py:go@1");
+    }
+
+    #[test]
+    fn a_file_in_a_package_does_not_see_its_neighbor_by_the_bare_name() {
+        let r = run(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/util.py", "def go():\n    pass\n"),
+            ("pkg/a.py", "import util\n"),
+        ]);
+        assert_eq!(r.at("pkg/a.py", "util", 1), "unresolved module-not-found");
+    }
+
+    #[test]
+    fn a_declared_dependency_is_never_a_neighbor() {
+        let files = [
+            ("scripts/requests.py", "def get():\n    pass\n"),
+            ("scripts/run.py", "import requests\n"),
+        ];
+        assert_eq!(
+            run(&files).at("scripts/run.py", "requests", 1),
+            "module scripts/requests.py"
+        );
+        let manifest = "[project]\nname = \"x\"\ndependencies = [\"Requests>=2\"]\n";
+        let with_manifest = [files[0], files[1], ("pyproject.toml", manifest)];
+        assert_eq!(
+            run(&with_manifest).at("scripts/run.py", "requests", 1),
+            "unresolved module-not-found"
+        );
+    }
+
+    #[test]
+    fn the_source_layout_is_a_root() {
+        let r = run(&[
+            ("src/app/__init__.py", ""),
+            ("src/app/core.py", "def run():\n    pass\n"),
+            ("tests/test_core.py", "from app.core import run\nrun()\n"),
+        ]);
+        assert_eq!(
+            r.at("tests/test_core.py", "run", 2),
+            "src/app/core.py:run@1"
+        );
+    }
+
+    fn app_files(root: &str) -> Vec<(String, String)> {
+        vec![
+            (format!("{root}/app/__init__.py"), String::new()),
+            (
+                format!("{root}/app/core.py"),
+                "def run():\n    pass\n".to_owned(),
+            ),
+            (
+                "tests/test_core.py".to_owned(),
+                "from app.core import run\nrun()\n".to_owned(),
+            ),
+        ]
+    }
+
+    /// The project with a manifest. The answer for `run` in the test file.
+    fn with_manifest(root: &str, manifest: &str) -> String {
+        let mut files = app_files(root);
+        files.push(("pyproject.toml".to_owned(), manifest.to_owned()));
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        run(&borrowed).at("tests/test_core.py", "run", 2).to_owned()
+    }
+
+    #[test]
+    fn a_root_that_no_manifest_declares_is_not_searched() {
+        assert_eq!(with_manifest("lib", ""), "unresolved module-not-found");
+    }
+
+    #[test]
+    fn setuptools_declares_roots() {
+        let found = "lib/app/core.py:run@1";
+        assert_eq!(
+            with_manifest(
+                "lib",
+                "[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n"
+            ),
+            found
+        );
+        assert_eq!(
+            with_manifest("lib", "[tool.setuptools.package-dir]\n\"\" = \"lib\"\n"),
+            found
+        );
+    }
+
+    #[test]
+    fn pytest_and_other_tools_declare_roots() {
+        let found = "lib/app/core.py:run@1";
+        assert_eq!(
+            with_manifest(
+                "lib",
+                "[tool.pytest.ini_options]\npythonpath = [\"lib\", \".\"]\n"
+            ),
+            found
+        );
+        assert_eq!(
+            with_manifest("lib", "[tool.pdm.build]\npackage-dir = \"lib\"\n"),
+            found
+        );
+        assert_eq!(
+            with_manifest("lib", "[tool.maturin]\npython-source = \"lib\"\n"),
+            found
+        );
+    }
+
+    #[test]
+    fn hatch_and_poetry_declare_packages() {
+        let found = "lib/app/core.py:run@1";
+        assert_eq!(
+            with_manifest(
+                "lib",
+                "[tool.hatch.build.targets.wheel]\npackages = [\"lib/app\"]\n"
+            ),
+            found
+        );
+        assert_eq!(
+            with_manifest(
+                "lib",
+                "[tool.poetry]\npackages = [{ include = \"app\", from = \"lib\" }]\n"
+            ),
+            found
+        );
+    }
+
+    #[test]
+    fn a_manifest_in_a_folder_declares_roots_below_it() {
+        let r = run(&[
+            (
+                "sub/pyproject.toml",
+                "[tool.setuptools.packages.find]\nwhere = [\"python\"]\n",
+            ),
+            ("sub/python/app/__init__.py", ""),
+            ("sub/python/app/core.py", "def run():\n    pass\n"),
+            ("tests/test_core.py", "from app.core import run\nrun()\n"),
+        ]);
+        assert_eq!(
+            r.at("tests/test_core.py", "run", 2),
+            "sub/python/app/core.py:run@1"
+        );
+    }
+
+    #[test]
+    fn a_manifest_that_is_not_valid_is_a_loss() {
+        let r = run(&[("pyproject.toml", "[tool.pytest\n"), ("m.py", "x = 1\n")]);
+        assert_eq!(r.losses, 1);
+    }
+
+    #[test]
+    fn a_missing_module_and_a_missing_name_have_their_own_reasons() {
+        let r = run(&[
+            ("a.py", "x = 1\n"),
+            ("b.py", "import nothing_here\nfrom a import missing\n"),
+        ]);
+        assert_eq!(
+            r.at("b.py", "nothing_here", 1),
+            "unresolved module-not-found"
+        );
+        assert_eq!(r.at("b.py", "missing", 1), "unresolved name-not-in-module");
+    }
+
+    #[test]
+    fn an_import_loop_ends_unresolved() {
+        let r = run(&[("a.py", "from b import x\n"), ("b.py", "from a import x\n")]);
+        assert!(
+            r.at("a.py", "x", 1).starts_with("unresolved"),
+            "{}",
+            r.at("a.py", "x", 1)
+        );
+    }
+
+    #[test]
+    fn a_package_init_can_bring_a_name_from_a_submodule() {
+        let r = run(&[
+            ("pkg/__init__.py", "from .impl import Tool\n"),
+            ("pkg/impl.py", "class Tool:\n    pass\n"),
+            ("main.py", "from pkg import Tool\nTool()\n"),
+        ]);
+        assert_eq!(r.at("main.py", "Tool", 2), "pkg/impl.py:Tool@1");
+    }
+}
+
+mod types {
+    use super::*;
+
+    #[test]
+    fn a_written_parameter_type_gives_the_members() {
+        let code = "class Dog:\n    def bark(self):\n        pass\ndef f(d: Dog):\n    d.bark()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "bark", 1), "m.py:bark@2");
+        assert_eq!(r.route("m.py", "bark", 1), "typed");
+    }
+
+    #[test]
+    fn a_declared_return_type_and_a_constructor_call_give_the_members() {
+        let code = "class Dog:\n    def bark(self): ...\ndef make() -> Dog:\n    return Dog()\nmake().bark()\nd = Dog()\nd.bark()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "bark", 1), "m.py:bark@2");
+        assert_eq!(r.at("m.py", "bark", 2), "m.py:bark@2");
+    }
+
+    #[test]
+    fn the_engine_never_infers_a_return_type_from_a_body() {
+        let code =
+            "class Dog:\n    def bark(self): ...\ndef make():\n    return Dog()\nmake().bark()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "bark", 1), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn the_engine_does_not_solve_a_type_variable() {
+        let code = "from typing import TypeVar\nclass Dog:\n    def bark(self): ...\nT = TypeVar(\"T\")\ndef same(x: T) -> T:\n    return x\nsame(Dog()).bark()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "bark", 1), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn a_field_that_the_constructor_sets_has_the_type_of_its_value() {
+        let code = "class Engine:\n    def start(self): ...\nclass Car:\n    def __init__(self):\n        self.engine = Engine()\n    def go(self):\n        self.engine.start()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "start", 1), "m.py:start@2");
+        assert_eq!(r.at("m.py", "engine", 1), "m.py:engine@5");
+        assert_eq!(r.route("m.py", "engine", 1), "own-member");
+    }
+
+    #[test]
+    fn declared_bases_give_inherited_members_and_super() {
+        let code = "class Base:\n    def hello(self): ...\nclass Child(Base):\n    def run(self):\n        self.hello()\n        super().hello()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "hello", 1), "m.py:hello@2");
+        assert_eq!(r.at("m.py", "hello", 2), "m.py:hello@2");
+    }
+
+    #[test]
+    fn an_external_base_can_hold_any_member() {
+        let code = "import ext\nclass C(ext.Base):\n    def m(self):\n        self.x()\nclass D(object):\n    def m(self):\n        self.x()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(
+            r.at("m.py", "x", 1),
+            "unresolved own-member-may-be-in-external-base"
+        );
+        assert_eq!(r.at("m.py", "x", 2), "unresolved own-member-not-found");
+    }
+
+    #[test]
+    fn a_test_of_the_type_narrows_a_name() {
+        let code = "class A:\n    def only_a(self): ...\ndef f(x):\n    if isinstance(x, A):\n        x.only_a()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "only_a", 1), "m.py:only_a@2");
+    }
+
+    #[test]
+    fn a_loop_over_a_written_container_yields_its_element_type() {
+        let code = "class Item:\n    def price(self): ...\ndef total(items: list[Item]):\n    for it in items:\n        it.price()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "price", 1), "m.py:price@2");
+    }
+
+    #[test]
+    fn a_with_block_binds_the_result_of_the_enter_member() {
+        let code = "class Conn:\n    def send(self): ...\nclass Pool:\n    def __enter__(self) -> Conn: ...\ndef f(p: Pool):\n    with p as c:\n        c.send()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "send", 1), "m.py:send@2");
+    }
+
+    #[test]
+    fn an_unpacked_tuple_gives_the_type_of_each_position() {
+        let code = "class A:\n    def a(self): ...\nclass B:\n    def b(self): ...\ndef pair() -> tuple[A, B]: ...\nx, y = pair()\ny.b()\nx.a()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "b", 1), "m.py:b@4");
+        assert_eq!(r.at("m.py", "a", 1), "m.py:a@2");
+    }
+
+    #[test]
+    fn a_property_gives_its_written_type() {
+        let code = "class Big:\n    def grow(self): ...\nclass W:\n    @property\n    def size(self) -> Big: ...\ndef f(w: W):\n    w.size.grow()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "grow", 1), "m.py:grow@2");
+    }
+
+    #[test]
+    fn an_awaited_call_gives_the_declared_type_of_an_async_function() {
+        let code = "class R:\n    def done(self): ...\nasync def fetch() -> R: ...\nasync def main():\n    (await fetch()).done()\n    fetch().done()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "done", 1), "m.py:done@2");
+        assert_eq!(r.at("m.py", "done", 2), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn a_union_type_is_ambiguous_and_an_optional_type_is_not() {
+        let code = "from typing import Optional\nclass A:\n    def go(self): ...\nclass B:\n    def go(self): ...\ndef f(x: A | B, y: Optional[A]):\n    x.go()\n    y.go()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "go", 1), "ambiguous [m.py:go@3 | m.py:go@5]");
+        assert_eq!(r.at("m.py", "go", 2), "m.py:go@3");
+    }
+
+    #[test]
+    fn a_forward_reference_and_the_self_type_name_the_class() {
+        let code = "from typing import Self\nclass A:\n    def go(self): ...\n    def clone(self) -> Self: ...\ndef f(x: \"A\"):\n    x.go()\n    A().clone().go()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "go", 1), "m.py:go@3");
+        assert_eq!(r.at("m.py", "go", 2), "m.py:go@3");
+    }
+
+    #[test]
+    fn a_typed_star_parameter_holds_a_tuple_and_a_typed_double_star_parameter_a_mapping() {
+        let code = "class A:\n    def go(self): ...\ndef f(*args: A, **kwargs: A):\n    for a in args:\n        a.go()\n    args[0].go()\n    kwargs[\"k\"].go()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "args", 1), "m.py:args@3");
+        assert_eq!(r.at("m.py", "go", 1), "m.py:go@2");
+        assert_eq!(r.at("m.py", "go", 2), "m.py:go@2");
+        assert_eq!(r.at("m.py", "go", 3), "m.py:go@2");
+        assert_eq!(r.at("m.py", "kwargs", 1), "m.py:kwargs@3");
+    }
+
+    #[test]
+    fn an_untyped_star_parameter_is_a_name_with_no_type() {
+        let code = "def f(*args, **kwargs):\n    args[0].go()\n    kwargs\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "args", 1), "m.py:args@1");
+        assert_eq!(r.at("m.py", "go", 1), "unresolved receiver-unknown");
+    }
+}
+
+mod keywords {
+    use super::*;
+
+    #[test]
+    fn a_keyword_names_a_parameter_of_the_function() {
+        let r = run(&[(
+            "m.py",
+            "def f(alpha, beta):\n    pass\nf(beta=1)\nf(gamma=1)\n",
+        )]);
+        assert_eq!(r.at("m.py", "beta", 1), "m.py:beta@1");
+        assert_eq!(r.route("m.py", "beta", 1), "keyword");
+        assert_eq!(
+            r.at("m.py", "gamma", 1),
+            "unresolved keyword-not-a-parameter"
+        );
+    }
+
+    #[test]
+    fn a_keyword_of_a_class_call_names_a_parameter_of_the_constructor() {
+        let r = run(&[(
+            "m.py",
+            "class C:\n    def __init__(self, size):\n        pass\nC(size=1)\n",
+        )]);
+        assert_eq!(r.at("m.py", "size", 1), "m.py:size@2");
+    }
+
+    #[test]
+    fn a_class_with_no_constructor_takes_keywords_for_its_fields() {
+        let r = run(&[("m.py", "class P:\n    x: int = 0\nP(x=1)\n")]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@2");
+    }
+
+    #[test]
+    fn behind_an_external_base_only_a_written_field_counts() {
+        let code = "import ext\nclass P(ext.Base):\n    x: int\n    y = 1\nP(x=1, y=2)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@3");
+        assert_eq!(r.at("m.py", "y", 1), "unresolved keyword-not-a-parameter");
+    }
+}
+
+mod stages {
+    use super::*;
+
+    #[test]
+    fn an_inventory_refuses_two_files_with_one_path() {
+        let error = Inventory::new(pack(), raw(&[("a.py", "x = 1\n"), ("a.py", "x = 2\n")]))
+            .err()
+            .expect("must fail");
+        assert_eq!(error.0.as_str(), "a.py");
+    }
+
+    #[test]
+    fn an_inventory_holds_the_files_that_the_pack_claims_in_path_order() {
+        let inventory = Inventory::new(
+            pack(),
+            raw(&[("b.py", ""), ("notes.txt", "x"), ("a.py", "")]),
+        )
+        .expect("builds");
+        let paths: Vec<String> = inventory
+            .ids()
+            .map(|id| inventory.file(id).path().to_string())
+            .collect();
+        assert_eq!(paths, ["a.py", "b.py"]);
+        assert_eq!(
+            inventory
+                .id_of("b.py")
+                .map(|id| inventory.file(id).path().to_string()),
+            Some("b.py".to_owned())
+        );
+        assert_eq!(inventory.id_of("notes.txt"), None);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_a_loss_and_not_in_the_inventory() {
+        let files = vec![RawFile {
+            path: ProjectRelativePath::new("bad.py").expect("a path"),
+            bytes: vec![0xff, 0xfe, b'x'],
+        }];
+        let inventory = Inventory::new(pack(), files).expect("builds");
+        assert!(inventory.is_empty());
+        assert_eq!(inventory.losses().len(), 1);
+    }
+
+    #[test]
+    fn a_parsed_file_binds_its_text_hash_and_id() {
+        let inventory = Inventory::new(pack(), raw(&[("a.py", "x = 1\n"), ("b.py", "y = 2\n")]))
+            .expect("builds");
+        let parsed = inventory.parse().expect("parses");
+        for id in inventory.ids() {
+            let file = parsed.get(id);
+            assert_eq!(file.id(), id);
+            assert_eq!(file.text(), inventory.file(id).text().as_ref());
+            assert_eq!(file.sha256(), inventory.file(id).sha256());
+        }
+        assert_eq!(
+            parsed.get(inventory.id_of("a.py").expect("a")).sha256(),
+            scippy_model::sha256_hex(b"x = 1\n")
+        );
+    }
+
+    #[test]
+    fn each_reference_has_one_outcome_and_an_ambiguous_one_has_two_candidates() {
+        let code = "class A:\n    def go(self): ...\nclass B:\n    def go(self): ...\ndef f(x: A | B):\n    x.go()\n    print(zzz)\n";
+        let inventory = Inventory::new(pack(), raw(&[("m.py", code)])).expect("builds");
+        let linked = LinkedFacts::link(inventory.parse().expect("parses"));
+        let id = inventory.id_of("m.py").expect("m");
+        let outcomes = linked.references(id);
+        assert_eq!(outcomes.len(), linked.file(id).facts().reference_count());
+        let mut seen = std::collections::HashSet::new();
+        for one in outcomes {
+            assert!(seen.insert(one.reference()), "a reference has one outcome");
+            if let Outcome::Ambiguous(candidates) = one.outcome() {
+                assert!(candidates.len() >= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn complete_facts_need_input_with_no_loss() {
+        let clean = Inventory::new(pack(), raw(&[("a.py", "x = 1\n")])).expect("builds");
+        assert!(
+            LinkedFacts::link(clean.parse().expect("parses"))
+                .complete()
+                .is_ok()
+        );
+        let broken = Inventory::new(pack(), raw(&[("a.py", "def (:\n")])).expect("builds");
+        let incomplete = LinkedFacts::link(broken.parse().expect("parses"))
+            .complete()
+            .err()
+            .expect("a loss");
+        assert_eq!(incomplete.losses.len(), 1);
+        assert_eq!(incomplete.facts.losses().len(), 1);
+    }
+}
+
+/// The engine holds no language name and no language rule: a search of its source finds none.
+mod no_language_in_the_engine {
+    use super::*;
+
+    const WORDS: &[&str] = &[
+        "python",
+        "pyproject",
+        "setuptools",
+        "poetry",
+        "hatch",
+        "pytest",
+        "pypi",
+        "pip",
+        "typescript",
+        "javascript",
+        "rust",
+        "cargo",
+        "golang",
+        "markdown",
+        "nix",
+        "ruby",
+        "java",
+        "isinstance",
+        "nonlocal",
+        "__init__",
+        "__enter__",
+        "classmethod",
+        "staticmethod",
+        "dataclass",
+        "typing",
+        "kwargs",
+        "stdlib",
+        "self.",
+        "super()",
+    ];
+
+    fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '(' || c == ')'))
+            .map(str::to_lowercase)
+    }
+
+    #[test]
+    fn the_source_of_the_engine_names_no_language() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("src reads") {
+            let path = entry.expect("entry").path();
+            let text = std::fs::read_to_string(&path).expect("a source file reads");
+            for (number, line) in text.lines().enumerate() {
+                let hit = words(line).find(|w| {
+                    WORDS.contains(&w.as_str())
+                        && !(w == "typing" && line.contains("crate::typing"))
+                });
+                let module_line = line.starts_with("mod typing;") || line.contains("crate::typing");
+                if let (Some(word), false) = (hit, module_line) {
+                    found.push(format!("{}:{}: {word}", path.display(), number + 1));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "language words in the source:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_crate_has_no_grammar_and_no_pack_crate_as_a_dependency() {
+        let manifest =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .expect("reads");
+        let dependencies = manifest.split("[dev-dependencies]").next().expect("a part");
+        for forbidden in [
+            "tree-sitter-python",
+            "scippy-core",
+            "stack-graphs",
+            "scippy-python",
+        ] {
+            assert!(!dependencies.contains(forbidden), "{forbidden}");
+        }
+        assert!(dependencies.contains("tree-sitter.workspace"));
+    }
+}

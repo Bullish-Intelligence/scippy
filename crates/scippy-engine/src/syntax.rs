@@ -71,7 +71,14 @@ impl Query {
     pub fn compile(grammar: &Grammar, text: &str) -> Result<Self, QueryError> {
         tree_sitter::Query::new(&grammar.0, text)
             .map(Self)
-            .map_err(|e| QueryError(format!("line {}, column {}: {}", e.row + 1, e.column + 1, e.message)))
+            .map_err(|e| {
+                QueryError(format!(
+                    "line {}, column {}: {}",
+                    e.row + 1,
+                    e.column + 1,
+                    e.message
+                ))
+            })
     }
 
     pub fn pattern_count(&self) -> usize {
@@ -115,7 +122,12 @@ impl Query {
             let captures = found
                 .captures
                 .iter()
-                .map(|c| (Slot(c.index as usize), Span::new(c.node.start_byte(), c.node.end_byte())))
+                .map(|c| {
+                    (
+                        Slot(c.index as usize),
+                        Span::new(c.node.start_byte(), c.node.end_byte()),
+                    )
+                })
                 .collect();
             each(Match {
                 pattern: found.pattern_index,
@@ -134,7 +146,10 @@ pub struct Match {
 impl Match {
     /// Every span that `slot` captured.
     pub fn all(&self, slot: Slot) -> impl Iterator<Item = Span> + '_ {
-        self.captures.iter().filter(move |c| c.0 == slot).map(|c| c.1)
+        self.captures
+            .iter()
+            .filter(move |c| c.0 == slot)
+            .map(|c| c.1)
     }
 
     pub fn first(&self, slot: Slot) -> Option<Span> {

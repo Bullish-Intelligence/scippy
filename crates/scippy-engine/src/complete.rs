@@ -23,7 +23,10 @@ impl<'a> LinkedFacts<'a> {
             Ok(CompleteFacts(self))
         } else {
             let losses = self.losses().to_vec();
-            Err(Incomplete { facts: self, losses })
+            Err(Incomplete {
+                facts: self,
+                losses,
+            })
         }
     }
 }

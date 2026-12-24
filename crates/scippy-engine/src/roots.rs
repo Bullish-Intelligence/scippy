@@ -82,19 +82,31 @@ impl Roots {
                     declared(spec, &doc, &home, &mut roots, &mut dependencies);
                     homes.push(home);
                 }
-                Err(_) => losses.push(InputLoss::at(manifest.path.clone(), LossReason::ManifestError)),
+                Err(_) => losses.push(InputLoss::at(
+                    manifest.path.clone(),
+                    LossReason::ManifestError,
+                )),
             }
         }
         homes.sort();
         homes.dedup();
         for home in &homes {
             for implicit in &table.implicit_roots {
-                roots.extend(place(home, implicit).map(|dir| Root { dir, declared: false }));
+                roots.extend(place(home, implicit).map(|dir| Root {
+                    dir,
+                    declared: false,
+                }));
             }
         }
         let mut seen = HashSet::new();
         roots.retain(|r| (r.dir.is_empty() || is_dir(&r.dir)) && seen.insert(r.dir.clone()));
-        (Self { roots, dependencies }, losses)
+        (
+            Self {
+                roots,
+                dependencies,
+            },
+            losses,
+        )
     }
 
     /// The roots in the order of a search from the file at `path`: the roots above the file,
@@ -115,7 +127,13 @@ impl Roots {
 /// The form of a name that compares equal for `my-pkg`, `my.pkg`, and `My_Pkg`.
 fn import_form(name: &str) -> String {
     name.chars()
-        .map(|c| if c == '-' || c == '.' { '_' } else { c.to_ascii_lowercase() })
+        .map(|c| {
+            if c == '-' || c == '.' {
+                '_'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
         .collect()
 }
 
@@ -143,13 +161,22 @@ fn declared(
 ) {
     for key in &spec.roots {
         for text in strings(&values(doc, key)) {
-            roots.extend(place(home, text).map(|dir| Root { dir, declared: true }));
+            roots.extend(place(home, text).map(|dir| Root {
+                dir,
+                declared: true,
+            }));
         }
     }
     for key in &spec.package_parents {
         for text in strings(&values(doc, key)) {
-            let parent = text.trim_end_matches('/').rsplit_once('/').map_or("", |(parent, _)| parent);
-            roots.extend(place(home, parent).map(|dir| Root { dir, declared: true }));
+            let parent = text
+                .trim_end_matches('/')
+                .rsplit_once('/')
+                .map_or("", |(parent, _)| parent);
+            roots.extend(place(home, parent).map(|dir| Root {
+                dir,
+                declared: true,
+            }));
         }
     }
     for key in &spec.dependencies {
@@ -194,7 +221,11 @@ fn requirement_names(value: &toml::Value) -> Vec<String> {
         toml::Value::Array(items) => items
             .iter()
             .filter_map(toml::Value::as_str)
-            .map(|req| req.chars().take_while(|c| c.is_alphanumeric() || "_.-".contains(*c)).collect::<String>())
+            .map(|req| {
+                req.chars()
+                    .take_while(|c| c.is_alphanumeric() || "_.-".contains(*c))
+                    .collect::<String>()
+            })
             .map(|name| import_form(&name))
             .collect(),
         toml::Value::Table(table) => table.keys().map(|k| import_form(k)).collect(),

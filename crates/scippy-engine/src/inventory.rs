@@ -143,7 +143,10 @@ impl Inventory {
                     sha256,
                 });
             }
-            Claim::Manifest => self.manifests.push(ManifestFile { path: file.path, text }),
+            Claim::Manifest => self.manifests.push(ManifestFile {
+                path: file.path,
+                text,
+            }),
         }
     }
 

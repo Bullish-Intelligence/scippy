@@ -16,7 +16,8 @@ use crate::syntax::{Match, Tree};
 pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
     let mut out = Collector::default();
     for file in &pack.queries {
-        file.query.for_each_match(tree, text, |m| out.take(&file.rules[m.pattern], &m, text));
+        file.query
+            .for_each_match(tree, text, |m| out.take(&file.rules[m.pattern], &m, text));
     }
     out.finish()
 }
@@ -48,6 +49,7 @@ impl Collector {
         match rule {
             Rule::Scope(r) => self.drafts.scopes.push(ScopeDraft {
                 span: m.one(r.whole),
+                inner: r.inner.map(|s| m.one(s)),
                 hide_from_children: r.hide_from_children,
                 members: r.members,
             }),
@@ -64,13 +66,22 @@ impl Collector {
             Rule::Plain(slot) => self.offer(m.one(*slot), RefKind::Plain),
             Rule::Member(r) => self.member(r, m),
             Rule::Named { name, callee } => {
-                let kind = RefKind::Named { callee: m.one(*callee) };
+                let kind = RefKind::Named {
+                    callee: m.one(*callee),
+                };
                 self.offer(m.one(*name), kind);
             }
-            Rule::PathSegment { segment, module, dots } => {
+            Rule::PathSegment {
+                segment,
+                module,
+                dots,
+            } => {
                 let (segment, module) = (m.one(*segment), m.one(*module));
                 let dots = dots.and_then(|d| m.first(d)).map_or("", |d| slice(text, d));
-                let prefix = format!("{dots}{}", slice(text, Span::new(module.start as usize, segment.end as usize)));
+                let prefix = format!(
+                    "{dots}{}",
+                    slice(text, Span::new(module.start as usize, segment.end as usize))
+                );
                 self.offer(segment, RefKind::PathSegment { prefix });
             }
             Rule::Ignore(slot) => self.drafts.ignore.push(m.one(*slot)),
@@ -88,7 +99,11 @@ impl Collector {
         match rule {
             MemberRule::Bare { name } => self.offer(m.one(*name), RefKind::Member),
             MemberRule::Own { name } => self.offer(m.one(*name), RefKind::Own),
-            MemberRule::Qualified { name, object, whole } => {
+            MemberRule::Qualified {
+                name,
+                object,
+                whole,
+            } => {
                 let kind = RefKind::Qualified {
                     object: m.one(*object),
                     whole: m.one(*whole),
@@ -112,14 +127,36 @@ impl Collector {
             slot.iter().flat_map(|s| m.all(*s)).collect()
         };
         let (whole, expr) = match rule {
-            ExprRule::Attr { whole, head, member } => (*whole, Expr::Attr { head: m.one(*head), member: m.one(*member) }),
+            ExprRule::Attr {
+                whole,
+                head,
+                member,
+            } => (
+                *whole,
+                Expr::Attr {
+                    head: m.one(*head),
+                    member: m.one(*member),
+                },
+            ),
             ExprRule::Call { whole, head } => (*whole, Expr::Call { head: m.one(*head) }),
             ExprRule::Await { whole, head } => (*whole, Expr::Await { head: m.one(*head) }),
             ExprRule::Wrap { whole, head } => (*whole, Expr::Wrap { head: m.one(*head) }),
-            ExprRule::Index { whole, head, args: a } => (*whole, Expr::Index { head: m.one(*head), args: args(a) }),
+            ExprRule::Index {
+                whole,
+                head,
+                args: a,
+            } => (
+                *whole,
+                Expr::Index {
+                    head: m.one(*head),
+                    args: args(a),
+                },
+            ),
             ExprRule::Union { whole, args: a } => (*whole, Expr::Union(args(a))),
             ExprRule::Tuple { whole, args: a } => (*whole, Expr::Tuple(args(a))),
-            ExprRule::Str { whole, text: t } => (*whole, Expr::Str(slice(text, m.one(*t)).to_owned())),
+            ExprRule::Str { whole, text: t } => {
+                (*whole, Expr::Str(slice(text, m.one(*t)).to_owned()))
+            }
             ExprRule::None { whole } => (*whole, Expr::None),
         };
         match self.drafts.exprs.get_mut(&m.one(whole)) {
@@ -131,14 +168,22 @@ impl Collector {
     }
 
     fn finish(mut self) -> Drafts {
-        self.drafts.refs = self.refs.into_iter().map(|(span, kind)| Ref { span, kind }).collect();
+        self.drafts.refs = self
+            .refs
+            .into_iter()
+            .map(|(span, kind)| Ref { span, kind })
+            .collect();
         self.drafts
     }
 }
 
 /// Several matches of one node name its arguments one by one.
 fn absorb(old: &mut Expr, new: Expr) {
-    let (Expr::Index { args: mine, .. } | Expr::Union(mine) | Expr::Tuple(mine), Expr::Index { args: theirs, .. } | Expr::Union(theirs) | Expr::Tuple(theirs)) = (old, new) else {
+    let (
+        Expr::Index { args: mine, .. } | Expr::Union(mine) | Expr::Tuple(mine),
+        Expr::Index { args: theirs, .. } | Expr::Union(theirs) | Expr::Tuple(theirs),
+    ) = (old, new)
+    else {
         return;
     };
     for arg in theirs {

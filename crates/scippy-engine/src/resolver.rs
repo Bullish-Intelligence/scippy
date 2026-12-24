@@ -46,7 +46,10 @@ impl Answer {
 
     /// An answer that names the entity with these sites. No site is no binding.
     pub fn sites(sites: Vec<DefId>, route: Route) -> Self {
-        Outcome::sites(sites).map_or_else(|| Self::unresolved(Reason::NoBinding), |o| Self::new(o, route))
+        Outcome::sites(sites).map_or_else(
+            || Self::unresolved(Reason::NoBinding),
+            |o| Self::new(o, route),
+        )
     }
 }
 
@@ -88,7 +91,9 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn locate(&self, from: FileId, module: &str) -> Located {
-        self.paths.as_ref().map_or(Located::Missing, |p| p.locate(from, module))
+        self.paths
+            .as_ref()
+            .map_or(Located::Missing, |p| p.locate(from, module))
     }
 
     pub fn child_module(&self, module: FileId, name: &str) -> Option<FileId> {
@@ -112,7 +117,8 @@ impl<'a> Resolver<'a> {
                 let Reach::Lexical { visible, explicit } = def.reach else {
                     return false;
                 };
-                let hidden = !explicit && facts.scope(def.scope).hide_from_children && def.scope != here;
+                let hidden =
+                    !explicit && facts.scope(def.scope).hide_from_children && def.scope != here;
                 visible.holds(pos) && !hidden
             })
             .collect();
@@ -148,8 +154,12 @@ impl<'a> Resolver<'a> {
                 route = Route::Import;
             }
             match self.follow(Self::id(file, local), depth) {
-                Outcome::Resolved(Target::Entity(entity)) => sites.extend_from_slice(entity.sites()),
-                Outcome::Resolved(Target::Module(unit)) => return Answer::target(Target::Module(unit), Route::Module),
+                Outcome::Resolved(Target::Entity(entity)) => {
+                    sites.extend_from_slice(entity.sites())
+                }
+                Outcome::Resolved(Target::Module(unit)) => {
+                    return Answer::target(Target::Module(unit), Route::Module);
+                }
                 other => return Answer::new(other, route),
             }
         }
@@ -217,7 +227,9 @@ impl<'a> Resolver<'a> {
                 continue;
             }
             match self.follow(Self::id(unit, local), depth) {
-                Outcome::Resolved(Target::Entity(entity)) => sites.extend_from_slice(entity.sites()),
+                Outcome::Resolved(Target::Entity(entity)) => {
+                    sites.extend_from_slice(entity.sites())
+                }
                 Outcome::Resolved(Target::Module(file)) => module = Some(file),
                 _ => {}
             }

@@ -80,7 +80,10 @@ impl Inventory {
                 })
             })
             .collect::<Result<_, NoTree>>()?;
-        Ok(ParsedFiles { inventory: self, files })
+        Ok(ParsedFiles {
+            inventory: self,
+            files,
+        })
     }
 }
 

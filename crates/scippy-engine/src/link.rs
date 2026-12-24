@@ -59,8 +59,17 @@ impl<'a> LinkedFacts<'a> {
         };
         let mut losses = parsed.inventory().losses().to_vec();
         let broken = parsed.iter().filter(|f| f.facts().has_syntax_error());
-        losses.extend(broken.map(|f| InputLoss::at(parsed.inventory().file(f.id()).path().clone(), LossReason::SyntaxError)));
-        Self { parsed, linked, losses }
+        losses.extend(broken.map(|f| {
+            InputLoss::at(
+                parsed.inventory().file(f.id()).path().clone(),
+                LossReason::SyntaxError,
+            )
+        }));
+        Self {
+            parsed,
+            linked,
+            losses,
+        }
     }
 
     pub fn inventory(&self) -> &'a Inventory {
@@ -84,7 +93,9 @@ impl<'a> LinkedFacts<'a> {
             text: file.slice(reference.span),
             span: reference.span,
             kind: match reference.kind {
-                RefKind::Plain | RefKind::ImportName { .. } | RefKind::PathSegment { .. } => ReferenceKind::Plain,
+                RefKind::Plain | RefKind::ImportName { .. } | RefKind::PathSegment { .. } => {
+                    ReferenceKind::Plain
+                }
                 RefKind::Member | RefKind::Qualified { .. } | RefKind::Own => ReferenceKind::Member,
                 RefKind::Named { .. } => ReferenceKind::Keyword,
             },
@@ -94,7 +105,9 @@ impl<'a> LinkedFacts<'a> {
     /// The declarations of a file, in the order of their names. Imports are not declarations.
     pub fn declarations(&self, id: FileId) -> impl Iterator<Item = Declaration<'_>> {
         let facts = self.file(id).facts();
-        facts.def_ids().filter_map(move |local| self.declaration_of(DefId { file: id, local }))
+        facts
+            .def_ids()
+            .filter_map(move |local| self.declaration_of(DefId { file: id, local }))
     }
 
     /// The declaration with this id. An import has none.

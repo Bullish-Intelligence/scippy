@@ -75,7 +75,7 @@ pub enum Reason {
     MemberNotFound,
     /// The name after a dot, with no object that the code writes.
     NoObject,
-    /// `f(name=value)` names no parameter that the callee declares.
+    /// A named argument names no parameter that the callee declares.
     KeywordNotAParameter,
     /// A member of the holding class, outside any class.
     OwnMemberOutsideClass,
@@ -135,7 +135,7 @@ pub enum Route {
     Import,
     /// A module path, or a name inside a module.
     Module,
-    /// A member of the class that holds the code, such as `self.x`.
+    /// A member of the class that holds the code, named through the value that holds the instance.
     OwnMember,
     /// A member that the written type of the object gives.
     Typed,

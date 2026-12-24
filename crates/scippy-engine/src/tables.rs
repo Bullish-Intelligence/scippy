@@ -88,7 +88,7 @@ struct RawPacking {
     keys: String,
 }
 
-/// The written types that collect extra arguments: `*args` and `**kwargs`.
+/// The written types of the parameters that collect the extra arguments of a call.
 #[derive(Debug)]
 pub(crate) struct PackingNames {
     /// The container type of the extra positional arguments.
@@ -109,9 +109,9 @@ pub(crate) struct TypeTable {
     pub super_names: Vec<String>,
     /// Base names that add no members that matter.
     pub ignore_bases: Vec<String>,
-    /// Written wrappers that pass their argument through: `Optional[X]`.
+    /// Written wrappers that pass their argument through, such as an optional type.
     pub wrappers: BTreeMap<String, Pick>,
-    /// Written wrappers that name the type itself: `Type[X]`.
+    /// Written wrappers that name the class itself, not its instances.
     pub class_wrappers: Vec<String>,
     /// Containers: the arguments that a loop yields.
     pub iterate: BTreeMap<String, Pick>,
@@ -314,7 +314,11 @@ impl TryFrom<RawPaths> for PathTable {
         Ok(Self {
             separator: raw.separator,
             climb,
-            templates: raw.templates.iter().map(|t| Template::parse(t)).collect::<Result<_, _>>()?,
+            templates: raw
+                .templates
+                .iter()
+                .map(|t| Template::parse(t))
+                .collect::<Result<_, _>>()?,
             package_file: raw.package_file,
             steps: raw.steps,
             external: raw.external.into_iter().collect(),

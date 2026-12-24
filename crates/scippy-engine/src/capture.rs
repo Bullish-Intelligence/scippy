@@ -44,7 +44,10 @@ impl ExprKind {
     }
 
     fn name(self) -> &'static str {
-        Self::ALL.iter().find(|(_, k)| *k == self).map_or("", |(n, _)| n)
+        Self::ALL
+            .iter()
+            .find(|(_, k)| *k == self)
+            .map_or("", |(n, _)| n)
     }
 }
 
@@ -66,6 +69,7 @@ pub(crate) enum Packing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Capture {
     Scope,
+    ScopeInner,
     Name,
     Body,
     Visible,
@@ -120,8 +124,9 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 33] = [
+const FIXED: [(&str, Capture); 34] = [
     ("scope", Capture::Scope),
+    ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
     ("body", Capture::Body),
     ("visible", Capture::Visible),
@@ -160,7 +165,10 @@ impl Capture {
     /// The capture of a name, or `None` for a name outside the list.
     fn from_name(name: &str) -> Option<Self> {
         if let Some(code) = name.strip_prefix("definition.") {
-            return DECL_KINDS.iter().find(|k| k.code() == code).map(|k| Self::Definition(*k));
+            return DECL_KINDS
+                .iter()
+                .find(|k| k.code() == code)
+                .map(|k| Self::Definition(*k));
         }
         if let Some(kind) = name.strip_prefix("expr.").and_then(ExprKind::from_name) {
             return Some(Self::Expr(kind));
@@ -189,13 +197,13 @@ pub(crate) enum Rule {
     Definition(DefinitionRule),
     /// A name that an import binds.
     Import(ImportRule),
-    /// `from m import *`.
+    /// A star import: it can bring every public name of a module.
     Glob { module: Slot },
     /// A name that stands alone.
     Plain(Slot),
     /// The name after a dot.
     Member(MemberRule),
-    /// `f(name=value)`: `name` is a parameter of the callee.
+    /// A call with a named argument: the name is a parameter of the callee.
     Named { name: Slot, callee: Slot },
     /// A segment of a module path.
     PathSegment {
@@ -209,13 +217,15 @@ pub(crate) enum Rule {
     Unbind(Slot),
     /// An expression node for the type layer.
     Expr(ExprRule),
-    /// `if isinstance(name, T):` the name has type T inside `range`.
+    /// A test that shows the type of a name: inside `range`, the name has the type `ty`.
     Narrow { name: Slot, ty: Slot, range: Slot },
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ScopeRule {
     pub whole: Slot,
+    /// The part of the scope that its code reads. The rest reads the parent scope.
+    pub inner: Option<Slot>,
     /// The names of the scope are invisible to the scopes inside it.
     pub hide_from_children: bool,
     /// The scope holds members that other code reaches through a value.
@@ -254,24 +264,60 @@ pub(crate) struct ImportRule {
 
 #[derive(Clone, Debug)]
 pub(crate) enum MemberRule {
-    Bare { name: Slot },
-    Qualified { name: Slot, object: Slot, whole: Slot },
-    /// A member of the value that holds the code, such as `self.x`.
-    Own { name: Slot },
+    Bare {
+        name: Slot,
+    },
+    Qualified {
+        name: Slot,
+        object: Slot,
+        whole: Slot,
+    },
+    /// A member of the value that holds the code, named through that value.
+    Own {
+        name: Slot,
+    },
 }
 
 /// An expression node, with the captures that its kind needs.
 #[derive(Clone, Debug)]
 pub(crate) enum ExprRule {
-    Attr { whole: Slot, head: Slot, member: Slot },
-    Call { whole: Slot, head: Slot },
-    Await { whole: Slot, head: Slot },
-    Index { whole: Slot, head: Slot, args: Option<Slot> },
-    Wrap { whole: Slot, head: Slot },
-    Union { whole: Slot, args: Option<Slot> },
-    Tuple { whole: Slot, args: Option<Slot> },
-    Str { whole: Slot, text: Slot },
-    None { whole: Slot },
+    Attr {
+        whole: Slot,
+        head: Slot,
+        member: Slot,
+    },
+    Call {
+        whole: Slot,
+        head: Slot,
+    },
+    Await {
+        whole: Slot,
+        head: Slot,
+    },
+    Index {
+        whole: Slot,
+        head: Slot,
+        args: Option<Slot>,
+    },
+    Wrap {
+        whole: Slot,
+        head: Slot,
+    },
+    Union {
+        whole: Slot,
+        args: Option<Slot>,
+    },
+    Tuple {
+        whole: Slot,
+        args: Option<Slot>,
+    },
+    Str {
+        whole: Slot,
+        text: Slot,
+    },
+    None {
+        whole: Slot,
+    },
 }
 
 /// A pattern that does not state exactly one valid rule.
@@ -370,8 +416,14 @@ impl<'q> Shape<'q> {
     fn required(&mut self, capture: Capture) -> Result<Slot, RuleError> {
         match self.take(capture) {
             Some(f) if f.presence == Presence::Always => Ok(f.slot),
-            Some(f) => Err(RuleError::new(format!("@{} is not in every match, or repeats", f.name))),
-            None => Err(RuleError::new(format!("the rule needs @{}", capture.name()))),
+            Some(f) => Err(RuleError::new(format!(
+                "@{} is not in every match, or repeats",
+                f.name
+            ))),
+            None => Err(RuleError::new(format!(
+                "the rule needs @{}",
+                capture.name()
+            ))),
         }
     }
 
@@ -410,7 +462,11 @@ impl<'q> Shape<'q> {
         }
     }
 
-    fn choice<T: Copy>(&mut self, key: &str, choices: &[(&str, T)]) -> Result<Option<T>, RuleError> {
+    fn choice<T: Copy>(
+        &mut self,
+        key: &str,
+        choices: &[(&str, T)],
+    ) -> Result<Option<T>, RuleError> {
         let Some(value) = self.setting(key) else {
             return Ok(None);
         };
@@ -464,10 +520,16 @@ impl<'q> Shape<'q> {
 
     fn finish(&self) -> Result<(), RuleError> {
         if let Some(f) = self.found.iter().find(|f| !f.used) {
-            return Err(RuleError::new(format!("@{} does not serve the rule", f.name)));
+            return Err(RuleError::new(format!(
+                "@{} does not serve the rule",
+                f.name
+            )));
         }
         if let Some(s) = self.settings.iter().find(|s| !s.used) {
-            return Err(RuleError::new(format!("the setting {} does not serve the rule", s.key)));
+            return Err(RuleError::new(format!(
+                "the setting {} does not serve the rule",
+                s.key
+            )));
         }
         Ok(())
     }
@@ -477,6 +539,7 @@ impl<'q> Shape<'q> {
         Ok(match anchor {
             Anchor::Scope => Rule::Scope(ScopeRule {
                 whole: self.required(C::Scope)?,
+                inner: self.optional(C::ScopeInner)?,
                 hide_from_children: self.flag("scope.hide-from-children")?,
                 members: self.flag("scope.members")?,
             }),
@@ -528,7 +591,10 @@ impl<'q> Shape<'q> {
             )?,
             packing: self.choice(
                 "definition.packing",
-                &[("positional", Packing::Positional), ("keyword", Packing::Keyword)],
+                &[
+                    ("positional", Packing::Positional),
+                    ("keyword", Packing::Keyword),
+                ],
             )?,
         })
     }
@@ -553,14 +619,26 @@ impl<'q> Shape<'q> {
         use Capture as C;
         let name = self.required(C::ReferenceMember)?;
         let qualified = self.has(C::ReferenceQualified) || self.has(C::ReferenceObject);
-        let object = qualified.then(|| self.required(C::ReferenceObject)).transpose()?;
-        let whole = qualified.then(|| self.required(C::ReferenceQualified)).transpose()?;
+        let object = qualified
+            .then(|| self.required(C::ReferenceObject))
+            .transpose()?;
+        let whole = qualified
+            .then(|| self.required(C::ReferenceQualified))
+            .transpose()?;
         let own = self.flag("reference.own")?;
         Ok(match (object, whole, own) {
             (Some(_), Some(_), true) => MemberRule::Own { name },
-            (Some(object), Some(whole), false) => MemberRule::Qualified { name, object, whole },
+            (Some(object), Some(whole), false) => MemberRule::Qualified {
+                name,
+                object,
+                whole,
+            },
             (None, None, false) => MemberRule::Bare { name },
-            _ => return Err(RuleError::new("reference.own needs the object and the qualified name")),
+            _ => {
+                return Err(RuleError::new(
+                    "reference.own needs the object and the qualified name",
+                ));
+            }
         })
     }
 
@@ -573,17 +651,35 @@ impl<'q> Shape<'q> {
                 head: self.required(C::ExprHead)?,
                 member: self.required(C::ExprMember)?,
             },
-            ExprKind::Call => ExprRule::Call { whole, head: self.required(C::ExprHead)? },
-            ExprKind::Await => ExprRule::Await { whole, head: self.required(C::ExprHead)? },
-            ExprKind::Wrap => ExprRule::Wrap { whole, head: self.required(C::ExprHead)? },
+            ExprKind::Call => ExprRule::Call {
+                whole,
+                head: self.required(C::ExprHead)?,
+            },
+            ExprKind::Await => ExprRule::Await {
+                whole,
+                head: self.required(C::ExprHead)?,
+            },
+            ExprKind::Wrap => ExprRule::Wrap {
+                whole,
+                head: self.required(C::ExprHead)?,
+            },
             ExprKind::Index => ExprRule::Index {
                 whole,
                 head: self.required(C::ExprHead)?,
                 args: self.repeated(C::ExprArg),
             },
-            ExprKind::Union => ExprRule::Union { whole, args: self.repeated(C::ExprArg) },
-            ExprKind::Tuple => ExprRule::Tuple { whole, args: self.repeated(C::ExprArg) },
-            ExprKind::Str => ExprRule::Str { whole, text: self.required(C::ExprText)? },
+            ExprKind::Union => ExprRule::Union {
+                whole,
+                args: self.repeated(C::ExprArg),
+            },
+            ExprKind::Tuple => ExprRule::Tuple {
+                whole,
+                args: self.repeated(C::ExprArg),
+            },
+            ExprKind::Str => ExprRule::Str {
+                whole,
+                text: self.required(C::ExprText)?,
+            },
             ExprKind::None => ExprRule::None { whole },
         })
     }

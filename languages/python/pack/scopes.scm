@@ -1,8 +1,9 @@
 ; Scopes, imports, and qualified names.
 
 (module) @scope
-(function_definition) @scope
-(lambda) @scope
+; The default values and the annotations of a function read the scope around it. Its body reads it.
+(function_definition body: (_) @scope.inner) @scope
+(lambda body: (_) @scope.inner) @scope
 (list_comprehension) @scope
 (set_comprehension) @scope
 (dictionary_comprehension) @scope

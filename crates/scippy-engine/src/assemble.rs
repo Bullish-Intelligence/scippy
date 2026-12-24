@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use scippy_model::DeclKind;
 
 use crate::facts::{
-    Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach, Ref, RefIndex,
-    RefKind, Scope, ScopeId, Scopes, Written,
+    Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach, Ref,
+    RefIndex, RefKind, Scope, ScopeId, Scopes, Written,
 };
 use crate::span::Span;
 
@@ -32,6 +32,7 @@ pub(crate) struct Drafts {
 
 pub(crate) struct ScopeDraft {
     pub span: Span,
+    pub inner: Option<Span>,
     pub hide_from_children: bool,
     pub members: bool,
 }
@@ -60,8 +61,13 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, syntax_error: bool) -> FileFa
     defs.extend(drafts.imports.iter().map(|i| imported(&scopes, text, i)));
     defs.sort_by_key(|d| (d.name_span, d.kind().map(|k| k.code())));
     for at in &drafts.unbind {
-        let (name, here) = (&text[at.start as usize..at.end as usize], scopes.at(at.start));
-        defs.retain(|d| !(d.name == name && d.scope == here && d.kind() != Some(DeclKind::Parameter)));
+        let (name, here) = (
+            &text[at.start as usize..at.end as usize],
+            scopes.at(at.start),
+        );
+        defs.retain(|d| {
+            !(d.name == name && d.scope == here && d.kind() != Some(DeclKind::Parameter))
+        });
     }
     let refs = references(drafts.refs, &drafts.ignore, &defs, &drafts.imports);
     let index = index_of(&scopes, &defs, &refs);
@@ -81,6 +87,7 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, syntax_error: bool) -> FileFa
 fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
     drafts.push(ScopeDraft {
         span: Span::new(0, len),
+        inner: None,
         hide_from_children: false,
         members: false,
     });
@@ -88,6 +95,7 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
     drafts.dedup_by(|b, a| {
         let same = a.span == b.span;
         if same {
+            a.inner = a.inner.or(b.inner);
             a.hide_from_children |= b.hide_from_children;
             a.members |= b.members;
         }
@@ -96,11 +104,15 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
     let mut open: Vec<usize> = Vec::new();
     let mut scopes: Vec<Scope> = Vec::with_capacity(drafts.len());
     for (i, d) in drafts.iter().enumerate() {
-        while open.last().is_some_and(|&t| !scopes[t].span.contains(d.span)) {
+        while open
+            .last()
+            .is_some_and(|&t| !scopes[t].span.contains(d.span))
+        {
             open.pop();
         }
         scopes.push(Scope {
             span: d.span,
+            inner: d.inner,
             parent: open.last().map(|&t| ScopeId(t as u32)),
             hide_from_children: d.hide_from_children,
             members: d.members,
@@ -149,12 +161,16 @@ fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>) -> Vec<Def> {
     drafts
         .into_iter()
         .map(|d| {
-            let scope = scopes.enclosing(d.extent, d.owner);
+            let scope = if d.owner {
+                scopes.enclosing_members(d.extent)
+            } else {
+                scopes.enclosing(d.extent)
+            };
             let reach = if d.owner {
                 Reach::Member
             } else {
                 Reach::Lexical {
-                    visible: d.visible.unwrap_or(scopes.get(scope).span),
+                    visible: d.visible.unwrap_or(scopes.get(scope).visible()),
                     explicit: d.visible.is_some(),
                 }
             };
@@ -175,14 +191,14 @@ fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>) -> Vec<Def> {
 }
 
 fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
-    let scope = scopes.enclosing(draft.whole, false);
+    let scope = scopes.enclosing(draft.whole);
     Def {
         name: slice(text, draft.name_span).to_owned(),
         name_span: draft.name_span,
         extent: draft.whole,
         scope,
         reach: Reach::Lexical {
-            visible: scopes.get(scope).span,
+            visible: scopes.get(scope).visible(),
             explicit: false,
         },
         binding: Binding::Imported(Import {
@@ -198,7 +214,12 @@ fn slice(text: &str, span: Span) -> &str {
 
 /// The references: no declaration site, nothing inside an ignored span, and the name of each
 /// import as a reference to what it imports.
-fn references(drafts: Vec<Ref>, ignore: &[Span], defs: &[Def], imports: &[ImportDraft]) -> Vec<Ref> {
+fn references(
+    drafts: Vec<Ref>,
+    ignore: &[Span],
+    defs: &[Def],
+    imports: &[ImportDraft],
+) -> Vec<Ref> {
     let sites: std::collections::HashSet<Span> = defs.iter().map(|d| d.name_span).collect();
     let import_refs: HashMap<Span, Span> = imports
         .iter()

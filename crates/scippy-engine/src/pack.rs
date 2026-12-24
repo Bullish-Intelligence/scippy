@@ -84,9 +84,15 @@ impl fmt::Display for PackError {
             Self::Table(m) => write!(f, "pack.toml: {m}"),
             Self::Value(e) => write!(f, "pack.toml: {e}"),
             Self::UnknownGrammar(g) => write!(f, "no grammar named {g:?}"),
-            Self::MissingQuery(q) => write!(f, "pack.queries names {q}, which the pack does not hold"),
-            Self::UnlistedQuery(q) => write!(f, "the pack holds {q}, which pack.queries does not name"),
-            Self::Query { file, message } | Self::Rule { file, message } => write!(f, "{file}: {message}"),
+            Self::MissingQuery(q) => {
+                write!(f, "pack.queries names {q}, which the pack does not hold")
+            }
+            Self::UnlistedQuery(q) => {
+                write!(f, "the pack holds {q}, which pack.queries does not name")
+            }
+            Self::Query { file, message } | Self::Rule { file, message } => {
+                write!(f, "{file}: {message}")
+            }
             Self::Mismatch(m) => f.write_str(m),
         }
     }
@@ -151,7 +157,8 @@ pub struct Pack {
 
 impl Pack {
     pub fn load(source: &PackSource, grammars: &Grammars) -> Result<Self, PackError> {
-        let raw: RawPack = toml::from_str(&source.table).map_err(|e| PackError::Table(e.to_string()))?;
+        let raw: RawPack =
+            toml::from_str(&source.table).map_err(|e| PackError::Table(e.to_string()))?;
         let grammar = grammars
             .0
             .get(&raw.pack.grammar)
@@ -159,7 +166,11 @@ impl Pack {
             .clone();
         let queries = load_queries(&raw.pack.queries, &source.queries, &grammar)?;
         let types = TypeTable::try_from(raw.types).map_err(PackError::Value)?;
-        let paths = raw.paths.map(PathTable::try_from).transpose().map_err(PackError::Value)?;
+        let paths = raw
+            .paths
+            .map(PathTable::try_from)
+            .transpose()
+            .map_err(PackError::Value)?;
         let pack = Self {
             id: raw.pack.id,
             grammar,
@@ -181,7 +192,11 @@ impl Pack {
     /// What the pack does with the file at `path`, or `None` when it ignores the file.
     pub fn claims(&self, path: &ProjectRelativePath) -> Option<Claim> {
         let name = path.as_str().rsplit('/').next().unwrap_or("");
-        let manifest = self.paths.iter().flat_map(|p| &p.manifests).any(|m| m.file == name);
+        let manifest = self
+            .paths
+            .iter()
+            .flat_map(|p| &p.manifests)
+            .any(|m| m.file == name);
         if manifest {
             Some(Claim::Manifest)
         } else if self.extensions.iter().any(|e| name.ends_with(e.as_str())) {
@@ -202,17 +217,24 @@ impl Pack {
 
     /// The tables must hold what the rules of the queries need.
     fn check_fit(&self) -> Result<(), PackError> {
-        let imports = self
-            .rules()
-            .any(|r| matches!(r, Rule::Import(_) | Rule::Glob { .. } | Rule::PathSegment { .. }));
+        let imports = self.rules().any(|r| {
+            matches!(
+                r,
+                Rule::Import(_) | Rule::Glob { .. } | Rule::PathSegment { .. }
+            )
+        });
         if imports && self.paths.is_none() {
-            return Err(PackError::Mismatch("the queries import modules, and the pack has no [paths]"));
+            return Err(PackError::Mismatch(
+                "the queries import modules, and the pack has no [paths]",
+            ));
         }
         let packing = self
             .rules()
             .any(|r| matches!(r, Rule::Definition(d) if d.packing.is_some()));
         if packing && self.types.packing.is_none() {
-            return Err(PackError::Mismatch("the queries set definition.packing, and the pack has no [types.packing]"));
+            return Err(PackError::Mismatch(
+                "the queries set definition.packing, and the pack has no [types.packing]",
+            ));
         }
         Ok(())
     }

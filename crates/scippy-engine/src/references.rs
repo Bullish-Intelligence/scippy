@@ -44,7 +44,9 @@ impl Resolver<'_> {
 
     fn import_name(&self, file: FileId, binding: LocalDef, depth: u32) -> Answer {
         match self.follow(Self::id(file, binding), depth) {
-            Outcome::Resolved(Target::Module(unit)) => Answer::target(Target::Module(unit), Route::Module),
+            Outcome::Resolved(Target::Module(unit)) => {
+                Answer::target(Target::Module(unit), Route::Module)
+            }
             other => Answer::new(other, Route::Import),
         }
     }
@@ -61,10 +63,16 @@ impl Resolver<'_> {
         for atom in object {
             match atom {
                 Atom::Inst(class, _) | Atom::Class(class) | Atom::Super(class) => {
-                    let search = if matches!(atom, Atom::Super(_)) { Search::BasesOnly } else { Search::OwnAndBases };
+                    let search = if matches!(atom, Atom::Super(_)) {
+                        Search::BasesOnly
+                    } else {
+                        Search::OwnAndBases
+                    };
                     match self.class_members(*class, name, search, depth) {
                         Lookup::Found(sites) => groups.extend(Entity::new(sites)),
-                        Lookup::Poison => return Answer::unresolved(Reason::MemberMayBeInExternalBase),
+                        Lookup::Poison => {
+                            return Answer::unresolved(Reason::MemberMayBeInExternalBase);
+                        }
                         Lookup::Missing => {}
                     }
                 }
@@ -100,7 +108,7 @@ impl Resolver<'_> {
         Answer::new(outcome, route)
     }
 
-    /// `f(name=value)`: the parameter `name` of what `f` is.
+    /// A named argument: the parameter of that name in what the call calls.
     fn keyword(&self, file: FileId, name: &str, callee: Span, depth: u32) -> Answer {
         let mut groups: Vec<Entity> = Vec::new();
         for atom in self.ty_of_expr(file, callee, depth + 1) {
@@ -147,7 +155,8 @@ impl Resolver<'_> {
 
     /// Fields that a keyword can name. Behind an external base, only a written field counts.
     fn fields_named(&self, class: DefId, name: &str, chain_known: bool, depth: u32) -> Vec<Entity> {
-        let Lookup::Found(found) = self.class_members(class, name, Search::OwnAndBases, depth + 1) else {
+        let Lookup::Found(found) = self.class_members(class, name, Search::OwnAndBases, depth + 1)
+        else {
             return Vec::new();
         };
         let fields: Vec<DefId> = found
@@ -161,10 +170,12 @@ impl Resolver<'_> {
         Entity::new(fields).into_iter().collect()
     }
 
-    /// `self.x`: a member of the class that holds the code.
+    /// A member of the class that holds the code, named through the value that holds the instance.
     fn own_member(&self, file: FileId, name: &str, at: Span, depth: u32) -> Answer {
         let facts = self.facts(file);
-        let holder = facts.scope_chain(facts.scope_at(at.start)).find(|s| facts.scope(*s).members);
+        let holder = facts
+            .scope_chain(facts.scope_at(at.start))
+            .find(|s| facts.scope(*s).members);
         let Some(scope) = holder else {
             return Answer::unresolved(Reason::OwnMemberOutsideClass);
         };

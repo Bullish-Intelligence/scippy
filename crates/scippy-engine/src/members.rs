@@ -1,4 +1,4 @@
-//! The members of classes: declarations in the body of a class, `self.x` fields, and the bases
+//! The members of classes: declarations in the body of a class, fields that a method sets, and the bases
 //! that the class writes.
 
 use scippy_model::DeclKind;
@@ -26,7 +26,7 @@ pub(crate) enum Lookup {
 pub(crate) enum Search {
     /// The class itself, then its bases.
     OwnAndBases,
-    /// The bases only, as for `super()`.
+    /// The bases only, as for a call that names the base classes.
     BasesOnly,
 }
 
@@ -39,7 +39,11 @@ impl Resolver<'_> {
     pub fn member_scope(&self, id: DefId) -> Option<ScopeId> {
         let def = self.def(id);
         match def.kind()? {
-            DeclKind::Function | DeclKind::Variable | DeclKind::Parameter | DeclKind::Field | DeclKind::TypeParameter => None,
+            DeclKind::Function
+            | DeclKind::Variable
+            | DeclKind::Parameter
+            | DeclKind::Field
+            | DeclKind::TypeParameter => None,
             _ => self.facts(id.file()).scope_of_extent(def.extent),
         }
     }
@@ -54,7 +58,9 @@ impl Resolver<'_> {
     /// The class that holds the code at `pos`, if any.
     pub fn class_at(&self, file: FileId, pos: u32) -> Option<DefId> {
         let facts = self.facts(file);
-        let scope = facts.scope_chain(facts.scope_at(pos)).find(|s| facts.scope(*s).members)?;
+        let scope = facts
+            .scope_chain(facts.scope_at(pos))
+            .find(|s| facts.scope(*s).members)?;
         self.class_of_scope(file, scope)
     }
 
@@ -68,7 +74,11 @@ impl Resolver<'_> {
                 return Lookup::Found(own);
             }
         }
-        let bases = self.def(class).written().map(|w| w.bases.clone()).unwrap_or_default();
+        let bases = self
+            .def(class)
+            .written()
+            .map(|w| w.bases.clone())
+            .unwrap_or_default();
         for base in bases {
             match self.through_base(class.file(), base, name, depth) {
                 Lookup::Missing => {}

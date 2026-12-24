@@ -1,7 +1,7 @@
 //! The type layer, part one: the types that the code writes.
 //!
 //! The layer follows written facts only: annotations, declared return types, constructor
-//! calls, declared bases, and `isinstance`. It never infers a return type from the body of a
+//! calls, declared bases, and tests that narrow a name. It never infers a return type from the body of a
 //! function, never follows control flow, and never solves a type variable. A name with no
 //! written type has the type `Unknown`, and every answer that depends on it stays unresolved.
 
@@ -30,7 +30,7 @@ pub(crate) enum Atom {
     /// A name outside the project, with the arguments that the code wrote.
     Ext(String, Vec<Ty>),
     None,
-    /// `super()` inside a class.
+    /// The base classes of the class that holds the code.
     Super(DefId),
     /// The code does not say.
     Unknown,
@@ -78,7 +78,10 @@ impl Resolver<'_> {
             Outcome::Resolved(Target::Entity(entity)) => self.defs_ty(entity.sites(), depth),
             Outcome::Resolved(Target::Module(file)) => vec![Atom::Module(*file)],
             Outcome::Ambiguous(candidates) => {
-                let sites: Vec<DefId> = candidates.iter().flat_map(|e| e.sites().iter().copied()).collect();
+                let sites: Vec<DefId> = candidates
+                    .iter()
+                    .flat_map(|e| e.sites().iter().copied())
+                    .collect();
                 self.defs_ty(&sites, depth)
             }
             Outcome::Resolved(Target::Builtin) | Outcome::Unresolved(_) => unknown(),
@@ -130,7 +133,10 @@ impl Resolver<'_> {
             return self.receiver_ty(id, receiver);
         }
         if let Some(ty) = written.ty {
-            return self.packed(written.packing, self.ty_of_annotation(id.file(), ty, None, depth + 1));
+            return self.packed(
+                written.packing,
+                self.ty_of_annotation(id.file(), ty, None, depth + 1),
+            );
         }
         self.ty_of_assignment(id, written, depth)
     }
@@ -150,7 +156,8 @@ impl Resolver<'_> {
         }
     }
 
-    /// `*args: T` holds a tuple of `T`, and `**kwargs: T` holds a mapping from text to `T`.
+    /// A parameter that collects extra positional arguments holds a tuple of its written type. One that
+    /// collects extra keyword arguments holds a mapping from text to its written type.
     fn packed(&self, packing: Option<Packing>, element: Ty) -> Ty {
         let (Some(packing), Some(names)) = (packing, &self.pack.types.packing) else {
             return element;
@@ -195,7 +202,13 @@ impl Resolver<'_> {
     }
 
     /// The type that a written annotation names. Names outside the project are `Ext`.
-    pub fn ty_of_annotation(&self, file: FileId, span: Span, holder: Option<Atom>, depth: u32) -> Ty {
+    pub fn ty_of_annotation(
+        &self,
+        file: FileId,
+        span: Span,
+        holder: Option<Atom>,
+        depth: u32,
+    ) -> Ty {
         if depth > MAX_TYPE_DEPTH {
             return unknown();
         }
@@ -208,7 +221,10 @@ impl Resolver<'_> {
             Expr::Union(args) | Expr::Tuple(args) => {
                 let mut out = Ty::new();
                 for arg in args {
-                    extend_unique(&mut out, self.ty_of_annotation(file, *arg, holder.clone(), depth + 1));
+                    extend_unique(
+                        &mut out,
+                        self.ty_of_annotation(file, *arg, holder.clone(), depth + 1),
+                    );
                 }
                 out
             }
@@ -238,11 +254,17 @@ impl Resolver<'_> {
         }
         let answer = self.plain(file, name, span.start, 0);
         match &answer.outcome {
-            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => vec![Atom::Ext(name.to_owned(), Vec::new())],
+            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => {
+                vec![Atom::Ext(name.to_owned(), Vec::new())]
+            }
             Outcome::Resolved(Target::Entity(entity)) if entity.sites().len() == 1 => {
                 self.alias_or_type(entity.sites()[0], &answer.outcome, depth)
             }
-            other => self.ty_of_outcome(other, depth).into_iter().flat_map(instance).collect(),
+            other => self
+                .ty_of_outcome(other, depth)
+                .into_iter()
+                .flat_map(instance)
+                .collect(),
         }
     }
 
@@ -255,19 +277,35 @@ impl Resolver<'_> {
                 return self.ty_of_annotation(id.file(), written.values[0], None, depth + 1);
             }
         }
-        self.ty_of_outcome(outcome, depth).into_iter().flat_map(instance).collect()
+        self.ty_of_outcome(outcome, depth)
+            .into_iter()
+            .flat_map(instance)
+            .collect()
     }
 
     /// A forward reference: `"Foo"`, `"a.Foo | None"`.
-    fn forward_reference(&self, file: FileId, at: Span, text: &str, holder: Option<Atom>, depth: u32) -> Ty {
+    fn forward_reference(
+        &self,
+        file: FileId,
+        at: Span,
+        text: &str,
+        holder: Option<Atom>,
+        depth: u32,
+    ) -> Ty {
         let types = &self.pack.types;
         let mut out = Ty::new();
         for part in text.split('|').map(str::trim) {
             let part_ty = if part == "None" {
                 vec![Atom::None]
-            } else if let (true, Some(holder)) = (types.self_names.iter().any(|s| s == part), &holder) {
+            } else if let (true, Some(holder)) =
+                (types.self_names.iter().any(|s| s == part), &holder)
+            {
                 vec![holder.clone()]
-            } else if !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+            } else if !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+            {
                 self.dotted_name(file, at, part, depth)
             } else {
                 unknown()
@@ -282,7 +320,9 @@ impl Resolver<'_> {
         let first = segments.next().unwrap_or("");
         let answer = self.plain(file, first, at.start, 0);
         let mut ty = match &answer.outcome {
-            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => vec![Atom::Ext(first.to_owned(), Vec::new())],
+            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => {
+                vec![Atom::Ext(first.to_owned(), Vec::new())]
+            }
             other => self.ty_of_outcome(other, depth),
         };
         for segment in segments {
@@ -293,7 +333,14 @@ impl Resolver<'_> {
 
     /// `Base[X, Y]`: a class of the project with arguments, a wrapper of the pack, or a name
     /// outside the project.
-    fn generic_annotation(&self, file: FileId, head: Span, args: &[Span], holder: Option<Atom>, depth: u32) -> Ty {
+    fn generic_annotation(
+        &self,
+        file: FileId,
+        head: Span,
+        args: &[Span],
+        holder: Option<Atom>,
+        depth: u32,
+    ) -> Ty {
         let types = &self.pack.types;
         let args: Vec<Ty> = args
             .iter()

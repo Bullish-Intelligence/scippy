@@ -29,6 +29,9 @@ pub struct RefIndex(pub(crate) u32);
 #[derive(Clone, Debug)]
 pub(crate) struct Scope {
     pub span: Span,
+    /// The part of the scope that its code reads, when it is smaller than the scope. The code
+    /// outside it, such as the default values of a function, reads the parent scope.
+    pub inner: Option<Span>,
     pub parent: Option<ScopeId>,
     pub hide_from_children: bool,
     pub members: bool,
@@ -38,6 +41,18 @@ pub(crate) struct Scope {
 /// the whole file.
 #[derive(Debug)]
 pub(crate) struct Scopes(pub(crate) Vec<Scope>);
+
+impl Scope {
+    /// Where the names that the scope binds are visible.
+    pub fn visible(&self) -> Span {
+        self.inner.unwrap_or(self.span)
+    }
+
+    /// The code at `at` reads this scope.
+    fn reads(&self, at: u32) -> bool {
+        self.span.holds(at) && self.inner.is_none_or(|i| i.holds(at))
+    }
+}
 
 impl Scopes {
     pub fn get(&self, id: ScopeId) -> &Scope {
@@ -49,23 +64,40 @@ impl Scopes {
         std::iter::successors(Some(from), |s| self.get(*s).parent)
     }
 
-    /// The innermost scope that holds the byte at `at`. The last scope that starts at or before
+    /// The innermost scope that the code at `at` reads. The last scope that starts at or before
     /// `at` is that scope or lies inside it, so the search climbs from there.
     pub fn at(&self, at: u32) -> ScopeId {
+        self.climb(at, |scope| scope.reads(at))
+    }
+
+    /// The innermost scope whose span holds the byte at `at`.
+    fn span_at(&self, at: u32) -> ScopeId {
+        self.climb(at, |scope| scope.span.holds(at))
+    }
+
+    fn climb(&self, at: u32, wanted: impl Fn(&Scope) -> bool) -> ScopeId {
         let after = self.0.partition_point(|s| s.span.start <= at);
         let last = ScopeId(after.saturating_sub(1) as u32);
         self.chain(last)
-            .find(|s| self.get(*s).span.holds(at))
+            .find(|s| wanted(self.get(*s)))
             .unwrap_or(ScopeId::ROOT)
     }
 
-    /// The innermost scope that holds `extent` without being `extent`, and holds members when
-    /// `members` asks for it.
-    pub fn enclosing(&self, extent: Span, members: bool) -> ScopeId {
-        self.chain(self.at(extent.start))
+    /// The innermost scope that holds `extent` without being `extent`.
+    pub fn enclosing(&self, extent: Span) -> ScopeId {
+        self.enclosing_where(extent, |_| true)
+    }
+
+    /// The innermost scope with members that holds `extent` without being `extent`.
+    pub fn enclosing_members(&self, extent: Span) -> ScopeId {
+        self.enclosing_where(extent, |scope| scope.members)
+    }
+
+    fn enclosing_where(&self, extent: Span, wanted: impl Fn(&Scope) -> bool) -> ScopeId {
+        self.chain(self.span_at(extent.start))
             .find(|s| {
                 let scope = self.get(*s);
-                scope.span.contains(extent) && scope.span != extent && (!members || scope.members)
+                scope.span.contains(extent) && scope.span != extent && wanted(scope)
             })
             .unwrap_or(ScopeId::ROOT)
     }
@@ -162,15 +194,24 @@ pub(crate) enum RefKind {
     /// The name after a dot, when the object is not known from the text.
     Member,
     /// `object.name`: `whole` is the span of the whole qualified name.
-    Qualified { object: Span, whole: Span },
-    /// A member of the value that holds the code, such as `self.x`.
+    Qualified {
+        object: Span,
+        whole: Span,
+    },
+    /// A member of the value that holds the code, named through that value.
     Own,
     /// The name that an import takes: it names the imported item.
-    ImportName { binding: LocalDef },
-    /// `f(name=value)`: `name` is a parameter of the callee.
-    Named { callee: Span },
+    ImportName {
+        binding: LocalDef,
+    },
+    /// A call with a named argument: the name is a parameter of the callee.
+    Named {
+        callee: Span,
+    },
     /// A segment of a module path. `prefix` is the path up to this segment.
-    PathSegment { prefix: String },
+    PathSegment {
+        prefix: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -179,13 +220,13 @@ pub(crate) struct Ref {
     pub kind: RefKind,
 }
 
-/// `from module import *`
+/// A star import: it can bring every public name of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct Glob {
     pub module: String,
 }
 
-/// `if isinstance(name, T):` the name has type T inside `range`.
+/// A test that shows the type of a name: inside `range`, the name has the type `ty`.
 #[derive(Clone, Debug)]
 pub(crate) struct Narrow {
     pub name: String,
