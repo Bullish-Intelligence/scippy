@@ -93,6 +93,12 @@ impl<'a> Resolver<'a> {
             .map_or(Located::Missing, |p| p.locate(from, module))
     }
 
+    pub fn child_of_folder(&self, dir: &str, name: &str) -> Located {
+        self.paths
+            .as_ref()
+            .map_or(Located::Missing, |p| p.child_of_folder(dir, name))
+    }
+
     pub fn child_module(&self, module: FileId, name: &str) -> Option<FileId> {
         self.paths.as_ref().and_then(|p| p.child(module, name))
     }
@@ -257,6 +263,7 @@ impl<'a> Resolver<'a> {
             Located::File(unit) => unit,
             Located::External => return Outcome::no(Reason::ExternalModule),
             Located::Missing => return Outcome::no(Reason::ModuleNotFound),
+            Located::Folder(dir) => return self.in_folder(&dir, import.item.as_deref()),
         };
         let Some(item) = &import.item else {
             return Outcome::module(unit);
@@ -266,6 +273,19 @@ impl<'a> Resolver<'a> {
                 .child_module(unit, item)
                 .map_or_else(|| Outcome::no(reason), Outcome::module),
             found => found,
+        }
+    }
+
+    /// An import of a folder, or of a name from a folder: a file below it is a module, and a folder
+    /// is a folder. The folder has no target of its own.
+    fn in_folder(&self, dir: &str, item: Option<&str>) -> Outcome {
+        let Some(item) = item else {
+            return Outcome::no(Reason::NamespaceFolder);
+        };
+        match self.child_of_folder(dir, item) {
+            Located::File(file) => Outcome::module(file),
+            Located::Folder(_) => Outcome::no(Reason::NamespaceFolder),
+            Located::External | Located::Missing => Outcome::no(Reason::NameNotInModule),
         }
     }
 

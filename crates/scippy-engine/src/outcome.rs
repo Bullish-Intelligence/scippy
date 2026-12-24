@@ -108,6 +108,8 @@ pub enum Reason {
     ExternalModule,
     /// No step of the lookup finds the module.
     ModuleNotFound,
+    /// The name is a folder of modules with no file of its own. It has no target.
+    NamespaceFolder,
     /// The module holds no such name.
     NameNotInModule,
     /// The text before the dot has no written type.
@@ -142,6 +144,7 @@ impl Reason {
             Self::NoClassOrder => "no-class-order",
             Self::ExternalModule => "external-module",
             Self::ModuleNotFound => "module-not-found",
+            Self::NamespaceFolder => "namespace-folder",
             Self::NameNotInModule => "name-not-in-module",
             Self::ReceiverUnknown => "receiver-unknown",
             Self::ModuleInUnion => "module-in-union",

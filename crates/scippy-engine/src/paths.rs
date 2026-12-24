@@ -12,10 +12,13 @@ use crate::roots::{Root, dir_of, join, strip_dir};
 use crate::tables::{PathTable, Step};
 
 /// What a module path names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Located {
     /// A file of the inventory.
     File(FileId),
+    /// A folder of modules with no file of its own. It is a namespace package: a name in it is a
+    /// file or a folder below it.
+    Folder(String),
     /// A name that the pack lists as outside the project.
     External,
     /// No step finds a file.
@@ -41,34 +44,56 @@ impl<'a> Paths<'a> {
         })
     }
 
-    /// The file or the outside name that `module` names in the file `from`.
+    /// The file, the folder, or the outside name that `module` names in the file `from`. A file
+    /// of any step wins over a folder of a step before it.
     pub fn locate(&self, from: FileId, module: &str) -> Located {
         if module.starts_with(self.table.climb) {
-            return self
-                .climb(from, module)
-                .map_or(Located::Missing, Located::File);
+            return self.climb(from, module);
         }
         let segments = self.segments(module);
         let Some(first) = segments.first() else {
             return Located::Missing;
         };
+        let mut folder = None;
         for step in &self.table.steps {
-            let found = match step {
+            let (file, found_folder) = match step {
                 Step::External if self.table.external.contains(first.as_str()) => {
                     return Located::External;
                 }
-                Step::External => None,
-                Step::Roots => self.in_roots(from, &segments),
-                Step::PackageParent if self.inventory.roots().is_dependency(first) => None,
-                Step::PackageParent => self
-                    .package_parent(from)
-                    .and_then(|dir| self.file_in(&dir, &segments)),
+                Step::External => (None, None),
+                Step::Roots => (
+                    self.in_roots(from, &segments),
+                    self.folder_in_roots(from, &segments),
+                ),
+                Step::PackageParent if self.inventory.roots().is_dependency(first) => (None, None),
+                Step::PackageParent => match self.package_parent(from) {
+                    Some(dir) => (
+                        self.file_in(&dir, &segments),
+                        self.folder_in(&dir, &segments),
+                    ),
+                    None => (None, None),
+                },
             };
-            if let Some(file) = found {
+            if let Some(file) = file {
                 return Located::File(file);
             }
+            folder = folder.or(found_folder);
         }
-        Located::Missing
+        folder.map_or(Located::Missing, Located::Folder)
+    }
+
+    /// The name `name` inside the folder `dir`: a file, or a folder.
+    pub fn child_of_folder(&self, dir: &str, name: &str) -> Located {
+        let file = self
+            .table
+            .templates
+            .iter()
+            .find_map(|t| self.inventory.id_of(&join(dir, &t.fill(name))));
+        match file {
+            Some(file) => Located::File(file),
+            None if self.inventory.is_dir(&join(dir, name)) => Located::Folder(join(dir, name)),
+            None => Located::Missing,
+        }
     }
 
     /// The module `name` inside the module of the file `module`.
@@ -92,6 +117,23 @@ impl<'a> Paths<'a> {
         roots
             .iter()
             .find_map(|root| self.file_in(&root.dir, segments))
+    }
+
+    fn folder_in_roots(&self, from: FileId, segments: &[String]) -> Option<String> {
+        let path = self.inventory.file(from).path().as_str();
+        let roots = self.inventory.roots().for_file(path);
+        roots
+            .iter()
+            .find_map(|root| self.folder_in(&root.dir, segments))
+    }
+
+    /// The folder that the segments name below `root`.
+    fn folder_in(&self, root: &str, segments: &[String]) -> Option<String> {
+        if segments.is_empty() {
+            return None;
+        }
+        let dir = join(root, &segments.join("/"));
+        self.inventory.is_dir(&dir).then_some(dir)
     }
 
     /// The file that the segments name below `root`.
@@ -187,13 +229,15 @@ impl<'a> Paths<'a> {
     }
 
     /// A path that starts with climb marks: climb one package for each mark after the first, then go down.
-    fn climb(&self, from: FileId, module: &str) -> Option<FileId> {
+    fn climb(&self, from: FileId, module: &str) -> Located {
         let dots = module
             .chars()
             .take_while(|c| *c == self.table.climb)
             .count();
         let rest = &module[dots * self.table.climb.len_utf8()..];
-        let (root, mut segments) = self.module_path(from)?;
+        let Some((root, mut segments)) = self.module_path(from) else {
+            return Located::Missing;
+        };
         let name = self
             .inventory
             .file(from)
@@ -209,6 +253,11 @@ impl<'a> Paths<'a> {
             segments.pop();
         }
         segments.extend(self.segments(rest));
-        self.file_in(&root, &segments)
+        match self.file_in(&root, &segments) {
+            Some(file) => Located::File(file),
+            None => self
+                .folder_in(&root, &segments)
+                .map_or(Located::Missing, Located::Folder),
+        }
     }
 }

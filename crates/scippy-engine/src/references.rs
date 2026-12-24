@@ -54,6 +54,7 @@ impl Resolver<'_> {
         match self.locate(file, prefix) {
             Located::File(unit) => Answer::target(Target::Module(unit), Route::Segment),
             Located::External => Answer::unresolved(Reason::ExternalModule),
+            Located::Folder(_) => Answer::unresolved(Reason::NamespaceFolder),
             Located::Missing => Answer::unresolved(Reason::ModuleNotFound),
         }
     }

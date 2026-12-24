@@ -78,6 +78,8 @@ pub struct Inventory {
     by_path: HashMap<String, FileId>,
     manifests: Vec<ManifestFile>,
     roots: Roots,
+    /// Every folder that holds a file of the inventory, below it or deeper. The project root is one.
+    dirs: HashSet<String>,
     losses: Vec<InputLoss>,
 }
 
@@ -95,6 +97,7 @@ impl Inventory {
             by_path: HashMap::new(),
             manifests: Vec::new(),
             roots: Roots::default(),
+            dirs: HashSet::new(),
             losses: Vec::new(),
         };
         for file in raw {
@@ -105,19 +108,23 @@ impl Inventory {
     }
 
     fn read_roots(&mut self) {
-        let Some(table) = &self.pack.paths else {
-            return;
-        };
-        let mut dirs = HashSet::new();
         for file in &self.files {
             let mut dir = dir_of(file.path.as_str());
-            while dirs.insert(dir.to_owned()) && !dir.is_empty() {
+            while self.dirs.insert(dir.to_owned()) && !dir.is_empty() {
                 dir = dir_of(dir);
             }
         }
-        let (roots, losses) = Roots::read(table, &self.manifests, |d| dirs.contains(d));
+        let Some(table) = &self.pack.paths else {
+            return;
+        };
+        let (roots, losses) = Roots::read(table, &self.manifests, |d| self.dirs.contains(d));
         self.roots = roots;
         self.losses.extend(losses);
+    }
+
+    /// A folder that holds a file of the inventory, below it or deeper.
+    pub(crate) fn is_dir(&self, dir: &str) -> bool {
+        self.dirs.contains(dir)
     }
 
     fn admit(&mut self, file: RawFile) {

@@ -2172,6 +2172,80 @@ mod quoted_annotations {
     }
 }
 
+/// A folder of modules with no file of its own is a namespace package.
+mod namespace {
+    use super::*;
+
+    fn files() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("ns/sub/mod.py", "def f():\n    pass\n"),
+            ("ns/sub/other.py", "x = 1\n"),
+            (
+                "ns/sub/near.py",
+                "from . import mod\nfrom .other import x\n",
+            ),
+            (
+                "use.py",
+                "from ns.sub import mod\nimport ns.sub.other\nfrom ns import sub\nfrom ns import missing\nmod.f()\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_module_below_a_folder_with_no_init_file_is_found() {
+        let r = run(&files());
+        assert_eq!(r.at("use.py", "mod", 1), "module ns/sub/mod.py");
+        assert_eq!(r.at("use.py", "f", 1), "ns/sub/mod.py:f@1");
+        assert_eq!(r.at("use.py", "other", 1), "module ns/sub/other.py");
+    }
+
+    #[test]
+    fn a_segment_that_names_only_a_folder_has_an_honest_answer_and_no_target() {
+        let r = run(&files());
+        assert_eq!(r.at("use.py", "ns", 1), "unresolved namespace-folder");
+        assert_eq!(r.at("use.py", "sub", 1), "unresolved namespace-folder");
+        assert_eq!(r.at("use.py", "ns", 2), "unresolved namespace-folder");
+        assert_eq!(r.at("use.py", "sub", 2), "unresolved namespace-folder");
+        assert_eq!(r.at("use.py", "ns", 3), "unresolved namespace-folder");
+        assert_eq!(r.at("use.py", "sub", 3), "unresolved namespace-folder");
+    }
+
+    #[test]
+    fn a_name_that_the_folder_lacks_is_not_in_the_module() {
+        let r = run(&files());
+        assert_eq!(
+            r.at("use.py", "missing", 1),
+            "unresolved name-not-in-module"
+        );
+    }
+
+    #[test]
+    fn a_relative_import_in_a_namespace_folder_finds_its_neighbors() {
+        let r = run(&files());
+        assert_eq!(r.at("ns/sub/near.py", "mod", 1), "module ns/sub/mod.py");
+        assert_eq!(r.at("ns/sub/near.py", "x", 1), "ns/sub/other.py:x@1");
+    }
+
+    #[test]
+    fn a_regular_package_wins_over_a_folder_of_the_same_name() {
+        let r = run(&[
+            ("a/other.py", "y = 1\n"),
+            ("src/a/__init__.py", "thing = 1\n"),
+            ("use.py", "from a import thing\n"),
+        ]);
+        assert_eq!(r.at("use.py", "thing", 1), "src/a/__init__.py:thing@1");
+    }
+
+    #[test]
+    fn a_relative_import_at_the_top_has_no_folder_to_climb_to() {
+        let r = run(&[
+            ("helper.py", "z = 1\n"),
+            ("top.py", "from . import helper\n"),
+        ]);
+        assert_eq!(r.at("top.py", "helper", 1), "unresolved module-not-found");
+    }
+}
+
 /// The engine holds no language name and no language rule: a search of its source finds none.
 mod no_language_in_the_engine {
     use super::*;
