@@ -10,11 +10,11 @@ use scippy_model::DeclKind;
 use crate::binding_order::order_bindings;
 use crate::exports::export_list;
 use crate::facts::{
-    Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach, Ref,
-    RefIndex, RefKind, Scope, ScopeId, Scopes, Written,
+    BaseSite, Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach,
+    Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, Written,
 };
 use crate::span::{Span, containing, disjoint};
-use crate::syntax::Tree;
+use crate::syntax::{DigestSpans, Tree};
 
 /// What the matches of the queries said about one file.
 #[derive(Default)]
@@ -35,6 +35,8 @@ pub(crate) struct Drafts {
     pub globs: Vec<Glob>,
     /// Loops: their code can run again.
     pub loops: Vec<Span>,
+    /// A declaration with decorators: the span of the declaration, and the span with the decorators.
+    pub decorated: Vec<(Span, Span)>,
     /// Code in these spans runs later than its place in the text says.
     pub deferred: Vec<Span>,
     pub exports: Vec<ExportDraft>,
@@ -94,8 +96,11 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
     defs.extend(members);
     defs.sort_by_key(|d| (d.name_span, d.kind().map(|k| k.code())));
     order_bindings(&scopes, &mut defs, &drafts.loops);
+    summarize(&mut defs, &drafts.decorated);
+    digest(tree, text, &mut defs);
     let refs = references(drafts.refs, &drafts.ignore, &defs, &drafts.imports);
-    let index = index_of(&scopes, &defs, &refs);
+    let mut index = index_of(&scopes, &defs, &refs);
+    index.bases = base_sites(&defs, &drafts.exprs);
     FileFacts {
         scopes,
         defs,
@@ -228,6 +233,8 @@ fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach) -> Def {
             kind: d.kind,
             body: d.body,
             hidden_in_head: d.hidden_in_head,
+            summary: d.extent,
+            digests: None,
             written: d.written,
         }),
     }
@@ -293,6 +300,71 @@ fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
             item: draft.item.map(|s| slice(text, s).to_owned()),
         }),
     }
+}
+
+/// A declaration with decorators has a summary that starts at the first decorator.
+fn summarize(defs: &mut [Def], decorated: &[(Span, Span)]) {
+    let outer: HashMap<Span, Span> = decorated.iter().copied().collect();
+    for def in defs {
+        if let Binding::Declared(decl) = &mut def.binding
+            && let Some(&whole) = outer.get(&def.extent)
+        {
+            decl.summary = whole;
+        }
+    }
+}
+
+/// The digests of the declarations that have a body.
+fn digest(tree: &Tree, text: &str, defs: &mut [Def]) {
+    let with_body: Vec<(usize, DigestSpans)> = defs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| {
+            let body = d.decl()?.body?;
+            let spans = DigestSpans {
+                extent: d.extent,
+                name: d.name_span,
+                body,
+            };
+            Some((i, spans))
+        })
+        .collect();
+    let spans: Vec<DigestSpans> = with_body.iter().map(|(_, s)| *s).collect();
+    for ((i, _), digests) in with_body.iter().zip(tree.digests(text, &spans)) {
+        if let Binding::Declared(decl) = &mut defs[*i].binding {
+            decl.digests = Some(digests);
+        }
+    }
+}
+
+/// The references that name the bases in the head of each class, in the order of the head. The
+/// reference of a base is its last name: `Base` in `Base[T]`, and `Base` in `pkg.Base`.
+fn base_sites(defs: &[Def], exprs: &BTreeMap<Span, Expr>) -> HashMap<Span, BaseSite> {
+    let mut sites = HashMap::new();
+    for (i, def) in defs.iter().enumerate() {
+        let Some(written) = def.written() else {
+            continue;
+        };
+        for (index, base) in written.bases.iter().enumerate() {
+            let (head, arguments) = match exprs.get(base) {
+                Some(Expr::Index { head, .. }) => (*head, true),
+                _ => (*base, false),
+            };
+            let name = match exprs.get(&head) {
+                Some(Expr::Attr { member, .. }) => *member,
+                _ => head,
+            };
+            sites.insert(
+                name,
+                BaseSite {
+                    class: LocalDef(i as u32),
+                    index: index as u32,
+                    arguments,
+                },
+            );
+        }
+    }
+    sites
 }
 
 fn slice(text: &str, span: Span) -> &str {

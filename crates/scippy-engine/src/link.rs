@@ -1,6 +1,6 @@
 //! Linked facts: every reference of every file has exactly one outcome.
 
-use scippy_model::{DeclKind, InputLoss, LossReason, ReferenceKind};
+use scippy_model::{DeclKind, InputLoss, LossReason, ReferenceKind, Role};
 
 use crate::facts::RefKind;
 use crate::inventory::{FileId, Inventory};
@@ -8,6 +8,7 @@ use crate::outcome::{DefId, Linked};
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::resolver::Resolver;
 use crate::span::Span;
+use crate::syntax::BodyDigests;
 
 /// The facts of a project after the link: the parsed files and one outcome for each reference.
 pub struct LinkedFacts<'a> {
@@ -25,6 +26,22 @@ pub struct Declaration<'f> {
     pub name_span: Span,
     pub extent: Span,
     pub body: Option<Span>,
+    /// The span that a summary covers. It is the extent, and for a declaration with decorators it
+    /// starts at the first decorator.
+    pub summary: Span,
+    /// The digests of the declaration. A declaration with a body has them.
+    pub digests: Option<&'f BodyDigests>,
+}
+
+/// A reference that names a base class in the head of a class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseOf {
+    /// The class with the head.
+    pub class: DefId,
+    /// The place of the base in the head, from 0.
+    pub index: u32,
+    /// The head writes type arguments after the base, as in `Base[T]`.
+    pub arguments: bool,
 }
 
 /// A reference, as the encoders read it.
@@ -33,6 +50,10 @@ pub struct ReferenceSite<'f> {
     pub text: &'f str,
     pub span: Span,
     pub kind: ReferenceKind,
+    /// `Role::Import` for a name in an import statement, and `Role::Reference` for any other.
+    pub role: Role,
+    /// The reference names a base class in the head of a class.
+    pub base: Option<BaseOf>,
 }
 
 impl<'a> LinkedFacts<'a> {
@@ -92,6 +113,23 @@ impl<'a> LinkedFacts<'a> {
         ReferenceSite {
             text: file.slice(reference.span),
             span: reference.span,
+            role: match reference.kind {
+                RefKind::ImportName { .. } | RefKind::PathSegment { .. } => Role::Import,
+                _ => Role::Reference,
+            },
+            base: file
+                .facts()
+                .index
+                .bases
+                .get(&reference.span)
+                .map(|b| BaseOf {
+                    class: DefId {
+                        file: id,
+                        local: b.class,
+                    },
+                    index: b.index,
+                    arguments: b.arguments,
+                }),
             kind: match reference.kind {
                 RefKind::Plain | RefKind::ImportName { .. } | RefKind::PathSegment { .. } => {
                     ReferenceKind::Plain
@@ -125,6 +163,8 @@ impl<'a> LinkedFacts<'a> {
             name_span: def.name_span,
             extent: def.extent,
             body: decl.body,
+            summary: decl.summary,
+            digests: decl.digests.as_ref(),
         })
     }
 

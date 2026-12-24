@@ -12,7 +12,7 @@ use scippy_engine::{
     Grammar, Grammars, Inventory, LinkedFacts, Outcome, Pack, PackError, PackSource, RawFile,
     Target,
 };
-use scippy_model::ProjectRelativePath;
+use scippy_model::{DeclKind, ProjectRelativePath, Role};
 
 fn grammars() -> Grammars {
     Grammars::new().with("python", Grammar::new(tree_sitter_python::LANGUAGE))
@@ -39,6 +39,11 @@ struct Row {
     text: String,
     answer: String,
     route: String,
+    /// What a builtin is, when the answer is a builtin.
+    builtin: Option<DeclKind>,
+    role: Role,
+    /// The class and the place in its head, when the reference names a base class.
+    base: Option<(String, u32, bool)>,
 }
 
 /// The answers for every reference of a project.
@@ -51,6 +56,10 @@ impl Report {
     /// The answer for the `nth` reference (from 1) with this text in this file.
     fn at(&self, path: &str, text: &str, nth: usize) -> &str {
         &self.row(path, text, nth).answer
+    }
+
+    fn row_of(&self, path: &str, text: &str, nth: usize) -> &Row {
+        self.row(path, text, nth)
     }
 
     fn route(&self, path: &str, text: &str, nth: usize) -> &str {
@@ -102,7 +111,7 @@ fn render(linked: &LinkedFacts<'_>, outcome: &Outcome) -> String {
         Outcome::Resolved(Target::Module(f)) => {
             format!("module {}", linked.inventory().file(*f).path())
         }
-        Outcome::Resolved(Target::Builtin) => "builtin".to_owned(),
+        Outcome::Resolved(Target::Builtin(_)) => "builtin".to_owned(),
         Outcome::Ambiguous(c) => format!(
             "ambiguous [{}]",
             c.iter().map(entity).collect::<Vec<_>>().join(" | ")
@@ -127,6 +136,15 @@ fn run_with(pack: Arc<Pack>, files: &[(&str, &str)]) -> Report {
                 text: site.text.to_owned(),
                 answer: render(&linked, one.outcome()),
                 route: one.route().map_or("-", |r| r.code()).to_owned(),
+                builtin: match one.outcome() {
+                    Outcome::Resolved(Target::Builtin(kind)) => Some(*kind),
+                    _ => None,
+                },
+                role: site.role,
+                base: site.base.map(|b| {
+                    let class = linked.declaration(b.class).expect("a class");
+                    (class.name.to_owned(), b.index, b.arguments)
+                }),
             });
         }
     }
@@ -312,7 +330,7 @@ mod packs {
 
     #[test]
     fn an_unknown_table_key_fails() {
-        let error = changed_table("[names]", "[names]\nmystery = 1")
+        let error = changed_table("[names.builtins]", "[names.builtins]\nmystery = 1")
             .err()
             .expect("must fail");
         assert!(matches!(error, PackError::Table(_)), "{error}");
@@ -1598,6 +1616,192 @@ mod export_lists {
         ]);
         assert_eq!(r.at("u.py", "a", 1), "m.py:a@1");
         assert_eq!(r.at("u.py", "_b", 1), "unresolved glob-import-in-file");
+    }
+}
+
+/// The facts that an encoder needs besides the outcomes.
+mod encoder_facts {
+    use super::*;
+
+    #[test]
+    fn a_builtin_carries_what_it_is() {
+        let r = run(&[("m.py", "print(len(str(1)), None, __name__)\n")]);
+        assert_eq!(
+            r.row_of("m.py", "print", 1).builtin,
+            Some(DeclKind::Function)
+        );
+        assert_eq!(r.row_of("m.py", "len", 1).builtin, Some(DeclKind::Function));
+        assert_eq!(r.row_of("m.py", "str", 1).builtin, Some(DeclKind::Class));
+        assert_eq!(
+            r.row_of("m.py", "__name__", 1).builtin,
+            Some(DeclKind::Variable)
+        );
+    }
+
+    #[test]
+    fn a_builtin_that_two_lists_name_does_not_load() {
+        let source = pack_source();
+        let table = source
+            .table
+            .replacen("variable = [", "variable = [\"len\", ", 1);
+        let error = Pack::load(&PackSource { table, ..source }, &grammars())
+            .err()
+            .expect("must fail");
+        assert!(error.to_string().contains("len twice"), "{error}");
+    }
+
+    #[test]
+    fn a_reference_in_the_head_of_a_class_knows_its_class_and_its_place() {
+        let code = "import mod\nclass A: ...\nclass B(A, mod.C, Gen[T], metaclass=M): ...\nclass D(B):\n    x = A\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(
+            r.row_of("m.py", "A", 1).base,
+            Some(("B".to_owned(), 0, false))
+        );
+        assert_eq!(
+            r.row_of("m.py", "C", 1).base,
+            Some(("B".to_owned(), 1, false))
+        );
+        assert_eq!(
+            r.row_of("m.py", "Gen", 1).base,
+            Some(("B".to_owned(), 2, true))
+        );
+        assert_eq!(r.row_of("m.py", "T", 1).base, None);
+        assert_eq!(r.row_of("m.py", "M", 1).base, None);
+        assert_eq!(
+            r.row_of("m.py", "B", 1).base,
+            Some(("D".to_owned(), 0, false))
+        );
+        assert_eq!(r.row_of("m.py", "A", 2).base, None);
+    }
+
+    #[test]
+    fn the_names_in_an_import_statement_have_the_import_role() {
+        let code = "import a.b as c\nfrom a import f as g\nfrom . import h\nfrom a.b import *\nx = a, f, h\n";
+        let r = run(&[("a/__init__.py", ""), ("a/b.py", ""), ("m.py", code)]);
+        for (text, nth) in [
+            ("a", 1),
+            ("b", 1),
+            ("a", 2),
+            ("f", 1),
+            ("h", 1),
+            ("a", 3),
+            ("b", 2),
+        ] {
+            assert_eq!(
+                r.row_of("m.py", text, nth).role,
+                Role::Import,
+                "{text} {nth}"
+            );
+        }
+        for (text, nth) in [("a", 4), ("f", 2), ("h", 2)] {
+            assert_eq!(
+                r.row_of("m.py", text, nth).role,
+                Role::Reference,
+                "{text} {nth}"
+            );
+        }
+    }
+
+    /// The name, the extent, the summary, and the digests of a declaration.
+    type Facts = (
+        String,
+        (u32, u32),
+        (u32, u32),
+        Option<scippy_engine::BodyDigests>,
+    );
+
+    /// The declarations of a file.
+    fn declarations(code: &str) -> Vec<Facts> {
+        let inventory = Inventory::new(pack(), raw(&[("m.py", code)])).expect("builds");
+        let linked = LinkedFacts::link(inventory.parse().expect("parses"));
+        let id = inventory.id_of("m.py").expect("m");
+        linked
+            .declarations(id)
+            .map(|d| {
+                (
+                    d.name.to_owned(),
+                    (d.extent.start, d.extent.end),
+                    (d.summary.start, d.summary.end),
+                    d.digests.cloned(),
+                )
+            })
+            .collect()
+    }
+
+    fn digests_of(code: &str, name: &str) -> scippy_engine::BodyDigests {
+        declarations(code)
+            .into_iter()
+            .find(|d| d.0 == name)
+            .and_then(|d| d.3)
+            .expect("a declaration with a body")
+    }
+
+    #[test]
+    fn whitespace_and_comments_change_no_digest() {
+        let plain = digests_of("def f(a, b=1):\n    return a + b\n", "f");
+        let spaced = digests_of(
+            "def f(a,   b = 1):  # note\n    # inside\n    return a+b\n\n",
+            "f",
+        );
+        assert_eq!(plain, spaced);
+    }
+
+    #[test]
+    fn the_name_and_the_decorators_are_in_no_digest() {
+        let plain = digests_of("def f(a):\n    return a\n", "f");
+        assert_eq!(plain, digests_of("@d\ndef g(a):\n    return a\n", "g"));
+    }
+
+    #[test]
+    fn a_change_of_the_body_changes_the_body_digest_only() {
+        let a = digests_of("def f(a=1):\n    return a\n", "f");
+        let b = digests_of("def f(a=1):\n    return a + 1\n", "f");
+        assert_eq!(a.sig, b.sig);
+        assert_ne!(a.body, b.body);
+    }
+
+    #[test]
+    fn a_change_of_the_signature_changes_the_signature_digest_only() {
+        let a = digests_of("def f(a=1):\n    return a\n", "f");
+        let b = digests_of("def f(a=2) -> int:\n    return a\n", "f");
+        assert_ne!(a.sig, b.sig);
+        assert_eq!(a.body, b.body);
+    }
+
+    #[test]
+    fn the_body_counts_its_named_nodes_without_comments() {
+        let one = digests_of("def f():\n    # c\n    return 1\n", "f");
+        assert_eq!(one.body_tokens, 3, "block, return statement, integer");
+    }
+
+    #[test]
+    fn a_nested_declaration_counts_in_the_digests_of_the_one_around_it() {
+        let code = "class C:\n    def m(self):\n        return 1\n";
+        let outer = digests_of(code, "C");
+        let inner = digests_of(code, "m");
+        assert!(outer.body_tokens > inner.body_tokens);
+        assert_ne!(outer.body, inner.body);
+        let changed = digests_of("class C:\n    def m(self):\n        return 2\n", "C");
+        assert_ne!(outer.body, changed.body);
+    }
+
+    #[test]
+    fn a_variable_has_no_digests() {
+        assert!(declarations("x = 1\n").iter().all(|d| d.3.is_none()));
+    }
+
+    #[test]
+    fn the_summary_of_a_decorated_declaration_starts_at_its_first_decorator() {
+        let code = "x = 1\n@a\n@b(1)\ndef f(): ...\n@c\nclass C: ...\nclass E: ...\n";
+        let all = declarations(code);
+        let of = |name: &str| all.iter().find(|d| d.0 == name).expect("declared").clone();
+        let (f, c, e) = (of("f"), of("C"), of("E"));
+        assert_eq!(f.2.0, code.find("@a").expect("decorator") as u32);
+        assert_eq!(f.2.1, f.1.1);
+        assert_eq!(c.2.0, code.find("@c").expect("decorator") as u32);
+        assert_eq!(e.2, e.1);
+        assert_eq!(of("x").2, of("x").1);
     }
 }
 

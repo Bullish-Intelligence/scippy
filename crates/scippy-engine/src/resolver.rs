@@ -153,8 +153,8 @@ impl<'a> Resolver<'a> {
         if let Some(answer) = self.through_globs(file, name) {
             return answer;
         }
-        if self.pack.builtins.contains(name) {
-            return Answer::target(Target::Builtin, Route::Builtin);
+        if let Some(kind) = self.pack.builtins.get(name) {
+            return Answer::target(Target::Builtin(*kind), Route::Builtin);
         }
         if !self.facts(file).globs.is_empty() {
             return Answer::unresolved(Reason::GlobImportInFile);
@@ -351,7 +351,7 @@ impl Reached {
                 self.sites
                     .extend(candidates.iter().flat_map(|e| e.sites().iter().copied()));
             }
-            Outcome::Resolved(Target::Builtin) => self.failures.push(Reason::NoBinding),
+            Outcome::Resolved(Target::Builtin(_)) => self.failures.push(Reason::NoBinding),
             Outcome::Unresolved(reason) => self.failures.push(reason),
         }
     }

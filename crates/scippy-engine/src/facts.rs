@@ -8,6 +8,7 @@ use scippy_model::DeclKind;
 
 use crate::capture::{Packing, Receiver};
 use crate::span::Span;
+use crate::syntax::BodyDigests;
 
 /// A scope of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -149,6 +150,11 @@ pub(crate) struct Written {
 pub(crate) struct Decl {
     pub kind: DeclKind,
     pub body: Option<Span>,
+    /// The span that a summary of the declaration covers: the extent, and for a declaration with
+    /// decorators, from the first decorator.
+    pub summary: Span,
+    /// The digests of the declaration. It has them when it has a body.
+    pub digests: Option<BodyDigests>,
     /// The name is not visible in the head of the declaration: the part before the body.
     pub hidden_in_head: bool,
     pub written: Written,
@@ -271,6 +277,16 @@ pub struct FileFacts {
     pub(crate) index: Index,
 }
 
+/// A reference that names a base class in the head of a class.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BaseSite {
+    pub class: LocalDef,
+    /// The place of the base in the head, from 0.
+    pub index: u32,
+    /// The head writes type arguments after the base.
+    pub arguments: bool,
+}
+
 /// Lookups that the resolver repeats.
 #[derive(Debug, Default)]
 pub(crate) struct Index {
@@ -283,6 +299,8 @@ pub(crate) struct Index {
     /// The qualified references, by the span of the whole qualified name.
     pub qualified: HashMap<Span, RefIndex>,
     pub scope_by_span: HashMap<Span, ScopeId>,
+    /// The references that name a base class in the head of a class, by span.
+    pub bases: HashMap<Span, BaseSite>,
     pub ref_at: HashMap<Span, RefIndex>,
 }
 

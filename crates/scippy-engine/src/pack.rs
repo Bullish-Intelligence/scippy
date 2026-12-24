@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
-use scippy_model::ProjectRelativePath;
+use scippy_model::{DeclKind, ProjectRelativePath};
 use serde::Deserialize;
 
 use crate::capture::{Rule, rules_of};
@@ -126,7 +126,40 @@ struct RawMeta {
 #[serde(deny_unknown_fields)]
 struct RawNames {
     #[serde(default)]
-    builtins: Vec<String>,
+    builtins: RawBuiltins,
+}
+
+/// The names that need no declaration, by what they are.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBuiltins {
+    #[serde(default)]
+    class: Vec<String>,
+    #[serde(default)]
+    function: Vec<String>,
+    #[serde(default)]
+    variable: Vec<String>,
+}
+
+impl RawBuiltins {
+    /// The kind of each name. A name in two lists is an error.
+    fn by_name(self) -> Result<HashMap<String, DeclKind>, PackError> {
+        let mut kinds = HashMap::new();
+        for (kind, names) in [
+            (DeclKind::Class, self.class),
+            (DeclKind::Function, self.function),
+            (DeclKind::Variable, self.variable),
+        ] {
+            for name in names {
+                if kinds.insert(name.clone(), kind).is_some() {
+                    return Err(PackError::Value(TableError(format!(
+                        "names.builtins lists {name} twice"
+                    ))));
+                }
+            }
+        }
+        Ok(kinds)
+    }
 }
 
 /// A query file with the rule of each of its patterns.
@@ -150,7 +183,7 @@ pub struct Pack {
     extensions: Vec<String>,
     skip_dirs: HashSet<String>,
     pub(crate) queries: Vec<QueryFile>,
-    pub(crate) builtins: HashSet<String>,
+    pub(crate) builtins: HashMap<String, DeclKind>,
     pub(crate) types: TypeTable,
     pub(crate) paths: Option<PathTable>,
 }
@@ -177,7 +210,7 @@ impl Pack {
             extensions: raw.pack.extensions,
             skip_dirs: raw.pack.skip_dirs.into_iter().collect(),
             queries,
-            builtins: raw.names.builtins.into_iter().collect(),
+            builtins: raw.names.builtins.by_name()?,
             types,
             paths,
         };

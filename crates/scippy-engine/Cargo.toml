@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [dependencies]
 scippy-model = { path = "../scippy-model" }
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 streaming-iterator = "0.1"
 toml.workspace = true
 tree-sitter.workspace = true

@@ -110,12 +110,18 @@ fn write_tables(linked: &LinkedFacts<'_>, prefix: &Path) -> std::io::Result<()> 
         let lines = &all_lines[&id];
         for decl in linked.declarations(id) {
             let (line, col) = lines.at(decl.name_span.start);
+            let digests = decl.digests.map_or(String::new(), |d| {
+                format!("{}\t{}\t{}", d.sig, d.body, d.body_tokens)
+            });
             writeln!(
                 defs,
-                "{path}\t{line}\t{col}\t{}\t{}\t{}",
+                "{path}\t{line}\t{col}\t{}\t{}\t{}\t{}\t{}\t{}",
                 decl.name,
                 decl.kind.code(),
-                decl.body.is_some()
+                decl.body.is_some(),
+                decl.summary.start,
+                decl.summary.end,
+                digests
             )?;
         }
         for one in linked.references(id) {
@@ -130,7 +136,7 @@ fn write_tables(linked: &LinkedFacts<'_>, prefix: &Path) -> std::io::Result<()> 
                     inventory.file(*file).path().to_string(),
                     String::new(),
                 ),
-                Outcome::Resolved(Target::Builtin) => ("builtin", String::new(), String::new()),
+                Outcome::Resolved(Target::Builtin(_)) => ("builtin", String::new(), String::new()),
                 Outcome::Ambiguous(c) => {
                     let all: Vec<_> = c.iter().flat_map(|e| e.sites().iter().copied()).collect();
                     ("ambiguous", sites(linked, &all, &site), String::new())

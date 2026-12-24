@@ -1566,6 +1566,7 @@ version = "0.7.0"
 dependencies = [
  "scippy-model",
  "serde",
+ "sha2",
  "streaming-iterator",
  "toml",
  "tree-sitter",

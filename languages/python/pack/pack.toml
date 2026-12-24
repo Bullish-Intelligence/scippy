@@ -10,34 +10,40 @@ extensions = [".py"]
 skip_dirs = [".git", ".venv", "__pycache__", "node_modules", ".devenv", "target"]
 queries = ["declarations.scm", "scopes.scm", "types.scm"]
 
-# Names that need no declaration.
-[names]
-builtins = [
-    "print", "len", "range", "str", "int", "float", "bool", "list", "dict", "set", "tuple",
-    "isinstance", "issubclass", "type", "super", "open", "enumerate", "zip", "map", "filter",
-    "sorted", "reversed", "min", "max", "sum", "any", "all", "abs", "getattr", "setattr",
-    "hasattr", "repr", "id", "iter", "next", "bytes", "bytearray", "object", "property",
-    "staticmethod", "classmethod", "callable", "format", "hash", "vars", "dir", "round",
-    "divmod", "ord", "chr", "input", "None", "True", "False", "Exception", "BaseException",
-    "ValueError", "TypeError", "KeyError", "IndexError", "AttributeError", "RuntimeError",
-    "NotImplementedError", "StopIteration", "OSError", "ImportError", "AssertionError",
-    "NotImplemented", "Ellipsis", "__name__", "__file__", "frozenset", "slice", "memoryview",
-    "complex", "ArithmeticError", "LookupError", "TimeoutError", "FileNotFoundError",
-    "PermissionError", "ConnectionError", "UnicodeDecodeError", "KeyboardInterrupt",
-    "SystemExit", "GeneratorExit", "StopAsyncIteration", "ExceptionGroup", "BaseExceptionGroup",
-    "ZeroDivisionError", "OverflowError", "RecursionError", "NameError", "UnboundLocalError",
-    "EOFError", "MemoryError", "BufferError", "FileExistsError", "IsADirectoryError",
-    "NotADirectoryError", "BrokenPipeError", "InterruptedError", "ProcessLookupError",
-    "ChildProcessError", "UnicodeError", "UnicodeEncodeError", "Warning", "UserWarning",
-    "DeprecationWarning", "RuntimeWarning", "FutureWarning", "ImportWarning", "ResourceWarning",
-    "SyntaxWarning", "PendingDeprecationWarning", "BytesWarning", "EncodingWarning", "aiter",
-    "anext", "ascii", "bin", "breakpoint", "compile", "copyright", "credits", "delattr", "eval",
-    "exec", "exit", "globals", "hex", "license", "locals", "oct", "pow", "quit", "SyntaxError",
-    "IndentationError", "TabError", "ModuleNotFoundError", "ConnectionResetError",
-    "ConnectionAbortedError", "ConnectionRefusedError", "BlockingIOError", "IOError",
-    "EnvironmentError", "SystemError", "ReferenceError", "FloatingPointError",
-    "UnicodeTranslateError", "__import__", "__build_class__", "__debug__", "__doc__",
-    "__package__", "__spec__", "__loader__", "__builtins__",
+# Names that need no declaration, by what they are. The kinds are those of the builtins stub of
+# the Stack Graphs Python crate. `True`, `False`, and `None` are constants that the stub lacks.
+[names.builtins]
+class = [
+    "ArithmeticError", "AssertionError", "AttributeError", "BaseException",
+    "BaseExceptionGroup", "BlockingIOError", "BrokenPipeError", "BufferError", "BytesWarning",
+    "ChildProcessError", "ConnectionAbortedError", "ConnectionError", "ConnectionRefusedError",
+    "ConnectionResetError", "DeprecationWarning", "EOFError", "EncodingWarning", "Exception",
+    "ExceptionGroup", "FileExistsError", "FileNotFoundError", "FloatingPointError",
+    "FutureWarning", "GeneratorExit", "ImportError", "ImportWarning", "IndentationError",
+    "IndexError", "InterruptedError", "IsADirectoryError", "KeyError", "KeyboardInterrupt",
+    "LookupError", "MemoryError", "ModuleNotFoundError", "NameError", "NotADirectoryError",
+    "NotImplementedError", "OSError", "OverflowError", "PendingDeprecationWarning",
+    "PermissionError", "ProcessLookupError", "RecursionError", "ReferenceError",
+    "ResourceWarning", "RuntimeError", "RuntimeWarning", "StopAsyncIteration", "StopIteration",
+    "SyntaxError", "SyntaxWarning", "SystemError", "SystemExit", "TabError", "TimeoutError",
+    "TypeError", "UnboundLocalError", "UnicodeDecodeError", "UnicodeEncodeError",
+    "UnicodeError", "UnicodeTranslateError", "UserWarning", "ValueError", "Warning",
+    "ZeroDivisionError", "bool", "bytearray", "bytes", "classmethod", "complex", "dict",
+    "enumerate", "filter", "float", "frozenset", "int", "list", "map", "memoryview", "object",
+    "property", "range", "reversed", "set", "slice", "staticmethod", "str", "super", "tuple",
+    "type", "zip",
+]
+function = [
+    "__build_class__", "__import__", "abs", "aiter", "all", "anext", "any", "ascii", "bin",
+    "breakpoint", "callable", "chr", "compile", "delattr", "dir", "divmod", "eval", "exec",
+    "format", "getattr", "globals", "hasattr", "hash", "hex", "id", "input", "isinstance",
+    "issubclass", "iter", "len", "locals", "max", "min", "next", "oct", "open", "ord", "pow",
+    "print", "repr", "round", "setattr", "sorted", "sum", "vars",
+]
+variable = [
+    "Ellipsis", "EnvironmentError", "False", "IOError", "None", "NotImplemented", "True",
+    "__builtins__", "__debug__", "__doc__", "__file__", "__loader__", "__name__", "__package__",
+    "__spec__", "copyright", "credits", "exit", "license", "quit",
 ]
 
 # Module paths, `import a.b` and `from .a import b`.

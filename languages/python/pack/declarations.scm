@@ -7,6 +7,13 @@
 ((class_definition name: (identifier) @name body: (_) @body) @definition.class
   (#set! definition.hidden-in-head "true"))
 
+; A declaration with decorators: a summary of it starts at the first decorator.
+(decorated_definition
+  definition: [
+    (function_definition)
+    (class_definition)
+  ] @decorated.definition) @decorated
+
 ; Names that code binds: assignment, loop, with, except, walrus.
 (pattern/identifier) @name @definition.variable
 (named_expression name: (identifier) @name @definition.variable)

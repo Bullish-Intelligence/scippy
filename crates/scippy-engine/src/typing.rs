@@ -101,7 +101,7 @@ impl Resolver<'_> {
                 self.defs_ty(&sites, depth)
             }
             Outcome::Unresolved(Reason::TooDeep) => too_deep(),
-            Outcome::Resolved(Target::Builtin) | Outcome::Unresolved(_) => unknown(),
+            Outcome::Resolved(Target::Builtin(_)) | Outcome::Unresolved(_) => unknown(),
         }
     }
 
@@ -271,7 +271,7 @@ impl Resolver<'_> {
         }
         let answer = self.plain(file, name, span.start);
         match &answer.outcome {
-            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => {
+            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_)) => {
                 vec![Atom::Ext(name.to_owned(), Vec::new())]
             }
             Outcome::Resolved(Target::Entity(entity)) if entity.sites().len() == 1 => {
@@ -337,7 +337,7 @@ impl Resolver<'_> {
         let first = segments.next().unwrap_or("");
         let answer = self.plain(file, first, at.start);
         let mut ty = match &answer.outcome {
-            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => {
+            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_)) => {
                 vec![Atom::Ext(first.to_owned(), Vec::new())]
             }
             other => self.ty_of_outcome(other, depth),

@@ -9,6 +9,7 @@ use std::collections::hash_map::Entry;
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use sha2::{Digest, Sha256};
 use streaming_iterator::StreamingIterator;
 use tree_sitter_language::LanguageFn;
 
@@ -58,6 +59,17 @@ impl Tree {
             };
             parser.parse(text, None).map(Self)
         })
+    }
+
+    /// The digests of declarations with a body, in one walk of the tree.
+    ///
+    /// The tokens of a declaration are the leaf nodes in its extent, in document order. A token is
+    /// the kind and the text of a leaf. The body part holds the tokens inside the body. The
+    /// signature part holds all other tokens, except the name. A decorator is not in the extent,
+    /// so it is in neither part. Comments and nodes with no width add nothing, so whitespace and
+    /// comments never change a digest.
+    pub fn digests(&self, text: &str, entries: &[DigestSpans]) -> Vec<BodyDigests> {
+        digest_walk(&self.0, text, entries)
     }
 
     /// The tree holds an error node or a missing node.
@@ -188,4 +200,133 @@ impl Match {
         self.first(slot)
             .expect("the pack load proved that this capture is present")
     }
+}
+
+/// The spans of a declaration with a body, which split its tokens.
+#[derive(Clone, Copy, Debug)]
+pub struct DigestSpans {
+    pub extent: Span,
+    pub name: Span,
+    pub body: Span,
+}
+
+/// The digests of one declaration with a body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyDigests {
+    /// The first 128 bits of the SHA-256 of the signature tokens, as lowercase hex.
+    pub sig: String,
+    /// The first 128 bits of the SHA-256 of the body tokens, as lowercase hex.
+    pub body: String,
+    /// The number of named nodes in the body, comments excluded.
+    pub body_tokens: u32,
+}
+
+/// The running hashes of one declaration.
+struct DigestState {
+    sig: Sha256,
+    body: Sha256,
+    body_tokens: u32,
+}
+
+fn hex128(hash: Sha256) -> String {
+    use std::fmt::Write;
+    hash.finalize()[..16]
+        .iter()
+        .fold(String::with_capacity(32), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
+
+/// The walk visits each node once. A token goes to the hash of every declaration whose extent holds
+/// it, so nested declarations need no second walk.
+fn digest_walk(tree: &tree_sitter::Tree, text: &str, spans: &[DigestSpans]) -> Vec<BodyDigests> {
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by_key(|&i| {
+        (
+            spans[i].extent.start,
+            std::cmp::Reverse(spans[i].extent.end),
+        )
+    });
+    let mut states: Vec<DigestState> = spans
+        .iter()
+        .map(|_| DigestState {
+            sig: Sha256::new(),
+            body: Sha256::new(),
+            body_tokens: 0,
+        })
+        .collect();
+    let bytes = text.as_bytes();
+    let mut token = Vec::new();
+    // The declarations that hold the current node, from the outermost to the innermost.
+    let mut active: Vec<usize> = Vec::new();
+    let mut next = 0;
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let node = cursor.node();
+        let (start, end) = (node.start_byte() as u32, node.end_byte() as u32);
+        while active.last().is_some_and(|&i| spans[i].extent.end <= start) {
+            active.pop();
+        }
+        while next < order.len() && spans[order[next]].extent.start <= start {
+            if spans[order[next]].extent.end > start {
+                active.push(order[next]);
+            }
+            next += 1;
+        }
+        let outside = active.is_empty()
+            && order
+                .get(next)
+                .is_none_or(|&i| end <= spans[i].extent.start);
+        let mut descend = !outside && !node.kind().contains("comment");
+        if descend && !active.is_empty() {
+            if node.is_named() {
+                for &i in &active {
+                    if spans[i].body.start <= start && end <= spans[i].body.end {
+                        states[i].body_tokens += 1;
+                    }
+                }
+            }
+            if node.child_count() == 0 {
+                descend = false;
+                if end > start {
+                    token.clear();
+                    token.extend_from_slice(node.kind().as_bytes());
+                    token.push(0);
+                    token.extend_from_slice(&(end - start).to_le_bytes());
+                    token.extend_from_slice(&bytes[start as usize..end as usize]);
+                    for &i in &active {
+                        let (name, body) = (spans[i].name, spans[i].body);
+                        if name.start <= start && end <= name.end {
+                            continue;
+                        }
+                        if body.start <= start && end <= body.end {
+                            states[i].body.update(&token);
+                        } else {
+                            states[i].sig.update(&token);
+                        }
+                    }
+                }
+            }
+        }
+        if descend && cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                continue 'walk;
+            }
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    states
+        .into_iter()
+        .map(|s| BodyDigests {
+            sig: hex128(s.sig),
+            body: hex128(s.body),
+            body_tokens: s.body_tokens,
+        })
+        .collect()
 }

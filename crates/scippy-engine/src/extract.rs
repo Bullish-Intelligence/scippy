@@ -90,6 +90,10 @@ impl Collector {
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
             Rule::Deferred(slot) => self.drafts.deferred.push(m.one(*slot)),
+            Rule::Decorated { whole, definition } => self
+                .drafts
+                .decorated
+                .push((m.one(*definition), m.one(*whole))),
             Rule::Export(r) => self.drafts.exports.push(ExportDraft {
                 source: m.one(r.source),
                 sequence: r.sequence.is_some(),

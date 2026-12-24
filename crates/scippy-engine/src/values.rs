@@ -76,7 +76,7 @@ impl Resolver<'_> {
         }
         let answer = self.plain(file, name, span.start);
         match answer.outcome {
-            Outcome::Resolved(Target::Builtin) => vec![Atom::Ext(name.to_owned(), Vec::new())],
+            Outcome::Resolved(Target::Builtin(_)) => vec![Atom::Ext(name.to_owned(), Vec::new())],
             other => self.ty_of_outcome(&other, depth),
         }
     }

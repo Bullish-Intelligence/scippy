@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use scippy_model::Candidates;
+use scippy_model::{Candidates, DeclKind};
 
 use crate::facts::{LocalDef, RefIndex, ScopeId};
 use crate::inventory::FileId;
@@ -86,8 +86,8 @@ pub enum Target {
     Entity(Entity),
     /// A module or a package, by the file that holds it.
     Module(FileId),
-    /// A name that the pack lists as built in.
-    Builtin,
+    /// A name that the pack lists as built in, with what it is.
+    Builtin(DeclKind),
 }
 
 /// Why a reference has no target.
