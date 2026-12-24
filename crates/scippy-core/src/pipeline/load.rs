@@ -4,7 +4,7 @@ use super::Doc;
 use super::finish::lose;
 use crate::bindings::{BindingEngine, BuildFailure};
 use crate::extract::{Extractor, Facts};
-use crate::language::{Analysis, ProjectModel, REPAIRED_SYNTAX, keeps_layout};
+use crate::language::{Analysis, ProjectModel, REPAIRED_SYNTAX};
 use crate::project::FoundFile;
 use crate::report::IndexReport;
 use crate::source::SourceStore;
@@ -127,9 +127,11 @@ pub(super) fn parse_file(
     let tree = match first {
         Ok(tree) => tree,
         Err(error) => {
-            let repaired = analysis
-                .repair_syntax(&source)
-                .filter(|fixed| keeps_layout(&source, fixed));
+            let repaired = analysis.repair_syntax(&source).filter(|fixed| {
+                fixed.len() == source.len()
+                    && fixed.bytes().filter(|&b| b == b'\n').count()
+                        == source.bytes().filter(|&b| b == b'\n').count()
+            });
             let tree = repaired.and_then(|fixed| {
                 let tree = extractor.parse(&fixed).ok()?;
                 parsed_text = Some(Arc::from(fixed));

@@ -782,13 +782,6 @@ pub trait NativeAnalysis: Send + Sync {
     }
 }
 
-/// The repair of a pack must keep the length in bytes and the line breaks of the text, so that
-/// every position stays valid. See [`Analysis::repair_syntax`].
-pub(crate) fn keeps_layout(source: &str, repaired: &str) -> bool {
-    let breaks = |text: &str| text.bytes().filter(|&b| b == b'\n').count();
-    repaired.len() == source.len() && breaks(repaired) == breaks(source)
-}
-
 /// The text of the warning for a file that a pack repaired. See [`Analysis::repair_syntax`].
 pub(crate) const REPAIRED_SYNTAX: &str = "the grammar rejects this file. The pack repaired the syntax that it does not know. A repair can blank text, and a name in blanked text gets no occurrence";
 

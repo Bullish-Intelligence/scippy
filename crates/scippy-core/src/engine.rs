@@ -16,20 +16,20 @@
 //!
 //! The adapter drops no input. A loss of the engine goes through [`NativeOutput::lose`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scippy_engine::{DefId, FileId, Inventory, LinkedFacts, Outcome, Pack, RawFile, Span, Target};
+use scippy_engine::{
+    DefId, FileId, Inventory, LinkedFacts, Origin, Outcome, Pack, RawFile, Span, Target,
+};
 use scippy_model::{
-    DeclKind, Diagnostic, InputProblem, LossReason, LossScope, ProjectRelativePath, Role, Severity,
-    Stage,
+    DeclKind, Diagnostic, InputProblem, LossReason, LossScope, Role, Severity, Stage,
 };
 
 use crate::extract::BodyDigests;
 use crate::language::{
     ExternalIdentity, NativeDeclaration, NativeDocument, NativeInput, NativeOutput,
     NativeReference, NativeSupertype, NativeTarget, REPAIRED_SYNTAX, ReferenceRole, VirtualSymbol,
-    keeps_layout,
 };
 
 /// What the adapter needs from a language, besides its engine pack.
@@ -70,40 +70,20 @@ fn run(
     language: &dyn EngineLanguage,
     input: &NativeInput,
 ) -> Result<NativeOutput, String> {
-    let first = Inventory::new(Arc::clone(pack), raw_files(input, &HashMap::new()))
+    let inventory =
+        Inventory::new(Arc::clone(pack), raw_files(input)).map_err(|e| e.to_string())?;
+    let parsed = inventory
+        .parse_with(&|text| language.repair_syntax(text))
         .map_err(|e| e.to_string())?;
-    let parsed = first.parse().map_err(|e| e.to_string())?;
-    let repairs: HashMap<ProjectRelativePath, String> = parsed
-        .iter()
-        .filter(|file| file.facts().has_syntax_error())
-        .filter_map(|file| {
-            let path = first.file(file.id()).path();
-            let fixed = language.repair_syntax(file.text())?;
-            keeps_layout(file.text(), &fixed).then(|| (path.clone(), fixed))
-        })
-        .collect();
-    let second;
-    let linked = if repairs.is_empty() {
-        LinkedFacts::link(parsed)
-    } else {
-        drop(parsed);
-        second = Inventory::new(Arc::clone(pack), raw_files(input, &repairs))
-            .map_err(|e| e.to_string())?;
-        LinkedFacts::link(second.parse().map_err(|e| e.to_string())?)
-    };
-    Ok(translate(&linked, language, input, &repairs))
+    Ok(translate(&LinkedFacts::link(parsed), language, input))
 }
 
-/// The sources and the manifests as the engine reads them. A repaired source has its repaired
-/// text. The core read each text once: the engine gets copies of it.
-fn raw_files(input: &NativeInput, repairs: &HashMap<ProjectRelativePath, String>) -> Vec<RawFile> {
+/// The sources and the manifests as the engine reads them. The core read each text once: the
+/// engine gets copies of it.
+fn raw_files(input: &NativeInput) -> Vec<RawFile> {
     let sources = input.sources.iter().map(|source| RawFile {
         path: source.path.clone(),
-        bytes: repairs
-            .get(&source.path)
-            .map_or(&*source.text, String::as_str)
-            .as_bytes()
-            .to_vec(),
+        bytes: source.text.as_bytes().to_vec(),
     });
     let manifests = input.manifests.iter().map(|manifest| RawFile {
         path: manifest.path.clone(),
@@ -121,7 +101,6 @@ fn translate(
     linked: &LinkedFacts<'_>,
     language: &dyn EngineLanguage,
     input: &NativeInput,
-    repairs: &HashMap<ProjectRelativePath, String>,
 ) -> NativeOutput {
     let inventory = linked.inventory();
     let mut output = NativeOutput::default();
@@ -200,7 +179,7 @@ fn translate(
             declarations,
             references,
         });
-        if repairs.contains_key(path) && !linked.file(id).facts().has_syntax_error() {
+        if linked.file(id).origin() == Origin::Repaired {
             output.diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
                 stage: Stage::Parse,

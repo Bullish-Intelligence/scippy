@@ -81,7 +81,7 @@ fn range(occurrence: &scip::types::Occurrence) -> Vec<i32> {
         Some(Typed_range::MultiLineRange(r)) => {
             vec![r.start_line, r.start_character, r.end_line, r.end_character]
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     }
 }
 
@@ -153,5 +153,101 @@ fn an_ignored_file_is_not_indexed_by_either_engine() {
             !paths.iter().any(|p| p.contains("node_modules")),
             "{engine}: {paths:?}"
         );
+    }
+}
+
+/// The engine takes its search roots from every manifest that the pack claims, also a manifest
+/// of a package below the root. The project model reads the manifest of the root only.
+#[test]
+fn the_scippy_engine_reads_the_manifest_of_a_nested_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "pyproject.toml",
+        "[project]\nname = \"demo\"\nversion = \"1\"\n",
+    );
+    write(
+        root,
+        "tools/pkg/pyproject.toml",
+        "[tool.setuptools.package-dir]\n\"\" = \"lib\"\n",
+    );
+    write(root, "tools/pkg/lib/inner/__init__.py", "");
+    write(
+        root,
+        "tools/pkg/lib/inner/core.py",
+        "def work():\n    return 1\n",
+    );
+    write(
+        root,
+        "tools/pkg/app.py",
+        "from inner.core import work\n\nwork()\n",
+    );
+    let (index, _) = index(root, "scippy");
+    let links: Vec<_> = occurrences(&index, false)
+        .into_iter()
+        .filter(|(path, range, _)| path == "tools/pkg/app.py" && range[0] == 2)
+        .map(|(_, _, symbol)| symbol)
+        .collect();
+    assert_eq!(
+        links,
+        ["scippy python demo 1 tools/pkg/lib/inner/core/work()."]
+    );
+}
+
+/// The override relationships of the index: each symbol with the symbols that it implements.
+fn implementations(index: &Index) -> BTreeSet<(String, String)> {
+    index
+        .documents
+        .iter()
+        .flat_map(|d| &d.symbols)
+        .flat_map(|s| {
+            s.relationships
+                .iter()
+                .filter(|r| r.is_implementation)
+                .map(|r| (s.symbol.clone(), r.symbol.clone()))
+        })
+        .collect()
+}
+
+#[test]
+fn both_engines_give_the_same_override_relationships() {
+    let dir = tempfile::tempdir().unwrap();
+    project(dir.path());
+    let (stack, _) = index(dir.path(), "stack-graphs");
+    let (scippy, _) = index(dir.path(), "scippy");
+    let expected = BTreeSet::from([(
+        "scippy python demo 1 app/main/Child#run().".to_owned(),
+        "scippy python demo 1 app/base/Base#run().".to_owned(),
+    )]);
+    assert_eq!(implementations(&stack), expected);
+    assert_eq!(implementations(&scippy), expected);
+}
+
+#[test]
+fn the_scippy_engine_gives_the_reason_of_the_engine_for_a_reference_without_a_target() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "m.py", "def f():\n    return undefined_name\n");
+    for (engine, reason) in [("stack-graphs", "no-path"), ("scippy", "no-binding")] {
+        let run = common::scippy()
+            .args([
+                "index",
+                dir.path().to_str().unwrap(),
+                "--json",
+                "--engine",
+                engine,
+                "--output",
+            ])
+            .arg(dir.path().join("out.scip"))
+            .output()
+            .unwrap();
+        assert!(
+            common::finished(&run),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let reasons = &json["value"]["references"]["unresolved_reasons"];
+        assert_eq!(reasons[reason], 1, "{engine}: {reasons}");
     }
 }
