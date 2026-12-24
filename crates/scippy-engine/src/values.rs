@@ -74,7 +74,7 @@ impl Resolver<'_> {
         if let Some(narrow) = narrowed {
             return self.ty_of_annotation(file, narrow.ty, None, depth + 1);
         }
-        let answer = self.plain(file, name, span.start, 0);
+        let answer = self.plain(file, name, span.start);
         match answer.outcome {
             Outcome::Resolved(Target::Builtin) => vec![Atom::Ext(name.to_owned(), Vec::new())],
             other => self.ty_of_outcome(&other, depth),
@@ -273,7 +273,7 @@ impl Resolver<'_> {
     }
 
     fn module_member_ty(&self, unit: FileId, name: &str, depth: u32) -> Ty {
-        match self.top_member(unit, name, 0) {
+        match self.top_member(unit, name) {
             Outcome::Unresolved(Reason::NameNotInModule) => self
                 .child_module(unit, name)
                 .map_or_else(unknown, |child| vec![Atom::Module(child)]),

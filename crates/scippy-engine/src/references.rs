@@ -29,16 +29,15 @@ impl Resolver<'_> {
         let r = facts.reference(reference);
         let name = self.text(file, r.span);
         match &r.kind {
-            RefKind::Plain => self.plain(file, name, r.span.start, depth),
+            RefKind::Plain => self.plain(file, name, r.span.start),
             RefKind::Member => Answer::unresolved(Reason::NoObject),
             RefKind::PathSegment { prefix } => self.path_segment(file, prefix),
             RefKind::Named { callee } => self.keyword(file, name, *callee, depth),
-            RefKind::ImportName { binding } => self.import_name(file, *binding, depth),
+            RefKind::ImportName { binding } => self.import_name(file, *binding),
             RefKind::Qualified { object, .. } => {
                 let object_ty = self.ty_of_expr(file, *object, depth + 1);
                 self.member_of(&object_ty, name, depth)
             }
-            RefKind::Own => self.own_member(file, name, r.span, depth),
         }
     }
 
@@ -50,8 +49,8 @@ impl Resolver<'_> {
         }
     }
 
-    fn import_name(&self, file: FileId, binding: LocalDef, depth: u32) -> Answer {
-        match self.follow(Self::id(file, binding), depth) {
+    fn import_name(&self, file: FileId, binding: LocalDef) -> Answer {
+        match self.follow(Self::id(file, binding)) {
             Outcome::Resolved(Target::Module(unit)) => {
                 Answer::target(Target::Module(unit), Route::Module)
             }
@@ -97,7 +96,7 @@ impl Resolver<'_> {
     }
 
     fn module_member(&self, unit: FileId, name: &str) -> Answer {
-        match self.top_member(unit, name, 0) {
+        match self.top_member(unit, name) {
             Outcome::Unresolved(Reason::NameNotInModule) => {
                 self.child_module(unit, name).map_or_else(
                     || Answer::unresolved(Reason::NameNotInModule),
@@ -186,46 +185,5 @@ impl Resolver<'_> {
             })
             .collect();
         Ok(self.entities(&fields))
-    }
-
-    /// A member of the class that holds the code, named through the value that holds the instance.
-    fn own_member(&self, file: FileId, name: &str, at: Span, depth: u32) -> Answer {
-        let facts = self.facts(file);
-        let holder = facts
-            .scope_chain(facts.scope_at(at.start))
-            .find(|s| facts.scope(*s).members);
-        let Some(scope) = holder else {
-            return Answer::unresolved(Reason::OwnMemberOutsideClass);
-        };
-        let own: Vec<DefId> = facts
-            .defs_named(name)
-            .iter()
-            .filter(|l| {
-                let def = facts.def(**l);
-                def.scope == scope && def.decl().is_some()
-            })
-            .map(|l| Self::id(file, *l))
-            .collect();
-        if !own.is_empty() {
-            return self.answer_of(
-                self.entities(&own),
-                Reason::OwnMemberNotFound,
-                Route::OwnMember,
-            );
-        }
-        let Some(class) = self.class_of_scope(file, scope) else {
-            return Answer::unresolved(Reason::OwnMemberNotFound);
-        };
-        match self.class_members(class, name, Search::BasesOnly, depth + 1) {
-            Lookup::Found(sites) => self.answer_of(
-                self.entities(&sites),
-                Reason::OwnMemberNotFound,
-                Route::Typed,
-            ),
-            Lookup::Poison => Answer::unresolved(Reason::OwnMemberMayBeInExternalBase),
-            Lookup::Missing => Answer::unresolved(Reason::OwnMemberNotFound),
-            Lookup::NoOrder => Answer::unresolved(Reason::NoClassOrder),
-            Lookup::TooDeep => Answer::unresolved(Reason::TooDeep),
-        }
     }
 }

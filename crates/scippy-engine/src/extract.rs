@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::assemble::{DefDraft, Drafts, ImportDraft, ScopeDraft};
+use crate::assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft};
 use crate::capture::{DefinitionRule, ExprRule, MemberRule, Rule};
 use crate::facts::{Expr, Glob, Narrow, Ref, RefKind, Written};
 use crate::pack::Pack;
@@ -39,8 +39,7 @@ fn rank(kind: &RefKind) -> u8 {
         RefKind::Plain => 1,
         RefKind::Member => 2,
         RefKind::Qualified { .. } => 3,
-        RefKind::Own => 4,
-        RefKind::Named { .. } | RefKind::PathSegment { .. } => 5,
+        RefKind::Named { .. } | RefKind::PathSegment { .. } => 4,
     }
 }
 
@@ -52,6 +51,8 @@ impl Collector {
                 inner: r.inner.map(|s| m.one(s)),
                 hide_from_children: r.hide_from_children,
                 members: r.members,
+                in_order: r.in_order,
+                deferred: r.deferred,
             }),
             Rule::Definition(r) => self.drafts.defs.push(definition(r, m)),
             Rule::Import(r) => self.drafts.imports.push(ImportDraft {
@@ -87,6 +88,13 @@ impl Collector {
             Rule::Ignore(slot) => self.drafts.ignore.push(m.one(*slot)),
             Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
+            Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
+            Rule::Export(r) => self.drafts.exports.push(ExportDraft {
+                source: m.one(r.source),
+                sequence: r.sequence.is_some(),
+                element: r.element.and_then(|s| m.first(s)),
+                item: r.item.and_then(|s| m.first(s)),
+            }),
             Rule::Expr(r) => self.expression(r, m, text),
             Rule::Narrow { name, ty, range } => self.drafts.narrows.push(Narrow {
                 name: slice(text, m.one(*name)).to_owned(),
@@ -99,7 +107,6 @@ impl Collector {
     fn member(&mut self, rule: &MemberRule, m: &Match) {
         match rule {
             MemberRule::Bare { name } => self.offer(m.one(*name), RefKind::Member),
-            MemberRule::Own { name } => self.offer(m.one(*name), RefKind::Own),
             MemberRule::Qualified {
                 name,
                 object,
@@ -202,7 +209,7 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
         extent: m.one(rule.whole),
         body: first(rule.body),
         visible: first(rule.visible),
-        owner: rule.owner,
+        owner: rule.owner.map(|slot| m.one(slot)),
         hidden_in_head: rule.hidden_in_head,
         written: Written {
             ty: first(rule.ty),

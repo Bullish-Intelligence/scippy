@@ -1348,14 +1348,16 @@ mod receivers {
     fn a_static_method_has_no_receiver() {
         let code = "class A:\n    @staticmethod\n    def s(self):\n        self.w = 1\n    def m(self):\n        return self.w\n";
         let r = run(&[("m.py", code)]);
-        assert_eq!(r.at("m.py", "w", 1), "unresolved member-not-found");
+        assert_eq!(r.at("m.py", "w", 1), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "w", 2), "unresolved member-not-found");
     }
 
     #[test]
     fn a_nested_function_whose_first_parameter_is_not_a_receiver_declares_nothing() {
         let code = "class A:\n    def m(self):\n        def inner(self, other):\n            self.z = 1\n        return self.z\n";
         let r = run(&[("m.py", code)]);
-        assert_eq!(r.at("m.py", "z", 1), "unresolved member-not-found");
+        assert_eq!(r.at("m.py", "z", 1), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "z", 2), "unresolved member-not-found");
     }
 
     #[test]
@@ -1387,8 +1389,8 @@ mod class_heads {
     fn the_keywords_of_a_class_read_the_scope_around_it() {
         let code = "class Meta(type): ...\nclass C(object, metaclass=Meta):\n    Meta = 1\n    other = Meta\n";
         let r = run(&[("m.py", code)]);
-        assert_eq!(r.at("m.py", "Meta", 2), "m.py:Meta@1");
-        assert_eq!(r.at("m.py", "Meta", 3), "m.py:Meta@3");
+        assert_eq!(r.at("m.py", "Meta", 1), "m.py:Meta@1");
+        assert_eq!(r.at("m.py", "Meta", 2), "m.py:Meta@3");
     }
 }
 
@@ -1507,7 +1509,7 @@ mod export_lists {
     fn a_list_with_a_name_that_is_not_a_string_keeps_the_public_rule() {
         let code = "__all__ = [\"a\", other]\na = 1\nd = 4\n";
         let r = run(&[("m.py", code), ("u.py", "from m import *\nprint(a, d)\n")]);
-        assert_eq!(r.at("u.py", "d", 1), "m.py:d@4");
+        assert_eq!(r.at("u.py", "d", 1), "m.py:d@3");
     }
 
     #[test]

@@ -34,3 +34,24 @@ impl Span {
         self.start == self.end
     }
 }
+
+/// The spans, sorted, with the overlapping ones joined.
+pub(crate) fn disjoint(spans: &[Span]) -> Vec<Span> {
+    let mut sorted = spans.to_vec();
+    sorted.sort();
+    let mut out: Vec<Span> = Vec::new();
+    for span in sorted {
+        match out.last_mut() {
+            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
+            _ => out.push(span),
+        }
+    }
+    out
+}
+
+/// The one of the disjoint spans that holds `span`.
+pub(crate) fn containing(disjoint: &[Span], span: Span) -> Option<Span> {
+    let after = disjoint.partition_point(|s| s.start <= span.start);
+    let found = *disjoint.get(after.checked_sub(1)?)?;
+    found.contains(span).then_some(found)
+}

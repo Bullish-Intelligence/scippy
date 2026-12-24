@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
+use crate::binding_order::order_bindings;
+use crate::exports::export_list;
 use crate::facts::{
     Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach, Ref,
     RefIndex, RefKind, Scope, ScopeId, Scopes, Written,
 };
-use crate::span::Span;
+use crate::span::{Span, containing, disjoint};
 use crate::syntax::Tree;
 
 /// What the matches of the queries said about one file.
@@ -31,6 +33,9 @@ pub(crate) struct Drafts {
     pub exprs: BTreeMap<Span, Expr>,
     pub narrows: Vec<Narrow>,
     pub globs: Vec<Glob>,
+    /// Loops: their code can run again.
+    pub loops: Vec<Span>,
+    pub exports: Vec<ExportDraft>,
 }
 
 pub(crate) struct ScopeDraft {
@@ -38,6 +43,16 @@ pub(crate) struct ScopeDraft {
     pub inner: Option<Span>,
     pub hide_from_children: bool,
     pub members: bool,
+    pub in_order: bool,
+    pub deferred: bool,
+}
+
+/// A part of an assignment to the list of exported names.
+pub(crate) struct ExportDraft {
+    pub source: Span,
+    pub sequence: bool,
+    pub element: Option<Span>,
+    pub item: Option<Span>,
 }
 
 pub(crate) struct DefDraft {
@@ -46,7 +61,7 @@ pub(crate) struct DefDraft {
     pub extent: Span,
     pub body: Option<Span>,
     pub visible: Option<Span>,
-    pub owner: bool,
+    pub owner: Option<Span>,
     pub hidden_in_head: bool,
     pub written: Written,
 }
@@ -61,22 +76,22 @@ pub(crate) struct ImportDraft {
 /// Make the facts of a file of `text`.
 pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
     let scopes = scopes_of(drafts.scopes, text.len());
-    let mut defs = declared(
-        &scopes,
-        text,
-        merged(declarations(drafts.defs, &drafts.undeclared)),
-    );
+    let (owned, plain): (Vec<DefDraft>, Vec<DefDraft>) =
+        merged(declarations(drafts.defs, &drafts.undeclared))
+            .into_iter()
+            .partition(|d| d.owner.is_some());
+    let mut defs = declared(&scopes, text, plain);
     defs.extend(drafts.imports.iter().map(|i| imported(&scopes, text, i)));
-    defs.sort_by_key(|d| (d.name_span, d.kind().map(|k| k.code())));
     for at in &drafts.unbind {
-        let (name, here) = (
-            &text[at.start as usize..at.end as usize],
-            scopes.at(at.start),
-        );
+        let (name, here) = (slice(text, *at), scopes.at(at.start));
         defs.retain(|d| {
             !(d.name == name && d.scope == here && d.kind() != Some(DeclKind::Parameter))
         });
     }
+    let members = members_of_receivers(&scopes, text, &defs, owned);
+    defs.extend(members);
+    defs.sort_by_key(|d| (d.name_span, d.kind().map(|k| k.code())));
+    order_bindings(&scopes, &mut defs, &drafts.loops);
     let refs = references(drafts.refs, &drafts.ignore, &defs, &drafts.imports);
     let index = index_of(&scopes, &defs, &refs);
     FileFacts {
@@ -86,6 +101,7 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
         globs: drafts.globs,
         exprs: drafts.exprs,
         narrows: drafts.narrows,
+        exports: export_list(text, &drafts.exports),
         syntax_error: tree.has_error(),
         index,
     }
@@ -98,6 +114,8 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
         inner: None,
         hide_from_children: false,
         members: false,
+        in_order: false,
+        deferred: false,
     });
     drafts.sort_by_key(|s| (s.span.start, std::cmp::Reverse(s.span.end)));
     drafts.dedup_by(|b, a| {
@@ -106,6 +124,8 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
             a.inner = a.inner.or(b.inner);
             a.hide_from_children |= b.hide_from_children;
             a.members |= b.members;
+            a.in_order |= b.in_order;
+            a.deferred |= b.deferred;
         }
         same
     });
@@ -124,6 +144,8 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
             parent: open.last().map(|&t| ScopeId(t as u32)),
             hide_from_children: d.hide_from_children,
             members: d.members,
+            in_order: d.in_order,
+            deferred: d.deferred,
         });
         open.push(i);
     }
@@ -156,7 +178,7 @@ fn merged(drafts: Vec<DefDraft>) -> Vec<DefDraft> {
 fn merge(into: &mut DefDraft, other: DefDraft) {
     into.body = into.body.or(other.body);
     into.visible = into.visible.or(other.visible);
-    into.owner |= other.owner;
+    into.owner = into.owner.or(other.owner);
     into.hidden_in_head |= other.hidden_in_head;
     let (a, b) = (&mut into.written, other.written);
     a.ty = a.ty.or(b.ty);
@@ -179,34 +201,75 @@ fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>) -> Vec<Def> {
     drafts
         .into_iter()
         .map(|d| {
-            let scope = if d.owner {
-                scopes.enclosing_members(d.extent)
-            } else {
-                scopes.enclosing(d.extent)
+            let scope = scopes.enclosing(d.extent);
+            let visible = d.visible.unwrap_or(scopes.get(scope).visible());
+            let reach = Reach::Lexical {
+                visible,
+                explicit: d.visible.is_some(),
+                from: visible.start,
+                repeat: None,
             };
-            let reach = if d.owner {
-                Reach::Member
-            } else {
-                Reach::Lexical {
-                    visible: d.visible.unwrap_or(scopes.get(scope).visible()),
-                    explicit: d.visible.is_some(),
-                }
-            };
-            Def {
-                name: slice(text, d.name_span).to_owned(),
-                name_span: d.name_span,
-                extent: d.extent,
-                scope,
-                reach,
-                binding: Binding::Declared(Decl {
-                    kind: d.kind,
-                    body: d.body,
-                    hidden_in_head: d.hidden_in_head,
-                    written: d.written,
-                }),
-            }
+            def_of(text, d, scope, reach)
         })
         .collect()
+}
+
+fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach) -> Def {
+    Def {
+        name: slice(text, d.name_span).to_owned(),
+        name_span: d.name_span,
+        extent: d.extent,
+        scope,
+        reach,
+        binding: Binding::Declared(Decl {
+            kind: d.kind,
+            body: d.body,
+            hidden_in_head: d.hidden_in_head,
+            written: d.written,
+        }),
+    }
+}
+
+/// The members that methods declare through their receiver. The identifier of a declaration
+/// must name the receiver of a method: the first parameter of a function in a class, which the
+/// pack marks. The member then belongs to the class of that method. Any other identifier
+/// declares nothing, such as the first parameter of a function inside a method.
+fn members_of_receivers(
+    scopes: &Scopes,
+    text: &str,
+    defs: &[Def],
+    drafts: Vec<DefDraft>,
+) -> Vec<Def> {
+    let mut by_name: HashMap<&str, Vec<&Def>> = HashMap::new();
+    for def in defs {
+        by_name.entry(def.name.as_str()).or_default().push(def);
+    }
+    drafts
+        .into_iter()
+        .filter_map(|d| {
+            let owner = d.owner?;
+            let class = receiver_class(scopes, &by_name, slice(text, owner), owner)?;
+            Some(def_of(text, d, class, Reach::Member))
+        })
+        .collect()
+}
+
+/// The scope of the class whose method has the receiver that `name` names at `at`.
+fn receiver_class(
+    scopes: &Scopes,
+    by_name: &HashMap<&str, Vec<&Def>>,
+    name: &str,
+    at: Span,
+) -> Option<ScopeId> {
+    let seen = by_name.get(name)?.iter().filter_map(|d| match d.reach {
+        Reach::Lexical { visible, .. } if visible.holds(at.start) => Some((visible, *d)),
+        _ => None,
+    });
+    let (_, binding) =
+        seen.max_by_key(|(visible, _)| (visible.start, std::cmp::Reverse(visible.end)))?;
+    binding.written()?.receiver?;
+    let class = scopes.get(binding.scope).parent?;
+    scopes.get(class).members.then_some(class)
 }
 
 fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
@@ -219,6 +282,8 @@ fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
         reach: Reach::Lexical {
             visible: scopes.get(scope).visible(),
             explicit: false,
+            from: scopes.get(scope).visible().start,
+            repeat: None,
         },
         binding: Binding::Imported(Import {
             module: draft.module.clone(),
@@ -255,7 +320,7 @@ fn references(
         .filter(|r| !sites.contains_key(&r.span) && !import_refs.contains_key(&r.span))
         .filter(|r| {
             let exempt = matches!(r.kind, RefKind::Named { .. } | RefKind::PathSegment { .. });
-            exempt || !holds(&ignored, r.span)
+            exempt || containing(&ignored, r.span).is_none()
         })
         .collect();
     refs.extend(import_refs.into_iter().map(|(span, binding)| Ref {
@@ -264,26 +329,6 @@ fn references(
     }));
     refs.sort_by_key(|r| r.span);
     refs
-}
-
-/// The spans, sorted, with the overlapping ones joined.
-fn disjoint(spans: &[Span]) -> Vec<Span> {
-    let mut sorted = spans.to_vec();
-    sorted.sort();
-    let mut out: Vec<Span> = Vec::new();
-    for span in sorted {
-        match out.last_mut() {
-            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
-            _ => out.push(span),
-        }
-    }
-    out
-}
-
-/// One of the disjoint spans holds `span`.
-fn holds(disjoint: &[Span], span: Span) -> bool {
-    let after = disjoint.partition_point(|s| s.start <= span.start);
-    after > 0 && disjoint[after - 1].contains(span)
 }
 
 fn index_of(scopes: &Scopes, defs: &[Def], refs: &[Ref]) -> Index {

@@ -97,6 +97,12 @@ enum Capture {
     Ignore,
     Unbind,
     NoDefinition,
+    Owner,
+    Loop,
+    ExportSource,
+    ExportSequence,
+    ExportElement,
+    ExportItem,
     Expr(ExprKind),
     ExprHead,
     ExprMember,
@@ -125,7 +131,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 35] = [
+const FIXED: [(&str, Capture); 41] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -154,6 +160,12 @@ const FIXED: [(&str, Capture); 35] = [
     ("ignore", Capture::Ignore),
     ("unbind", Capture::Unbind),
     ("no-definition", Capture::NoDefinition),
+    ("owner", Capture::Owner),
+    ("loop", Capture::Loop),
+    ("exports.source", Capture::ExportSource),
+    ("exports.sequence", Capture::ExportSequence),
+    ("exports.element", Capture::ExportElement),
+    ("exports.item", Capture::ExportItem),
     ("expr.head", Capture::ExprHead),
     ("expr.member", Capture::ExprMember),
     ("expr.arg", Capture::ExprArg),
@@ -220,10 +232,28 @@ pub(crate) enum Rule {
     /// The name at this place declares nothing, whatever other patterns say: it reads and
     /// writes a name that a declaration elsewhere binds.
     NoDefinition(Slot),
+    /// A loop: its code can run again, so a name that the loop binds is visible from all of it.
+    Loop(Slot),
+    /// A line of the list of names that a module exports.
+    Export(ExportRule),
     /// An expression node for the type layer.
     Expr(ExprRule),
     /// A test that shows the type of a name: inside `range`, the name has the type `ty`.
     Narrow { name: Slot, ty: Slot, range: Slot },
+}
+
+/// A part of an assignment to the list of exported names. The patterns of the pack say which
+/// name holds the list. The engine reads the lists that are written out in full.
+#[derive(Clone, Debug)]
+pub(crate) struct ExportRule {
+    /// The expression that the code assigns to the list.
+    pub source: Slot,
+    /// The expression is a sequence of elements.
+    pub sequence: Option<Slot>,
+    /// An element of the sequence.
+    pub element: Option<Slot>,
+    /// The text of the element, when the element is a string.
+    pub item: Option<Slot>,
 }
 
 #[derive(Clone, Debug)]
@@ -235,6 +265,12 @@ pub(crate) struct ScopeRule {
     pub hide_from_children: bool,
     /// The scope holds members that other code reaches through a value.
     pub members: bool,
+    /// The code of the scope runs in the order of the text: a name is bound from its first
+    /// binding on.
+    pub in_order: bool,
+    /// The code of the scope runs later than the code around it, so it sees every binding of
+    /// the scopes around it.
+    pub deferred: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -250,8 +286,9 @@ pub(crate) struct DefinitionRule {
     pub enter: Option<Slot>,
     pub returns: Option<Slot>,
     pub base: Option<Slot>,
-    /// The declaration is a member of the nearest scope that holds members, not a lexical name.
-    pub owner: bool,
+    /// The identifier that holds the value whose member the declaration is. The declaration is a
+    /// member of the class of the method when the identifier names the receiver of the method.
+    pub owner: Option<Slot>,
     /// The name is not visible in the head of its own declaration: the part before the body.
     pub hidden_in_head: bool,
     pub is_async: bool,
@@ -278,10 +315,6 @@ pub(crate) enum MemberRule {
         name: Slot,
         object: Slot,
         whole: Slot,
-    },
-    /// A member of the value that holds the code, named through that value.
-    Own {
-        name: Slot,
     },
 }
 
@@ -549,6 +582,8 @@ impl<'q> Shape<'q> {
                 inner: self.optional(C::ScopeInner)?,
                 hide_from_children: self.flag("scope.hide-from-children")?,
                 members: self.flag("scope.members")?,
+                in_order: self.flag("scope.in-order")?,
+                deferred: self.flag("scope.deferred")?,
             }),
             Anchor::Definition(kind) => Rule::Definition(self.definition(kind)?),
             Anchor::Import => self.import()?,
@@ -566,6 +601,13 @@ impl<'q> Shape<'q> {
             Anchor::Ignore => Rule::Ignore(self.required(C::Ignore)?),
             Anchor::Unbind => Rule::Unbind(self.required(C::Unbind)?),
             Anchor::NoDefinition => Rule::NoDefinition(self.required(C::NoDefinition)?),
+            Anchor::Loop => Rule::Loop(self.required(C::Loop)?),
+            Anchor::Export => Rule::Export(ExportRule {
+                source: self.required(C::ExportSource)?,
+                sequence: self.optional(C::ExportSequence)?,
+                element: self.optional(C::ExportElement)?,
+                item: self.optional(C::ExportItem)?,
+            }),
             Anchor::Expr(kind) => Rule::Expr(self.expression(kind)?),
             Anchor::Narrow => Rule::Narrow {
                 name: self.required(C::NarrowName)?,
@@ -589,7 +631,7 @@ impl<'q> Shape<'q> {
             enter: self.optional(C::Enter)?,
             returns: self.optional(C::Returns)?,
             base: self.optional(C::Base)?,
-            owner: self.flag("definition.owner")?,
+            owner: self.optional(C::Owner)?,
             hidden_in_head: self.flag("definition.hidden-in-head")?,
             is_async: self.flag("definition.async")?,
             property: self.flag("definition.property")?,
@@ -627,27 +669,13 @@ impl<'q> Shape<'q> {
     fn member(&mut self) -> Result<MemberRule, RuleError> {
         use Capture as C;
         let name = self.required(C::ReferenceMember)?;
-        let qualified = self.has(C::ReferenceQualified) || self.has(C::ReferenceObject);
-        let object = qualified
-            .then(|| self.required(C::ReferenceObject))
-            .transpose()?;
-        let whole = qualified
-            .then(|| self.required(C::ReferenceQualified))
-            .transpose()?;
-        let own = self.flag("reference.own")?;
-        Ok(match (object, whole, own) {
-            (Some(_), Some(_), true) => MemberRule::Own { name },
-            (Some(object), Some(whole), false) => MemberRule::Qualified {
-                name,
-                object,
-                whole,
-            },
-            (None, None, false) => MemberRule::Bare { name },
-            _ => {
-                return Err(RuleError::new(
-                    "reference.own needs the object and the qualified name",
-                ));
-            }
+        if !(self.has(C::ReferenceQualified) || self.has(C::ReferenceObject)) {
+            return Ok(MemberRule::Bare { name });
+        }
+        Ok(MemberRule::Qualified {
+            name,
+            object: self.required(C::ReferenceObject)?,
+            whole: self.required(C::ReferenceQualified)?,
         })
     }
 
@@ -707,6 +735,8 @@ enum Anchor {
     Ignore,
     Unbind,
     NoDefinition,
+    Loop,
+    Export,
     Expr(ExprKind),
     Narrow,
 }
@@ -724,6 +754,8 @@ impl Anchor {
             Capture::Ignore => Self::Ignore,
             Capture::Unbind => Self::Unbind,
             Capture::NoDefinition => Self::NoDefinition,
+            Capture::Loop => Self::Loop,
+            Capture::ExportSource => Self::Export,
             Capture::Expr(kind) => Self::Expr(kind),
             Capture::NarrowName => Self::Narrow,
             _ => return None,

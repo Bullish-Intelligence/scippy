@@ -137,7 +137,7 @@ impl Resolver<'_> {
     fn compute_def_ty(&self, id: DefId, depth: u32) -> Ty {
         let def = self.def(id);
         let written = match &def.binding {
-            Binding::Imported(_) => return self.ty_of_outcome(&self.follow(id, 0), depth),
+            Binding::Imported(_) => return self.ty_of_outcome(&self.follow(id), depth),
             Binding::Declared(decl) => &decl.written,
         };
         if self.is_callable(id) {
@@ -269,7 +269,7 @@ impl Resolver<'_> {
         if let (true, Some(holder)) = (types.self_names.iter().any(|s| s == name), holder) {
             return vec![holder];
         }
-        let answer = self.plain(file, name, span.start, 0);
+        let answer = self.plain(file, name, span.start);
         match &answer.outcome {
             Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => {
                 vec![Atom::Ext(name.to_owned(), Vec::new())]
@@ -335,7 +335,7 @@ impl Resolver<'_> {
     fn dotted_name(&self, file: FileId, at: Span, text: &str, depth: u32) -> Ty {
         let mut segments = text.split('.');
         let first = segments.next().unwrap_or("");
-        let answer = self.plain(file, first, at.start, 0);
+        let answer = self.plain(file, first, at.start);
         let mut ty = match &answer.outcome {
             Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin) => {
                 vec![Atom::Ext(first.to_owned(), Vec::new())]

@@ -1,18 +1,25 @@
 ; Scopes, imports, and qualified names.
 
-(module) @scope
+; The code of a module and of a class body runs in the order of the text. The body of a function
+; and of a lambda runs later.
+((module) @scope
+  (#set! scope.in-order "true"))
 ; The default values and the annotations of a function read the scope around it. Its body reads it.
-(function_definition body: (_) @scope.inner) @scope
-(lambda body: (_) @scope.inner) @scope
+((function_definition body: (_) @scope.inner) @scope
+  (#set! scope.deferred "true"))
+((lambda body: (_) @scope.inner) @scope
+  (#set! scope.deferred "true"))
 (list_comprehension) @scope
 (set_comprehension) @scope
 (dictionary_comprehension) @scope
 (generator_expression) @scope
 
-; A class body binds names for its own code. Its methods do not see them.
-((class_definition) @scope
+; A class body binds names for its own code. Its methods do not see them. The bases and the
+; keywords of the class read the scope around it.
+((class_definition body: (_) @scope.inner) @scope
   (#set! scope.hide-from-children "true")
-  (#set! scope.members "true"))
+  (#set! scope.members "true")
+  (#set! scope.in-order "true"))
 
 ; import a.b      -> binds a
 ; import a.b as c -> binds c to a.b
@@ -37,15 +44,10 @@
 (nonlocal_statement (identifier) @unbind)
 (global_statement (identifier) @unbind)
 
-; Qualified names: a.b, a.b.c. A member of `self` is a member of the class.
+; Qualified names: a.b, a.b.c.
 (attribute
   object: (_) @reference.object
   attribute: (identifier) @reference.member) @reference.qualified
-((attribute
-  object: (identifier) @reference.object
-  attribute: (identifier) @reference.member) @reference.qualified
-  (#eq? @reference.object "self")
-  (#set! reference.own "true"))
 
 ; Keyword arguments: f(name=value).
 (call function: (_) @reference.callee

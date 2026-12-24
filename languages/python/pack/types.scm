@@ -33,25 +33,48 @@
 (class_definition name: (identifier) @name
   superclasses: (argument_list [(identifier) (attribute) (subscript)] @base)) @definition.class
 
-; self.x: T = v   and   self.x = v
-((assignment left: (attribute object: (identifier) @_recv attribute: (identifier) @name @definition.field) type: (type (_) @type))
-  (#eq? @_recv "self")
-  (#set! definition.owner "true"))
-((assignment left: (attribute object: (identifier) @_recv attribute: (identifier) @name @definition.field) right: (_) @value)
-  (#eq? @_recv "self")
-  (#set! definition.owner "true"))
+; obj.x: T = v   and   obj.x = v, where obj is the receiver of a method.
+(assignment left: (attribute object: (identifier) @owner attribute: (identifier) @name @definition.field) type: (type (_) @type))
+(assignment left: (attribute object: (identifier) @owner attribute: (identifier) @name @definition.field) right: (_) @value)
 
-; The first parameter of a method holds the instance, or the class for a classmethod.
+; The first parameter of a method holds the instance, or the class for a classmethod. It can
+; carry an annotation. A static method has no receiver.
 ((class_definition body: (block (function_definition parameters: (parameters . (identifier) @name @definition.parameter))))
+  (#set! definition.receiver "instance"))
+((class_definition body: (block (function_definition parameters: (parameters . (typed_parameter . (identifier) @name @definition.parameter)))))
   (#set! definition.receiver "instance"))
 ((class_definition body: (block (decorated_definition (decorator (_) @_decor)
     definition: (function_definition parameters: (parameters . (identifier) @name @definition.parameter)))))
   (#not-match? @_decor "^(staticmethod|classmethod)$")
   (#set! definition.receiver "instance"))
 ((class_definition body: (block (decorated_definition (decorator (_) @_decor)
+    definition: (function_definition parameters: (parameters . (typed_parameter . (identifier) @name @definition.parameter))))))
+  (#not-match? @_decor "^(staticmethod|classmethod)$")
+  (#set! definition.receiver "instance"))
+((class_definition body: (block (decorated_definition (decorator (_) @_decor)
     definition: (function_definition parameters: (parameters . (identifier) @name @definition.parameter)))))
   (#eq? @_decor "classmethod")
   (#set! definition.receiver "class"))
+((class_definition body: (block (decorated_definition (decorator (_) @_decor)
+    definition: (function_definition parameters: (parameters . (typed_parameter . (identifier) @name @definition.parameter))))))
+  (#eq? @_decor "classmethod")
+  (#set! definition.receiver "class"))
+
+; Loops: the code of a loop can run again.
+(for_statement) @loop
+(while_statement) @loop
+
+; The list of names that a module exports. A star import brings the names of a list that is
+; written out in full as a sequence of strings, also the private ones. The assignments with
+; `=` and `+=` join.
+((_ left: (identifier) @_name right: (_) @exports.source)
+  (#eq? @_name "__all__"))
+((_ left: (identifier) @_name right: [(list) (tuple)] @exports.source @exports.sequence)
+  (#eq? @_name "__all__"))
+((_ left: (identifier) @_name right: [(list (_) @exports.element) (tuple (_) @exports.element)] @exports.source)
+  (#eq? @_name "__all__"))
+((_ left: (identifier) @_name right: [(list (string (string_content) @exports.item) @exports.element) (tuple (string (string_content) @exports.item) @exports.element)] @exports.source)
+  (#eq? @_name "__all__"))
 
 ; Expression nodes.
 (attribute object: (_) @expr.head attribute: (identifier) @expr.member) @expr.attr

@@ -17,8 +17,10 @@
 //! only: it never infers a type from the body of a function.
 
 mod assemble;
+mod binding_order;
 mod capture;
 mod complete;
+mod exports;
 mod extract;
 mod facts;
 mod inventory;

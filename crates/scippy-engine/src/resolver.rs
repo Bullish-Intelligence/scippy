@@ -18,9 +18,6 @@ use crate::paths::{Located, Paths};
 use crate::span::Span;
 use crate::typing::Ty;
 
-/// How many imports one name follows before the engine gives up.
-const MAX_IMPORT_DEPTH: u32 = 6;
-
 /// An outcome and the mechanism that decided it.
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
@@ -54,6 +51,8 @@ pub(crate) struct Resolver<'a> {
     paths: Option<Paths<'a>>,
     pub(crate) memo: RefCell<HashMap<DefId, Option<Ty>>>,
     pub(crate) orders: RefCell<HashMap<DefId, Linear>>,
+    /// The names that the search for a top-level name is in the middle of, from the first to the last.
+    resolving: RefCell<Vec<(FileId, String)>>,
 }
 
 impl<'a> Resolver<'a> {
@@ -64,6 +63,7 @@ impl<'a> Resolver<'a> {
             paths: Paths::new(parsed.inventory()),
             memo: RefCell::new(HashMap::new()),
             orders: RefCell::new(HashMap::new()),
+            resolving: RefCell::new(Vec::new()),
         }
     }
 
@@ -109,15 +109,7 @@ impl<'a> Resolver<'a> {
             .defs_named(name)
             .iter()
             .copied()
-            .filter(|id| {
-                let def = facts.def(*id);
-                let Reach::Lexical { visible, explicit } = def.reach else {
-                    return false;
-                };
-                let hidden =
-                    !explicit && facts.scope(def.scope).hide_from_children && def.scope != here;
-                visible.holds(pos) && !hidden && !in_own_head(def, pos)
-            })
+            .filter(|id| self.sees(facts, facts.def(*id), here, pos))
             .collect();
         if let Some(best) = seen.iter().map(key).max() {
             seen.retain(|id| key(id) == best);
@@ -125,13 +117,39 @@ impl<'a> Resolver<'a> {
         seen
     }
 
+    /// The code at `pos`, in the scope `here`, sees the binding `def`.
+    fn sees(&self, facts: &FileFacts, def: &crate::facts::Def, here: ScopeId, pos: u32) -> bool {
+        let Reach::Lexical {
+            visible,
+            explicit,
+            from,
+            repeat,
+        } = def.reach
+        else {
+            return false;
+        };
+        let hidden = !explicit && facts.scope(def.scope).hide_from_children && def.scope != here;
+        if !visible.holds(pos) || hidden || in_own_head(def, pos) {
+            return false;
+        }
+        let owner = facts.scope(def.scope);
+        if !owner.in_order {
+            return true;
+        }
+        let later = facts
+            .scope_chain(here)
+            .take_while(|s| *s != def.scope)
+            .any(|s| facts.scope(s).deferred);
+        !in_own_value(def, pos) && (pos >= from || later || repeat.is_some_and(|l| l.holds(pos)))
+    }
+
     /// What a plain name means at `pos` of `file`.
-    pub fn plain(&self, file: FileId, name: &str, pos: u32, depth: u32) -> Answer {
+    pub fn plain(&self, file: FileId, name: &str, pos: u32) -> Answer {
         let candidates = self.lexical_candidates(file, name, pos);
         if !candidates.is_empty() {
-            return self.bindings(file, &candidates, depth);
+            return self.bindings(file, &candidates);
         }
-        if let Some(answer) = self.through_globs(file, name, depth) {
+        if let Some(answer) = self.through_globs(file, name) {
             return answer;
         }
         if self.pack.builtins.contains(name) {
@@ -176,14 +194,14 @@ impl<'a> Resolver<'a> {
     /// name that another file imports. Each binding is followed. When they all reach the
     /// project, the answer is one entity or an ambiguous answer. When some fail, the answer is
     /// not certain: a binding that reaches the project does not win over one that does not.
-    pub fn bindings(&self, file: FileId, bindings: &[LocalDef], depth: u32) -> Answer {
+    pub fn bindings(&self, file: FileId, bindings: &[LocalDef]) -> Answer {
         let mut reached = Reached::default();
         let mut route = Route::Scope;
         for &local in bindings {
             if matches!(self.facts(file).def(local).binding, Binding::Imported(_)) {
                 route = Route::Import;
             }
-            reached.add(self.follow(Self::id(file, local), depth));
+            reached.add(self.follow(Self::id(file, local)));
         }
         match reached.settle(self) {
             Settled::Answer(Outcome::Resolved(Target::Module(unit))) => {
@@ -195,20 +213,29 @@ impl<'a> Resolver<'a> {
     }
 
     /// Star imports: the last one that has the name wins. An import from outside stops the search.
-    fn through_globs(&self, file: FileId, name: &str, depth: u32) -> Option<Answer> {
-        if self.is_private(name) {
-            return None;
-        }
+    fn through_globs(&self, file: FileId, name: &str) -> Option<Answer> {
         for glob in self.facts(file).globs.iter().rev() {
             let Located::File(unit) = self.locate(file, &glob.module) else {
                 return None;
             };
-            match self.top_member(unit, name, depth + 1) {
+            if !self.brings(unit, name) {
+                continue;
+            }
+            match self.top_member(unit, name) {
                 Outcome::Unresolved(Reason::NameNotInModule) => {}
                 found => return Some(Answer::new(found, Route::Glob)),
             }
         }
         None
+    }
+
+    /// A star import of the module brings the name. A module that lists its exports in full
+    /// brings those names. Another module brings the names that are not private.
+    fn brings(&self, unit: FileId, name: &str) -> bool {
+        match &self.facts(unit).exports {
+            Some(listed) => listed.iter().any(|n| n == name),
+            None => !self.is_private(name),
+        }
     }
 
     fn is_private(&self, name: &str) -> bool {
@@ -220,14 +247,11 @@ impl<'a> Resolver<'a> {
     }
 
     /// The declaration itself, or what an import brings.
-    pub fn follow(&self, id: DefId, depth: u32) -> Outcome {
+    pub fn follow(&self, id: DefId) -> Outcome {
         let import = match &self.def(id).binding {
             Binding::Declared(_) => return Outcome::Resolved(Target::Entity(self.entity_of(id))),
             Binding::Imported(import) => import,
         };
-        if depth > MAX_IMPORT_DEPTH {
-            return Outcome::no(Reason::TooDeep);
-        }
         let unit = match self.locate(id.file, &import.module) {
             Located::File(unit) => unit,
             Located::External => return Outcome::no(Reason::ExternalModule),
@@ -236,7 +260,7 @@ impl<'a> Resolver<'a> {
         let Some(item) = &import.item else {
             return Outcome::module(unit);
         };
-        match self.top_member(unit, item, depth + 1) {
+        match self.top_member(unit, item) {
             Outcome::Unresolved(Reason::NameNotInModule) => self
                 .child_module(unit, item)
                 .map_or_else(|| Outcome::no(Reason::NameNotInModule), Outcome::module),
@@ -254,7 +278,19 @@ impl<'a> Resolver<'a> {
     }
 
     /// A name that the top level of a module binds. The rule is the one of [`Self::bindings`].
-    pub fn top_member(&self, unit: FileId, name: &str, depth: u32) -> Outcome {
+    /// A name that the search meets again on its own way is an import cycle.
+    pub fn top_member(&self, unit: FileId, name: &str) -> Outcome {
+        let key = (unit, name.to_owned());
+        if self.resolving.borrow().contains(&key) {
+            return Outcome::no(Reason::ImportCycle);
+        }
+        self.resolving.borrow_mut().push(key);
+        let outcome = self.top_level_name(unit, name);
+        self.resolving.borrow_mut().pop();
+        outcome
+    }
+
+    fn top_level_name(&self, unit: FileId, name: &str) -> Outcome {
         let facts = self.facts(unit);
         let top: Vec<LocalDef> = facts
             .defs_named(name)
@@ -266,25 +302,22 @@ impl<'a> Resolver<'a> {
             })
             .collect();
         if !top.is_empty() {
-            return self.bindings(unit, &top, depth).outcome;
+            return self.bindings(unit, &top).outcome;
         }
-        self.glob_member(unit, name, depth)
+        self.glob_member(unit, name)
             .unwrap_or_else(|| Outcome::no(Reason::NameNotInModule))
     }
 
     /// A name that a module gets from its star imports.
-    fn glob_member(&self, unit: FileId, name: &str, depth: u32) -> Option<Outcome> {
-        if self.is_private(name) {
-            return None;
-        }
-        if depth > MAX_IMPORT_DEPTH {
-            return Some(Outcome::no(Reason::TooDeep));
-        }
+    fn glob_member(&self, unit: FileId, name: &str) -> Option<Outcome> {
         for glob in self.facts(unit).globs.iter().rev() {
             let Located::File(next) = self.locate(unit, &glob.module) else {
                 return None;
             };
-            match self.top_member(next, name, depth + 1) {
+            if !self.brings(next, name) {
+                continue;
+            }
+            match self.top_member(next, name) {
                 Outcome::Unresolved(Reason::NameNotInModule) => {}
                 found => return Some(found),
             }
@@ -367,4 +400,16 @@ fn in_own_head(def: &crate::facts::Def, pos: u32) -> bool {
         }
         _ => false,
     }
+}
+
+/// The code at `pos` lies in the expression that produces the value of the binding, which the
+/// code runs before it binds the name.
+fn in_own_value(def: &crate::facts::Def, pos: u32) -> bool {
+    def.written().is_some_and(|w| {
+        w.values
+            .iter()
+            .chain(w.iter.iter())
+            .chain(w.enter.iter())
+            .any(|span| span.holds(pos))
+    })
 }

@@ -122,13 +122,9 @@ pub enum Reason {
     NoObject,
     /// A named argument names no parameter that the callee declares.
     KeywordNotAParameter,
-    /// A member of the holding class, outside any class.
-    OwnMemberOutsideClass,
-    /// A member of the holding class that no class of the project declares.
-    OwnMemberNotFound,
-    /// A member of the holding class that an external base class can hold.
-    OwnMemberMayBeInExternalBase,
-    /// A chain of written types, imports, or base classes is longer than the engine follows.
+    /// The name comes round to itself through imports.
+    ImportCycle,
+    /// A chain of written types or of base classes is longer than the engine follows.
     TooDeep,
 }
 
@@ -150,9 +146,7 @@ impl Reason {
             Self::MemberNotFound => "member-not-found",
             Self::NoObject => "no-object",
             Self::KeywordNotAParameter => "keyword-not-a-parameter",
-            Self::OwnMemberOutsideClass => "own-member-outside-class",
-            Self::OwnMemberNotFound => "own-member-not-found",
-            Self::OwnMemberMayBeInExternalBase => "own-member-may-be-in-external-base",
+            Self::ImportCycle => "import-cycle",
             Self::TooDeep => "too-deep",
         }
     }
@@ -176,8 +170,6 @@ pub enum Route {
     Import,
     /// A module path, or a name inside a module.
     Module,
-    /// A member of the class that holds the code, named through the value that holds the instance.
-    OwnMember,
     /// A member that the written type of the object gives.
     Typed,
     /// The name of a keyword argument.
@@ -197,7 +189,6 @@ impl Route {
             Self::Scope => "scope",
             Self::Import => "import",
             Self::Module => "module",
-            Self::OwnMember => "own-member",
             Self::Typed => "typed",
             Self::Keyword => "keyword",
             Self::Glob => "glob",

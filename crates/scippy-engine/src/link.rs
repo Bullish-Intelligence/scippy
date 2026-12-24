@@ -96,7 +96,7 @@ impl<'a> LinkedFacts<'a> {
                 RefKind::Plain | RefKind::ImportName { .. } | RefKind::PathSegment { .. } => {
                     ReferenceKind::Plain
                 }
-                RefKind::Member | RefKind::Qualified { .. } | RefKind::Own => ReferenceKind::Member,
+                RefKind::Member | RefKind::Qualified { .. } => ReferenceKind::Member,
                 RefKind::Named { .. } => ReferenceKind::Keyword,
             },
         }

@@ -20,12 +20,11 @@
 (function_definition type_parameters: (type_parameter
   (type [(identifier) @name (constrained_type . (type (identifier) @name)) (splat_type (identifier) @name)]) @definition.type_parameter)) @visible
 
-; Instance attributes: self.x = value. They are members of the class that holds the method.
+; Members that a method declares through its receiver: the first parameter of the method, under
+; any name. The engine checks that the identifier names the receiver.
 (pattern/attribute
-  object: (identifier) @_recv
-  attribute: (identifier) @name @definition.field
-  (#eq? @_recv "self")
-  (#set! definition.owner "true"))
+  object: (identifier) @owner
+  attribute: (identifier) @name @definition.field)
 
 ; Parameters.
 (parameter/identifier) @name @definition.parameter

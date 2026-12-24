@@ -35,6 +35,10 @@ pub(crate) struct Scope {
     pub parent: Option<ScopeId>,
     pub hide_from_children: bool,
     pub members: bool,
+    /// The code runs in the order of the text.
+    pub in_order: bool,
+    /// The code runs later than the code around it.
+    pub deferred: bool,
 }
 
 /// The scopes of a file, sorted by start, then by end with the longest first. The first scope is
@@ -88,11 +92,6 @@ impl Scopes {
         self.enclosing_where(extent, |_| true)
     }
 
-    /// The innermost scope with members that holds `extent` without being `extent`.
-    pub fn enclosing_members(&self, extent: Span) -> ScopeId {
-        self.enclosing_where(extent, |scope| scope.members)
-    }
-
     fn enclosing_where(&self, extent: Span, wanted: impl Fn(&Scope) -> bool) -> ScopeId {
         self.chain(self.span_at(extent.start))
             .find(|s| {
@@ -107,8 +106,15 @@ impl Scopes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reach {
     /// Code inside `visible` sees the name. The pack gave the range when `explicit` is true, so
-    /// a scope that hides its names from its children does not apply.
-    Lexical { visible: Span, explicit: bool },
+    /// a scope that hides its names from its children does not apply. In a scope that runs in
+    /// the order of the text, code before `from` does not see the name, unless it lies in the
+    /// loop `repeat` that binds the name, or in a scope that runs later.
+    Lexical {
+        visible: Span,
+        explicit: bool,
+        from: u32,
+        repeat: Option<Span>,
+    },
     /// Only a value that holds the name sees it: a field or a method.
     Member,
 }
@@ -200,8 +206,6 @@ pub(crate) enum RefKind {
         object: Span,
         whole: Span,
     },
-    /// A member of the value that holds the code, named through that value.
-    Own,
     /// The name that an import takes: it names the imported item.
     ImportName {
         binding: LocalDef,
@@ -259,6 +263,8 @@ pub struct FileFacts {
     pub(crate) globs: Vec<Glob>,
     pub(crate) exprs: BTreeMap<Span, Expr>,
     pub(crate) narrows: Vec<Narrow>,
+    /// The names that the module lists as its exports, when it lists them in full.
+    pub(crate) exports: Option<Vec<String>>,
     pub(crate) syntax_error: bool,
     pub(crate) index: Index,
 }
