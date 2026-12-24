@@ -183,9 +183,12 @@ mod manifest;
 mod receiver;
 mod repair;
 mod rules;
+mod scippy;
 
 use manifest::Project;
 use tree_sitter_stack_graphs_python::{STUB_MODULES, StubModule};
+
+pub use scippy::PythonScippyPack;
 
 pub struct PythonPack;
 
