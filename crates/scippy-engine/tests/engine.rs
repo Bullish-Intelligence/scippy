@@ -2538,6 +2538,14 @@ mod written_receivers {
     }
 
     #[test]
+    fn a_type_variable_of_the_receiver_stands_for_the_class_of_the_receiver_in_the_head() {
+        let code = "from typing import TypeVar\nT = TypeVar('T', bound='Client')\nclass Client:\n    def __enter__(self: T) -> T: ...\n    def own(self): ...\nclass Sub(Client):\n    def only_sub(self): ...\ndef f():\n    with Sub() as c:\n        c.only_sub()\n        c.own()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "only_sub", 1), "m.py:only_sub@7");
+        assert_eq!(r.at("m.py", "own", 1), "m.py:own@5");
+    }
+
+    #[test]
     fn a_type_parameter_with_no_bound_leaves_the_receiver_role() {
         let code =
             "class Meta(type):\n    n = 2\n    def f[T](cls: type[T]):\n        return cls.n\n";

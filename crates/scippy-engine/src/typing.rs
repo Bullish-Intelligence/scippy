@@ -10,6 +10,7 @@ use scippy_model::DeclKind;
 use crate::capture::{Packing, Receiver};
 use crate::facts::{Binding, Expr, Written};
 use crate::inventory::FileId;
+use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::Resolver;
 use crate::span::Span;
@@ -285,7 +286,12 @@ impl Resolver<'_> {
         }
         let name = self.text(file, span);
         let types = &self.pack.types;
-        if let (true, Some(holder)) = (types.self_names.iter().any(|s| s == name), holder) {
+        if let (true, Some(holder)) = (types.self_names.iter().any(|s| s == name), &holder) {
+            return vec![holder.clone()];
+        }
+        if let Some(holder) =
+            holder.filter(|h| self.is_receiver_variable(file, name, span, h, depth))
+        {
             return vec![holder];
         }
         if let Some(ty) = self.type_param_ty(file, name, span, depth) {
@@ -367,6 +373,62 @@ impl Resolver<'_> {
             extend_unique(&mut out, part_ty);
         }
         out
+    }
+
+    /// The name is the type variable that the receiver of the method around `at` has as its
+    /// written type, and the bound of the variable holds the class of `holder`: in the head of
+    /// the method, the variable stands for the class of the receiver, as `Self` does.
+    fn is_receiver_variable(
+        &self,
+        file: FileId,
+        name: &str,
+        at: Span,
+        holder: &Atom,
+        depth: u32,
+    ) -> bool {
+        let Atom::Inst(class, _) = holder else {
+            return false;
+        };
+        let facts = self.facts(file);
+        let method = facts
+            .defs
+            .iter()
+            .filter(|d| d.kind() == Some(DeclKind::Function) && d.extent.contains(at))
+            .filter(|d| {
+                !d.decl()
+                    .and_then(|d| d.body)
+                    .is_some_and(|b| b.contains(at))
+            })
+            .min_by_key(|d| d.extent.len());
+        let receiver_type = method
+            .and_then(|m| facts.scope_of_extent(m.extent))
+            .and_then(|scope| facts.index.parameters.get(&scope))
+            .and_then(|params| {
+                params
+                    .iter()
+                    .map(|p| facts.def(*p))
+                    .find(|p| p.written().is_some_and(|w| w.receiver.is_some()))
+            })
+            .and_then(|p| p.written().and_then(|w| w.ty));
+        if receiver_type.is_none_or(|ty| self.text(file, ty) != name) {
+            return false;
+        }
+        let Outcome::Resolved(Target::Entity(entity)) = self.plain(file, name, at.start).outcome
+        else {
+            return false;
+        };
+        let bounds: Vec<Span> = entity
+            .sites()
+            .iter()
+            .filter_map(|s| self.def(*s).written())
+            .flat_map(|w| w.bounds.iter().copied())
+            .collect();
+        let Ok(order) = self.class_order(*class, depth) else {
+            return false;
+        };
+        self.bound_ty(entity.sites()[0].file(), &bounds, depth)
+            .iter()
+            .any(|a| matches!(a, Atom::Inst(c, _) if order.contains(&Ancestor::Class(*c))))
     }
 
     /// A type parameter that the head of a function or a class writes stands for its bound.
