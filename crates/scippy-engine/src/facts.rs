@@ -139,6 +139,8 @@ pub(crate) struct Written {
     pub receiver: Option<Receiver>,
     /// The parameter collects the extra arguments of a call.
     pub packing: Option<Packing>,
+    /// The parameter is positional-only: a named argument never names it.
+    pub positional_only: bool,
     pub is_async: bool,
     /// Reading the name calls the function.
     pub property: bool,

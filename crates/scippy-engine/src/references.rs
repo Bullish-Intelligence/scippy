@@ -155,9 +155,13 @@ impl Resolver<'_> {
             .get(&scope)
             .map_or(&[][..], Vec::as_slice);
         let packing = |l: &LocalDef| facts.def(*l).written().and_then(|w| w.packing);
+        let takes_keywords = |def: &crate::facts::Def| {
+            def.written()
+                .is_some_and(|w| w.packing.is_none() && !w.positional_only)
+        };
         let named: Vec<DefId> = params
             .iter()
-            .filter(|l| facts.def(**l).name == name && packing(l).is_none())
+            .filter(|l| facts.def(**l).name == name && takes_keywords(facts.def(**l)))
             .map(|l| Self::id(func.file(), *l))
             .collect();
         if let Some(entity) = self.entities(&named).into_iter().next() {

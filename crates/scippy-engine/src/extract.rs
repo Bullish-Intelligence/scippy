@@ -225,6 +225,7 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
             bases: first(rule.base).into_iter().collect(),
             receiver: rule.receiver,
             packing: rule.packing,
+            positional_only: rule.positional_only,
             is_async: rule.is_async,
             property: rule.property,
             element: rule.element,

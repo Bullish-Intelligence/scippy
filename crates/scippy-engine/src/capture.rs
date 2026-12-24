@@ -302,6 +302,9 @@ pub(crate) struct DefinitionRule {
     pub owner: Option<Slot>,
     /// The name is not visible in the head of its own declaration: the part before the body.
     pub hidden_in_head: bool,
+    /// The parameter stands before the marker of the positional-only parameters, so a named
+    /// argument never names it.
+    pub positional_only: bool,
     pub is_async: bool,
     pub property: bool,
     pub element: Option<usize>,
@@ -649,6 +652,7 @@ impl<'q> Shape<'q> {
             base: self.optional(C::Base)?,
             owner: self.optional(C::Owner)?,
             hidden_in_head: self.flag("definition.hidden-in-head")?,
+            positional_only: self.flag("definition.positional")?,
             is_async: self.flag("definition.async")?,
             property: self.flag("definition.property")?,
             element: self.number("definition.element")?,

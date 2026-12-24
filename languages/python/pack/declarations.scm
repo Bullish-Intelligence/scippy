@@ -48,3 +48,12 @@
 (identifier) @reference
 (attribute attribute: (identifier) @reference.member)
 (keyword_argument name: (identifier) @ignore)
+
+; A parameter before the marker of the positional-only parameters. A named argument never names it.
+((parameters
+    [(identifier) @name @definition.parameter
+     (default_parameter name: (identifier) @name @definition.parameter)
+     (typed_parameter . (identifier) @name @definition.parameter)
+     (typed_default_parameter name: (identifier) @name @definition.parameter)]
+    (positional_separator))
+  (#set! definition.positional "true"))

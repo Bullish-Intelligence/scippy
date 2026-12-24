@@ -1805,6 +1805,29 @@ mod encoder_facts {
     }
 }
 
+mod positional_only {
+    use super::*;
+
+    #[test]
+    fn a_parameter_before_the_slash_takes_no_keyword() {
+        let code =
+            "def f(a, /, **kw):\n    pass\nf(a=1)\ndef g(a, /, b):\n    pass\ng(1, b=2)\ng(a=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "a", 1), "unresolved keyword-collected");
+        assert_eq!(r.at("m.py", "b", 1), "m.py:b@4");
+        assert_eq!(r.at("m.py", "a", 2), "unresolved keyword-not-a-parameter");
+    }
+
+    #[test]
+    fn a_parameter_after_the_slash_takes_a_keyword() {
+        let code = "def f(a=1, /, b: int = 2, *, c=3, **kw):\n    pass\nf(b=1, c=2, a=3)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "b", 1), "m.py:b@1");
+        assert_eq!(r.at("m.py", "c", 1), "m.py:c@1");
+        assert_eq!(r.at("m.py", "a", 1), "unresolved keyword-collected");
+    }
+}
+
 /// The engine holds no language name and no language rule: a search of its source finds none.
 mod no_language_in_the_engine {
     use super::*;
