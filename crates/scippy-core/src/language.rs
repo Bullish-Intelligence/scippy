@@ -558,6 +558,16 @@ pub struct NativeInput<'a> {
     pub files: &'a [ProjectFile],
     /// The files that the pack accepts and that the core could read, in walk order.
     pub sources: &'a [NativeSource],
+    /// The manifests that [`NativeAnalysis::manifest_name`] names, in the root and in each shard.
+    /// The core read each one once, and the project model parsed the same text.
+    pub manifests: &'a [NativeManifest<'a>],
+}
+
+/// A manifest that the core read for a native pack.
+#[derive(Clone, Debug)]
+pub struct NativeManifest<'a> {
+    pub path: ProjectRelativePath,
+    pub text: &'a str,
 }
 
 /// How a reference occurrence reads its target.
@@ -579,6 +589,10 @@ pub struct NativeDeclaration {
     /// The declaration is a second name of the module of its document, such as an alias.
     /// The symbol records a reference to the module.
     pub of_module: bool,
+    /// The span of the whole declaration, in bytes. The project model sees the declarations
+    /// inside this span as inside this one: a class holds its methods. `None`: the declaration
+    /// holds none, and its span is the name.
+    pub whole: Option<(u32, u32)>,
     /// The facts that the identity store needs, for a section or a block id.
     pub outline: Option<OutlineRecord>,
     /// The span that a summary of the declaration covers, in bytes. A section covers its heading
@@ -697,9 +711,43 @@ impl NativeOutput {
 pub trait NativeAnalysis: Send + Sync {
     /// The package identity that a project without a manifest uses.
     fn default_package(&self) -> Package;
-    /// Build the project model for one run. `root` is the project root.
-    fn project_model(&self, root: &Path) -> Box<dyn ProjectModel>;
+    /// The file name of the manifest that the project model reads, such as `pyproject.toml`.
+    /// The core reads it in the project root and in each shard. The default is none.
+    fn manifest_name(&self) -> Option<&'static str> {
+        None
+    }
+    /// Build the project model for one run, as [`Analysis::project_model`] does. `root` is the
+    /// project root. `files` lists every file that the pack owns, also a file that the model
+    /// shadows. `manifests` holds each manifest that [`NativeAnalysis::manifest_name`] names and
+    /// the core found.
+    fn project_model(
+        &self,
+        root: &Path,
+        files: &[ProjectRelativePath],
+        manifests: &[Manifest],
+    ) -> Box<dyn ProjectModel>;
+    /// Report input that the pack cannot use, such as a manifest that does not parse, as
+    /// [`Analysis::input_problems`] does. The default reports nothing.
+    fn input_problems(
+        &self,
+        root: &Path,
+        files: &[ProjectRelativePath],
+        manifests: &[Manifest],
+    ) -> Vec<InputProblem> {
+        let _ = (root, files, manifests);
+        Vec::new()
+    }
 }
+
+/// The repair of a pack must keep the length in bytes and the line breaks of the text, so that
+/// every position stays valid. See [`Analysis::repair_syntax`].
+pub(crate) fn keeps_layout(source: &str, repaired: &str) -> bool {
+    let breaks = |text: &str| text.bytes().filter(|&b| b == b'\n').count();
+    repaired.len() == source.len() && breaks(repaired) == breaks(source)
+}
+
+/// The text of the warning for a file that a pack repaired. See [`Analysis::repair_syntax`].
+pub(crate) const REPAIRED_SYNTAX: &str = "the grammar rejects this file. The pack repaired the syntax that it does not know. A repair can blank text, and a name in blanked text gets no occurrence";
 
 /// A resolved supertype in the header of a class, for [`Analysis::omitted_supertypes`].
 #[derive(Clone, Copy, Debug)]

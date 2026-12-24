@@ -497,7 +497,14 @@ impl Lane<'_> {
                 self.manifests,
                 &self.services.cache,
             ),
-            Engine::Native(native) => index_native_pack(&run, native, &self.found.all_files),
+            Engine::Native(native) => index_native_pack(
+                &run,
+                native,
+                &self.found.all_files,
+                self.manifests,
+                self.shards,
+                self.aliases,
+            ),
         };
         stages.add(pack.id(), mark);
         output

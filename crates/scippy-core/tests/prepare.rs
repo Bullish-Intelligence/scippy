@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scippy_core::{
     DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexReport, IndexRequest, InputLimits,
-    InputLoss, InputProblem, LanguagePack, LimitOverrides, LossReason, LossScope, NativeAnalysis,
-    NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package, PrepareError,
-    PreparedPack, PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach, RootMode,
-    ScippyError, Scope, Severity, Stage, SymbolKind, analyze, write_scip,
+    InputLoss, InputProblem, LanguagePack, LimitOverrides, LossReason, LossScope, Manifest,
+    NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package,
+    PrepareError, PreparedPack, PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach,
+    RootMode, ScippyError, Scope, Severity, Stage, SymbolKind, analyze, write_scip,
 };
 
 /// Analyze, encode, and write the SCIP file: what a publication does without a database.
@@ -125,7 +125,12 @@ impl NativeAnalysis for Probe {
             version: String::new(),
         }
     }
-    fn project_model(&self, _: &Path) -> Box<dyn ProjectModel> {
+    fn project_model(
+        &self,
+        _: &Path,
+        _: &[ProjectRelativePath],
+        _: &[Manifest],
+    ) -> Box<dyn ProjectModel> {
         Box::new(Model)
     }
 }
@@ -154,6 +159,7 @@ impl PreparedPack for Prepared {
                     name: "head".into(),
                     kind: DeclKind::Section,
                     of_module: false,
+                    whole: None,
                     outline: None,
                     extent: None,
                     body: None,

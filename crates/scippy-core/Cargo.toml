@@ -15,6 +15,7 @@ test-support = []
 
 [dependencies]
 scippy-model = { path = "../scippy-model" }
+scippy-engine = { path = "../scippy-engine" }
 stack-graphs = { workspace = true, features = ["serde", "bincode"] }
 tree-sitter-stack-graphs.workspace = true
 tree-sitter.workspace = true

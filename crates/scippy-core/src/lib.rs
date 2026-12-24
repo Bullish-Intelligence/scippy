@@ -20,6 +20,7 @@
 mod bindings;
 mod cache;
 mod emit;
+mod engine;
 mod error;
 mod extract;
 mod identity;
@@ -49,15 +50,16 @@ pub use scippy_model::{
 use bindings::ResolveMemo;
 pub use bindings::{ResolveLimits, ResolveMemo as Memo, ShardRun, prebuild_assets};
 pub use emit::write_scip;
+pub use engine::{EngineLanguage, analyze_with_engine};
 pub use error::{PrepareError, ScippyError};
 pub use identity::{Descriptor, Package};
 pub use language::{
     Analysis, BindingRules, Builtins, DependencyAlias, Dialect, Engine, ExternalAsset,
     ExternalIdentity, ExtraFiles, ExtractionSpec, HeaderSupertype, HierarchyFailure, Identity,
     LanguagePack, Manifest, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput,
-    NativeLink, NativeOutput, NativeReference, NativeSource, NativeTarget, PreparedPack,
-    ProjectModel, Reach, Redeclaration, ReferenceRole, RootMode, SupportFile, VirtualSymbol,
-    WalkRules,
+    NativeLink, NativeManifest, NativeOutput, NativeReference, NativeSource, NativeTarget,
+    PreparedPack, ProjectModel, Reach, Redeclaration, ReferenceRole, RootMode, SupportFile,
+    VirtualSymbol, WalkRules,
 };
 pub use pipeline::{PreparedWorkspace, analyze, discover_files};
 pub use project::{ExtraFile, InputLimits, LimitOverrides, ProjectFile};

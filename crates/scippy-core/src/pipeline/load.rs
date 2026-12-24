@@ -4,11 +4,11 @@ use super::Doc;
 use super::finish::lose;
 use crate::bindings::{BindingEngine, BuildFailure};
 use crate::extract::{Extractor, Facts};
-use crate::language::{Analysis, ProjectModel};
+use crate::language::{Analysis, ProjectModel, REPAIRED_SYNTAX, keeps_layout};
 use crate::project::FoundFile;
 use crate::report::IndexReport;
 use crate::source::SourceStore;
-use scippy_model::{Diagnostic, LossReason, Severity, Stage};
+use scippy_model::{Diagnostic, LossReason, ProjectRelativePath, Severity, Stage};
 use std::sync::Arc;
 
 /// Read the text of a file from the store. When the read fails, count the file as skipped, lose
@@ -34,6 +34,27 @@ pub(super) fn read_source(
             None
         }
     }
+}
+
+/// Skip a file that another file shadows: count it, lose it, and name the winner.
+pub(super) fn skip_shadowed(
+    report: &mut IndexReport,
+    path: &ProjectRelativePath,
+    winner: &ProjectRelativePath,
+) {
+    report.files_shadowed += 1;
+    lose(report, path, LossReason::ShadowedFile);
+    report.diagnostics.push(Diagnostic {
+        severity: Severity::Warning,
+        stage: Stage::Identity,
+        file: Some(path.as_str().to_string()),
+        range: None,
+        code: LossReason::ShadowedFile.code(),
+        message: format!(
+            "skipped: {} shadows this file, so no import reaches it",
+            winner.as_str()
+        ),
+    });
 }
 
 /// What a file gives before its graph builds: the text, the facts, and the dialect.
@@ -93,18 +114,7 @@ pub(super) fn parse_file(
         diagnostic_for(file, stage, severity, code, range, message)
     };
     if let Some(winner) = model.shadowed_by(&file.path) {
-        report.files_shadowed += 1;
-        lose(report, &file.path, LossReason::ShadowedFile);
-        report.diagnostics.push(diagnostic(
-            Stage::Identity,
-            Severity::Warning,
-            LossReason::ShadowedFile.code(),
-            None,
-            format!(
-                "skipped: {} shadows this file, so no import reaches it",
-                winner.as_str()
-            ),
-        ));
+        skip_shadowed(report, &file.path, &winner);
         return None;
     }
     let source = read_source(store, file, report)?;
@@ -117,11 +127,9 @@ pub(super) fn parse_file(
     let tree = match first {
         Ok(tree) => tree,
         Err(error) => {
-            let repaired = analysis.repair_syntax(&source).filter(|fixed| {
-                fixed.len() == source.len()
-                    && fixed.bytes().filter(|&b| b == b'\n').count()
-                        == source.bytes().filter(|&b| b == b'\n').count()
-            });
+            let repaired = analysis
+                .repair_syntax(&source)
+                .filter(|fixed| keeps_layout(&source, fixed));
             let tree = repaired.and_then(|fixed| {
                 let tree = extractor.parse(&fixed).ok()?;
                 parsed_text = Some(Arc::from(fixed));
@@ -133,8 +141,7 @@ pub(super) fn parse_file(
                     Severity::Warning,
                     "repaired-syntax",
                     Some((error.start_byte, error.end_byte)),
-                    "the grammar rejects this file. The pack repaired the syntax that it does not know. A repair can blank text, and a name in blanked text gets no occurrence"
-                        .to_string(),
+                    REPAIRED_SYNTAX.to_string(),
                 ));
                 tree
             } else {

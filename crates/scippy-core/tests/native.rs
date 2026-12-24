@@ -10,8 +10,8 @@ use protobuf::Message;
 use scip::types::{Index, SymbolRole};
 use scippy_core::{
     DeclKind, Descriptor, Engine, ExternalIdentity, Identity, IndexReport, IndexRequest,
-    LanguagePack, MultiTargetStats, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput,
-    NativeOutput, NativeReference, NativeTarget, Package, PrepareError, PreparedPack,
+    LanguagePack, Manifest, MultiTargetStats, NativeAnalysis, NativeDeclaration, NativeDocument,
+    NativeInput, NativeOutput, NativeReference, NativeTarget, Package, PrepareError, PreparedPack,
     PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, ReferenceRole,
     RootMode, ScippyError, Scope, SymbolKind, VirtualSymbol, analyze, write_scip,
 };
@@ -163,6 +163,7 @@ impl PreparedPack for FakePrepared {
                         name: name.to_string(),
                         kind: DeclKind::Section,
                         of_module: false,
+                        whole: None,
                         outline: None,
                         extent: None,
                         body: None,
@@ -246,7 +247,12 @@ impl NativeAnalysis for Fake {
             version: String::new(),
         }
     }
-    fn project_model(&self, _: &Path) -> Box<dyn ProjectModel> {
+    fn project_model(
+        &self,
+        _: &Path,
+        _: &[ProjectRelativePath],
+        _: &[Manifest],
+    ) -> Box<dyn ProjectModel> {
         Box::new(Model)
     }
 }

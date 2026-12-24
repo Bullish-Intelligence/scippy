@@ -1,6 +1,6 @@
 //! The manifests and the support files of a run.
 
-use crate::language::{DependencyAlias, LanguagePack, Manifest, PreparedPack};
+use crate::language::{DependencyAlias, Engine, LanguagePack, Manifest, PreparedPack};
 use crate::project::ExtraFile;
 use scippy_model::{AnalysisInput, InputProblem, LossReason, ProjectRelativePath, Severity, Stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -15,7 +15,7 @@ use std::path::Path;
 pub(super) struct ManifestTexts(HashMap<String, std::io::Result<Vec<u8>>>);
 
 /// The virtual path of the manifest `name` of `folder`.
-fn manifest_path(name: &str, folder: &str) -> String {
+pub(super) fn manifest_path(name: &str, folder: &str) -> String {
     if folder.is_empty() {
         name.to_string()
     } else {
@@ -90,7 +90,13 @@ fn hash_inputs(
     // The paths of the manifests, whose bytes the parser reads later.
     let mut manifest_paths: BTreeSet<String> = BTreeSet::new();
     for (pack, prepared) in languages.iter().zip(prepared) {
-        let manifest = pack.analysis().and_then(|a| a.manifest_name());
+        let manifest =
+            pack.analysis()
+                .and_then(|a| a.manifest_name())
+                .or_else(|| match pack.engine() {
+                    Some(Engine::Native(native)) => native.manifest_name(),
+                    _ => None,
+                });
         if let Some(name) = manifest.filter(|_| with_manifests) {
             let folders = std::iter::once("").chain(shards.iter().map(ProjectRelativePath::as_str));
             for folder in folders {

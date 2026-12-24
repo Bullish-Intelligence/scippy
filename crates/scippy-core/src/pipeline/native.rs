@@ -2,7 +2,8 @@
 
 use super::finish::Finisher;
 use super::identities::{assign_identities, identity_builder};
-use super::load::read_source;
+use super::inputs::{ManifestTexts, manifest_path, read_manifests};
+use super::load::{read_source, skip_shadowed};
 use super::{Doc, PackOutput, PackRun, SCHEME};
 use crate::bindings::Place;
 use crate::emit::SymbolInfo;
@@ -10,8 +11,8 @@ use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
 use crate::identity::IdentityBuilder;
 use crate::language::{
-    NativeAnalysis, NativeDocument, NativeInput, NativeLink, NativeSource, NativeTarget,
-    ReferenceRole, VirtualSymbol,
+    DependencyAlias, NativeAnalysis, NativeDocument, NativeInput, NativeLink, NativeManifest,
+    NativeSource, NativeTarget, ReferenceRole, VirtualSymbol,
 };
 use crate::project::ProjectFile;
 use crate::reconcile::{
@@ -20,8 +21,8 @@ use crate::reconcile::{
 use crate::report::IndexReport;
 use crate::stagelog::StageLog;
 use scippy_model::{
-    AnalysisEdge, DeclKind, Diagnostic, ProjectRelativePath, ReferenceKind, Scope, Severity,
-    SourceAnchor, Stage, SymbolId,
+    AnalysisEdge, DeclKind, Diagnostic, InputProblem, LossReason, ProjectRelativePath,
+    ReferenceKind, Scope, Severity, SourceAnchor, Stage, SymbolId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -36,6 +37,9 @@ pub(super) fn index_native_pack(
     run: &PackRun,
     native: &dyn NativeAnalysis,
     all_files: &[ProjectFile],
+    manifest_texts: &ManifestTexts,
+    shards: &[ProjectRelativePath],
+    aliases: &[DependencyAlias],
 ) -> Result<PackOutput, ScippyError> {
     let PackRun {
         pack,
@@ -48,11 +52,26 @@ pub(super) fn index_native_pack(
     } = *run;
     let mut pack_out = PackOutput::default();
     let mut stages = StageLog::new();
+    // The project model comes first: it names the files that another file shadows.
+    let paths: Vec<ProjectRelativePath> = files.iter().map(|f| f.path.clone()).collect();
+    let (manifests, problems) = native
+        .manifest_name()
+        .map(|name| read_manifests(manifest_texts, name, shards, aliases))
+        .unwrap_or_default();
+    for problem in problems
+        .into_iter()
+        .chain(native.input_problems(root, &paths, &manifests))
+    {
+        pack_out.report.lose(problem);
+    }
+    let model = native.project_model(root, &paths, &manifests);
     // Read the files that the pack accepts.
     let mark = stages.start();
     let mut sources: Vec<NativeSource> = Vec::with_capacity(files.len());
     for file in files {
-        if let Some(text) = read_source(store, file, &mut pack_out.report) {
+        if let Some(winner) = model.shadowed_by(&file.path) {
+            skip_shadowed(&mut pack_out.report, &file.path, &winner);
+        } else if let Some(text) = read_source(store, file, &mut pack_out.report) {
             sources.push(NativeSource {
                 path: file.path.clone(),
                 text,
@@ -60,11 +79,30 @@ pub(super) fn index_native_pack(
         }
     }
     stages.add("read_sources", mark);
+    let name = native.manifest_name().unwrap_or_default();
+    let mut native_manifests = Vec::with_capacity(manifests.len());
+    for manifest in &manifests {
+        let path = manifest_path(name, &manifest.folder);
+        match ProjectRelativePath::new(&path) {
+            Ok(path) => native_manifests.push(NativeManifest {
+                path,
+                text: &manifest.text,
+            }),
+            Err(error) => pack_out.report.lose(InputProblem::at(
+                Severity::Warning,
+                Stage::Discover,
+                LossReason::InvalidPath,
+                &path,
+                format!("ignored: the manifest has no valid path: {error}"),
+            )),
+        }
+    }
     let mark = stages.start();
     let mut output = prepared.analyze(&NativeInput {
         root,
         files: all_files,
         sources: &sources,
+        manifests: &native_manifests,
     });
     stages.add("analyze", mark);
     pack_out.report.losses.extend(output.take_losses());
@@ -73,7 +111,6 @@ pub(super) fn index_native_pack(
         .capture
         .edges
         .extend(output.links.iter().map(link_edge));
-    let model = native.project_model(root);
 
     let package = model.package().unwrap_or_else(|| native.default_package());
     let mut builder = identity_builder(request, package);
@@ -166,7 +203,7 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
             anchor: anchor(d.span),
             name: d.name.clone(),
             kind: d.kind,
-            extent: d.span,
+            extent: d.whole.unwrap_or(d.span),
             summary: d.extent.unwrap_or(d.span),
             body: d.body,
             extra_anchors: Vec::new(),

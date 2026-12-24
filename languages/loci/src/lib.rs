@@ -97,9 +97,9 @@ use std::sync::{Mutex, OnceLock};
 
 use scippy_core::{
     DeclKind, Descriptor, Diagnostic, Engine, ExternalIdentity, ExtraFile, ExtraFiles, Identity,
-    IdentityFamily, InputLimits, InputLoss, InputProblem, LanguagePack, LossReason, NativeAnalysis,
-    NativeDeclaration, NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference,
-    NativeTarget, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
+    IdentityFamily, InputLimits, InputLoss, InputProblem, LanguagePack, LossReason, Manifest,
+    NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeLink, NativeOutput,
+    NativeReference, NativeTarget, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
     ProjectRelativePath, Reach, ReferenceRole, RootMode, Scope, Severity, Stage, SymbolKind,
     VirtualSymbol, WalkRules,
 };
@@ -445,7 +445,12 @@ impl NativeAnalysis for LociPack {
         }
     }
 
-    fn project_model(&self, root: &Path) -> Box<dyn ProjectModel> {
+    fn project_model(
+        &self,
+        root: &Path,
+        _: &[ProjectRelativePath],
+        _: &[Manifest],
+    ) -> Box<dyn ProjectModel> {
         let name = root
             .file_name()
             .and_then(|n| n.to_str())
@@ -597,6 +602,7 @@ fn build_output(
                 name,
                 kind,
                 of_module: false,
+                whole: None,
                 outline: records.get(&anchor.span).cloned(),
                 extent: sections
                     .get(&anchor.span)
@@ -617,6 +623,7 @@ fn build_output(
                 name: names.unique(Namespace::Alias, alias),
                 kind: DeclKind::Alias,
                 of_module: true,
+                whole: None,
                 outline: None,
                 extent: None,
                 body: None,

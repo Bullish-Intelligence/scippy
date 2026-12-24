@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use scippy_core::{
-    DeclKind, Descriptor, Engine, Identity, IndexRequest, LanguagePack, NativeAnalysis,
+    DeclKind, Descriptor, Engine, Identity, IndexRequest, LanguagePack, Manifest, NativeAnalysis,
     NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package, PrepareError,
     PreparedPack, PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach, RootMode, Scope,
     SymbolKind, analyze,
@@ -100,6 +100,7 @@ impl PreparedPack for MovingPrepared {
                     name: "head".into(),
                     kind: DeclKind::Section,
                     of_module: false,
+                    whole: None,
                     outline: None,
                     extent: None,
                     body: None,
@@ -119,7 +120,12 @@ impl NativeAnalysis for Moving {
             version: String::new(),
         }
     }
-    fn project_model(&self, _: &Path) -> Box<dyn ProjectModel> {
+    fn project_model(
+        &self,
+        _: &Path,
+        _: &[ProjectRelativePath],
+        _: &[Manifest],
+    ) -> Box<dyn ProjectModel> {
         Box::new(Model)
     }
 }
