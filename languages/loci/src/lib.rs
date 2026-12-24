@@ -789,6 +789,7 @@ fn build_output(
             module: true,
             outline: Some(ident::note_record(note)),
             declarations,
+            scopes: Vec::new(),
             references,
         });
     }
@@ -799,6 +800,7 @@ fn build_output(
             module: true,
             outline: None,
             declarations: Vec::new(),
+            scopes: Vec::new(),
             references: Vec::new(),
         });
     }

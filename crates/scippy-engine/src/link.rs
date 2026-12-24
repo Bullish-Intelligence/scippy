@@ -148,6 +148,20 @@ impl<'a> LinkedFacts<'a> {
             .filter_map(move |local| self.declaration_of(DefId { file: id, local }))
     }
 
+    /// The extents of the nameless function scopes of a file, such as a lambda: a scope that runs
+    /// later than the code around it and that no declaration owns. Its names are not visible
+    /// outside it.
+    pub fn nameless_scopes(&self, id: FileId) -> Vec<Span> {
+        let facts = self.file(id).facts();
+        facts
+            .scopes
+            .0
+            .iter()
+            .filter(|s| s.deferred && !facts.index.by_extent.contains_key(&s.span))
+            .map(|s| s.span)
+            .collect()
+    }
+
     /// The declaration with this id. An import has none.
     pub fn declaration(&self, id: DefId) -> Option<Declaration<'_>> {
         self.declaration_of(id)

@@ -668,6 +668,9 @@ pub struct NativeDocument {
     /// The facts that the identity store needs, for the document itself.
     pub outline: Option<OutlineRecord>,
     pub declarations: Vec<NativeDeclaration>,
+    /// The extents of the nodes that hold declarations and have no name, such as a lambda, in
+    /// bytes. The project model sees the declarations inside as inside an anonymous scope.
+    pub scopes: Vec<(u32, u32)>,
     pub references: Vec<NativeReference>,
 }
 

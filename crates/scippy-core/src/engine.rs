@@ -177,6 +177,7 @@ fn translate(
             module: true,
             outline: None,
             declarations,
+            scopes: linked.nameless_scopes(id).into_iter().map(span).collect(),
             references,
         });
         if linked.file(id).origin() == Origin::Repaired {

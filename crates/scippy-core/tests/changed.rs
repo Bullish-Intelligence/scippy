@@ -106,6 +106,7 @@ impl PreparedPack for MovingPrepared {
                     extent: None,
                     body: None,
                 }],
+                scopes: Vec::new(),
                 references: Vec::new(),
             });
         }

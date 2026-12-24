@@ -243,6 +243,7 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
             facts.module_aliases.push(d.span);
         }
     }
+    facts.scopes = native_doc.scopes.clone();
     facts.reads = native_doc
         .references
         .iter()

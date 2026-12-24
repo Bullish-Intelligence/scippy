@@ -237,6 +237,7 @@ impl PreparedPack for FakePrepared {
                 module: true,
                 outline: None,
                 declarations,
+                scopes: Vec::new(),
                 references,
             });
         }
@@ -247,6 +248,7 @@ impl PreparedPack for FakePrepared {
                 module: true,
                 outline: None,
                 declarations: Vec::new(),
+                scopes: Vec::new(),
                 references: Vec::new(),
             });
         }

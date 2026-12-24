@@ -165,6 +165,7 @@ impl PreparedPack for Prepared {
                     extent: None,
                     body: None,
                 }],
+                scopes: Vec::new(),
                 references: Vec::new(),
             });
         }
