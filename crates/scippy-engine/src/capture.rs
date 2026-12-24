@@ -247,6 +247,8 @@ pub(crate) struct DefinitionRule {
     pub base: Option<Slot>,
     /// The declaration is a member of the nearest scope that holds members, not a lexical name.
     pub owner: bool,
+    /// The name is not visible in the head of its own declaration: the part before the body.
+    pub hidden_in_head: bool,
     pub is_async: bool,
     pub property: bool,
     pub element: Option<usize>,
@@ -509,10 +511,10 @@ impl<'q> Shape<'q> {
     fn anchors(&self) -> Vec<Anchor> {
         let mut anchors = Vec::new();
         for f in &self.found {
-            if let Some(anchor) = Anchor::of(f.capture) {
-                if !anchors.contains(&anchor) {
-                    anchors.push(anchor);
-                }
+            if let Some(anchor) = Anchor::of(f.capture)
+                && !anchors.contains(&anchor)
+            {
+                anchors.push(anchor);
             }
         }
         anchors
@@ -582,6 +584,7 @@ impl<'q> Shape<'q> {
             returns: self.optional(C::Returns)?,
             base: self.optional(C::Base)?,
             owner: self.flag("definition.owner")?,
+            hidden_in_head: self.flag("definition.hidden-in-head")?,
             is_async: self.flag("definition.async")?,
             property: self.flag("definition.property")?,
             element: self.number("definition.element")?,

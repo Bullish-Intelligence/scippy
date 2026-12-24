@@ -119,7 +119,7 @@ impl<'a> Resolver<'a> {
                 };
                 let hidden =
                     !explicit && facts.scope(def.scope).hide_from_children && def.scope != here;
-                visible.holds(pos) && !hidden
+                visible.holds(pos) && !hidden && !in_own_head(def, pos)
             })
             .collect();
         if let Some(best) = seen.iter().map(key).max() {
@@ -259,5 +259,16 @@ impl<'a> Resolver<'a> {
             }
         }
         None
+    }
+}
+
+/// The code at `pos` lies in the head of the declaration that binds the name, so the name is not
+/// bound yet.
+fn in_own_head(def: &crate::facts::Def, pos: u32) -> bool {
+    match def.decl() {
+        Some(decl) if decl.hidden_in_head => {
+            def.extent.holds(pos) && !decl.body.is_some_and(|body| body.holds(pos))
+        }
+        _ => false,
     }
 }

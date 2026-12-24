@@ -202,6 +202,7 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
         body: first(rule.body),
         visible: first(rule.visible),
         owner: rule.owner,
+        hidden_in_head: rule.hidden_in_head,
         written: Written {
             ty: first(rule.ty),
             values: first(rule.value).into_iter().collect(),

@@ -511,6 +511,15 @@ mod scope {
     }
 
     #[test]
+    fn a_function_is_not_bound_in_its_own_head() {
+        let code = "class Store:\n    def list(self) -> list[int]:\n        return list()\n    def other(self) -> list[int]:\n        ...\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "list", 1), "builtin");
+        assert_eq!(r.at("m.py", "list", 2), "builtin");
+        assert_eq!(r.at("m.py", "list", 3), "m.py:list@2");
+    }
+
+    #[test]
     fn two_assignments_are_one_entity_with_two_sites() {
         let r = run(&[("m.py", "x = 1\nx = 2\nprint(x)\n")]);
         assert_eq!(r.at("m.py", "x", 1), "m.py:x@1+m.py:x@2");

@@ -143,6 +143,8 @@ pub(crate) struct Written {
 pub(crate) struct Decl {
     pub kind: DeclKind,
     pub body: Option<Span>,
+    /// The name is not visible in the head of the declaration: the part before the body.
+    pub hidden_in_head: bool,
     pub written: Written,
 }
 

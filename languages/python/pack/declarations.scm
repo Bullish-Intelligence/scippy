@@ -1,8 +1,11 @@
 ; Declarations and plain references.
 ; `@definition.<kind>` marks the whole declaration, and `@name` marks its identifier.
 
-(function_definition name: (identifier) @name body: (_) @body) @definition.function
-(class_definition name: (identifier) @name body: (_) @body) @definition.class
+; A function or a class is not bound yet in its own head: its annotations, defaults, and bases.
+((function_definition name: (identifier) @name body: (_) @body) @definition.function
+  (#set! definition.hidden-in-head "true"))
+((class_definition name: (identifier) @name body: (_) @body) @definition.class
+  (#set! definition.hidden-in-head "true"))
 
 ; Names that code binds: assignment, loop, with, except, walrus.
 (pattern/identifier) @name @definition.variable

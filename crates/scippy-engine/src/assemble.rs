@@ -44,6 +44,7 @@ pub(crate) struct DefDraft {
     pub body: Option<Span>,
     pub visible: Option<Span>,
     pub owner: bool,
+    pub hidden_in_head: bool,
     pub written: Written,
 }
 
@@ -140,6 +141,7 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     into.body = into.body.or(other.body);
     into.visible = into.visible.or(other.visible);
     into.owner |= other.owner;
+    into.hidden_in_head |= other.hidden_in_head;
     let (a, b) = (&mut into.written, other.written);
     a.ty = a.ty.or(b.ty);
     a.iter = a.iter.or(b.iter);
@@ -183,6 +185,7 @@ fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>) -> Vec<Def> {
                 binding: Binding::Declared(Decl {
                     kind: d.kind,
                     body: d.body,
+                    hidden_in_head: d.hidden_in_head,
                     written: d.written,
                 }),
             }
