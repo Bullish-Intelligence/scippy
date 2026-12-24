@@ -859,7 +859,7 @@ mod types {
         let r = run(&[("m.py", code)]);
         assert_eq!(r.at("m.py", "start", 1), "m.py:start@2");
         assert_eq!(r.at("m.py", "engine", 1), "m.py:engine@5");
-        assert_eq!(r.route("m.py", "engine", 1), "own-member");
+        assert_eq!(r.route("m.py", "engine", 1), "typed");
     }
 
     #[test]
@@ -876,9 +876,9 @@ mod types {
         let r = run(&[("m.py", code)]);
         assert_eq!(
             r.at("m.py", "x", 1),
-            "unresolved own-member-may-be-in-external-base"
+            "unresolved member-may-be-in-external-base"
         );
-        assert_eq!(r.at("m.py", "x", 2), "unresolved own-member-not-found");
+        assert_eq!(r.at("m.py", "x", 2), "unresolved member-not-found");
     }
 
     #[test]
@@ -1271,22 +1271,43 @@ mod limits {
     }
 
     #[test]
-    fn a_chain_of_re_exports_deeper_than_the_limit_is_too_deep() {
+    fn a_chain_of_re_exports_of_any_length_resolves() {
         let mut files = vec![("m0.py".to_owned(), "x = 1\n".to_owned())];
-        for i in 1..=12 {
+        for i in 1..=40 {
             files.push((format!("m{i}.py"), format!("from m{} import x\n", i - 1)));
         }
         files.push((
             "use.py".to_owned(),
-            "from m12 import x\nfrom m2 import x as y\n".to_owned(),
+            "from m40 import x\nfrom m2 import x as y\n".to_owned(),
         ));
         let borrowed: Vec<(&str, &str)> = files
             .iter()
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
         let r = run(&borrowed);
-        assert_eq!(r.at("use.py", "x", 1), "unresolved too-deep");
+        assert_eq!(r.at("use.py", "x", 1), "m0.py:x@1");
         assert_eq!(r.at("use.py", "x", 2), "m0.py:x@1");
+    }
+
+    #[test]
+    fn a_name_that_two_modules_import_from_each_other_is_an_import_cycle() {
+        let r = run(&[
+            ("a.py", "from b import x\n"),
+            ("b.py", "from a import x\n"),
+            ("c.py", "from a import x\n"),
+        ]);
+        assert_eq!(r.at("a.py", "x", 1), "unresolved import-cycle");
+        assert_eq!(r.at("c.py", "x", 1), "unresolved import-cycle");
+    }
+
+    #[test]
+    fn a_star_import_cycle_is_an_import_cycle() {
+        let r = run(&[
+            ("a.py", "from b import *\n"),
+            ("b.py", "from a import *\n"),
+            ("c.py", "from a import q\n"),
+        ]);
+        assert_eq!(r.at("c.py", "q", 1), "unresolved import-cycle");
     }
 
     #[test]
@@ -1296,6 +1317,207 @@ mod limits {
         assert_eq!(r.at("m.py", "x", 1), "m.py:x@1");
         assert_eq!(r.at("m.py", "x", 2), "m.py:x@1");
         assert_eq!(r.at("m.py", "x", 3), "m.py:x@1");
+    }
+}
+
+mod receivers {
+    use super::*;
+
+    #[test]
+    fn the_class_argument_of_a_class_method_declares_a_class_member() {
+        let code = "class Base:\n    x = 1\nclass T(Base):\n    @classmethod\n    def setup(cls):\n        cls.x = 2\n    def go(self):\n        return self.x\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@6");
+    }
+
+    #[test]
+    fn the_first_parameter_of_a_method_is_the_receiver_under_any_name() {
+        let code = "class A:\n    def put(this):\n        this.n = 1\n    def get(me):\n        return me.n\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@3");
+    }
+
+    #[test]
+    fn a_nested_function_uses_the_receiver_of_the_method_around_it() {
+        let code = "class A:\n    def m(self):\n        def inner():\n            self.v = 1\n        return self.v\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "v", 1), "m.py:v@4");
+    }
+
+    #[test]
+    fn a_static_method_has_no_receiver() {
+        let code = "class A:\n    @staticmethod\n    def s(self):\n        self.w = 1\n    def m(self):\n        return self.w\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "w", 1), "unresolved member-not-found");
+    }
+
+    #[test]
+    fn a_nested_function_whose_first_parameter_is_not_a_receiver_declares_nothing() {
+        let code = "class A:\n    def m(self):\n        def inner(self, other):\n            self.z = 1\n        return self.z\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "z", 1), "unresolved member-not-found");
+    }
+
+    #[test]
+    fn a_typed_receiver_is_still_a_receiver() {
+        let code = "class A:\n    def put(self: \"A\"):\n        self.n = 1\n    def get(self):\n        return self.n\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "n", 1), "m.py:n@3");
+    }
+
+    #[test]
+    fn a_member_of_the_receiver_that_no_class_declares_is_not_found() {
+        let code = "class A:\n    def m(self):\n        return self.nothing\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "nothing", 1), "unresolved member-not-found");
+    }
+}
+
+mod class_heads {
+    use super::*;
+
+    #[test]
+    fn the_bases_of_a_class_read_the_scope_around_it() {
+        let code = "class date:\n    pass\nclass datetime(date):\n    def date(self): ...\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "date", 1), "m.py:date@1");
+    }
+
+    #[test]
+    fn the_keywords_of_a_class_read_the_scope_around_it() {
+        let code = "class Meta(type): ...\nclass C(object, metaclass=Meta):\n    Meta = 1\n    other = Meta\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "Meta", 2), "m.py:Meta@1");
+        assert_eq!(r.at("m.py", "Meta", 3), "m.py:Meta@3");
+    }
+}
+
+mod order_in_text {
+    use super::*;
+
+    #[test]
+    fn a_class_body_that_reads_its_own_name_before_binding_it_reads_the_scope_outside() {
+        let code = "class ClientError: ...\nclass Factory:\n    ClientError = ClientError\n    again = ClientError\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "ClientError", 1), "m.py:ClientError@1");
+        assert_eq!(r.at("m.py", "ClientError", 2), "m.py:ClientError@3");
+    }
+
+    #[test]
+    fn a_use_in_a_class_body_before_a_later_definition_reads_the_builtin() {
+        let code = "class C:\n    flags = set()\n    def set(self): ...\n    more = set\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "set", 1), "builtin");
+        assert_eq!(r.at("m.py", "set", 2), "m.py:set@3");
+    }
+
+    #[test]
+    fn a_use_at_module_level_before_the_first_binding_reads_the_builtin() {
+        let code = "advance = next\nnext = 1\nlater = next\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "next", 1), "builtin");
+        assert_eq!(r.at("m.py", "next", 2), "m.py:next@2");
+    }
+
+    #[test]
+    fn a_function_sees_every_binding_of_its_own_names() {
+        let code = "x = 1\ndef f():\n    y = x\n    x = 2\n    return y\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@4");
+    }
+
+    #[test]
+    fn a_nested_function_runs_later_and_sees_every_binding() {
+        let code =
+            "def f():\n    return y\nclass C:\n    def m(self):\n        return z\ny = 1\nz = 2\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "y", 1), "m.py:y@6");
+        assert_eq!(r.at("m.py", "z", 1), "m.py:z@7");
+    }
+
+    #[test]
+    fn a_comprehension_runs_in_order() {
+        let code = "vals = [late for _ in range(2)]\nlate = 1\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "late", 1), "unresolved no-binding");
+    }
+
+    #[test]
+    fn a_loop_makes_a_later_binding_of_the_loop_visible_from_the_whole_loop() {
+        let code = "for item in range(3):\n    print(last)\n    last = item\nprint(last)\nwhile True:\n    print(more)\n    break\nmore = 1\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "last", 1), "m.py:last@3");
+        assert_eq!(r.at("m.py", "last", 2), "m.py:last@3");
+        assert_eq!(r.at("m.py", "more", 1), "unresolved no-binding");
+    }
+
+    #[test]
+    fn an_import_at_the_bottom_binds_after_the_code_above() {
+        let r = run(&[
+            ("a.py", "x = 1\n"),
+            ("m.py", "print(x)\nfrom a import x\nprint(x)\n"),
+        ]);
+        assert_eq!(r.at("m.py", "x", 1), "unresolved no-binding");
+        assert_eq!(r.at("m.py", "x", 3), "a.py:x@1");
+    }
+}
+
+mod export_lists {
+    use super::*;
+
+    const LISTED: &str =
+        "__all__ = [\"a\", \"_b\"]\n__all__ += (\"c\",)\na = 1\n_b = 2\nc = 3\nd = 4\n";
+
+    #[test]
+    fn a_star_import_brings_the_listed_names_and_only_those() {
+        let r = run(&[
+            ("m.py", LISTED),
+            ("u.py", "from m import *\nprint(a, _b, c, d)\n"),
+        ]);
+        assert_eq!(r.at("u.py", "a", 1), "m.py:a@3");
+        assert_eq!(r.at("u.py", "_b", 1), "m.py:_b@4");
+        assert_eq!(r.at("u.py", "c", 1), "m.py:c@5");
+        assert_eq!(r.at("u.py", "d", 1), "unresolved glob-import-in-file");
+    }
+
+    #[test]
+    fn several_assignments_give_the_union() {
+        let code = "__all__ = [\"a\"]\nif True:\n    __all__ = [\"c\"]\na = 1\nc = 3\nd = 4\n";
+        let r = run(&[
+            ("m.py", code),
+            ("u.py", "from m import *\nprint(a, c, d)\n"),
+        ]);
+        assert_eq!(r.at("u.py", "a", 1), "m.py:a@4");
+        assert_eq!(r.at("u.py", "c", 1), "m.py:c@5");
+        assert_eq!(r.at("u.py", "d", 1), "unresolved glob-import-in-file");
+    }
+
+    #[test]
+    fn a_list_that_is_not_literal_keeps_the_public_rule() {
+        let code = "__all__ = names()\n_b = 2\nd = 4\n";
+        let r = run(&[("m.py", code), ("u.py", "from m import *\nprint(_b, d)\n")]);
+        assert_eq!(r.at("u.py", "_b", 1), "unresolved glob-import-in-file");
+        assert_eq!(r.at("u.py", "d", 1), "m.py:d@3");
+        let code = "__all__ = [\"a\"] + other\na = 1\nd = 4\n";
+        let r = run(&[("m.py", code), ("u.py", "from m import *\nprint(a, d)\n")]);
+        assert_eq!(r.at("u.py", "d", 1), "m.py:d@3");
+    }
+
+    #[test]
+    fn a_list_with_a_name_that_is_not_a_string_keeps_the_public_rule() {
+        let code = "__all__ = [\"a\", other]\na = 1\nd = 4\n";
+        let r = run(&[("m.py", code), ("u.py", "from m import *\nprint(a, d)\n")]);
+        assert_eq!(r.at("u.py", "d", 1), "m.py:d@4");
+    }
+
+    #[test]
+    fn a_module_without_a_list_brings_its_public_names() {
+        let r = run(&[
+            ("m.py", "a = 1\n_b = 2\n"),
+            ("u.py", "from m import *\nprint(a, _b)\n"),
+        ]);
+        assert_eq!(r.at("u.py", "a", 1), "m.py:a@1");
+        assert_eq!(r.at("u.py", "_b", 1), "unresolved glob-import-in-file");
     }
 }
 
