@@ -6,16 +6,16 @@
 //! manifest problems, the shadowed files, and the repair of the syntax are the ones of
 //! [`PythonPack`], so both engines give one declaration the same symbol.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use scippy_core::{
-    Analysis, DeclKind, Descriptor, Engine, EngineLanguage, ExternalIdentity, InputProblem,
-    LanguagePack, Manifest, NativeAnalysis, NativeInput, NativeOutput, Package, PrepareError,
-    PreparedPack, ProjectModel, ProjectRelativePath, RootMode, Scope, analyze_with_engine,
+    Analysis, DeclKind, Descriptor, Engine, EngineLanguage, ExternalIdentity, HeaderSupertype,
+    HierarchyFailure, InputProblem, LanguagePack, Manifest, NativeAnalysis, NativeInput,
+    NativeOutput, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
+    ProjectRelativePath, Redeclaration, RootMode, Scope, analyze_with_engine,
 };
-use scippy_engine::{Grammar, Grammars, Pack, PackSource};
+use scippy_engine::{Claim, Grammar, Grammars, Pack, PackSource};
 
 use super::{BUILTINS_MODULE, PythonModel, PythonPack, describe, stub_version};
 
@@ -75,7 +75,6 @@ impl LanguagePack for PythonScippyPack {
         Ok(Box::new(Prepared {
             pack: Arc::clone(pack),
             stdlib: PythonModel::stdlib(&stub_version(stub)),
-            builtins: builtin_kinds(stub),
         }))
     }
 }
@@ -98,6 +97,18 @@ impl NativeAnalysis for PythonScippyPack {
         PythonPack.project_model(root, files, manifests)
     }
 
+    fn hierarchy_failure(&self) -> HierarchyFailure {
+        PythonPack.hierarchy_failure()
+    }
+
+    fn redeclaration(&self) -> Redeclaration {
+        PythonPack.redeclaration()
+    }
+
+    fn omitted_supertypes(&self, header: &[HeaderSupertype<'_>]) -> Vec<usize> {
+        PythonPack.omitted_supertypes(header)
+    }
+
     fn input_problems(
         &self,
         root: &Path,
@@ -113,13 +124,20 @@ struct Prepared {
     pack: Arc<Pack>,
     /// The package of the builtins.
     stdlib: Package,
-    /// The classes and the functions of the builtins stub. Any other name is a variable.
-    builtins: BTreeMap<String, DeclKind>,
 }
 
 impl PreparedPack for Prepared {
     fn analyze(&self, input: &NativeInput) -> NativeOutput {
         analyze_with_engine(&self.pack, self, input)
+    }
+
+    /// Every `pyproject.toml` that the engine claims: its search roots come from all of them.
+    fn manifest_files(&self, files: &[ProjectFile]) -> Vec<ProjectRelativePath> {
+        files
+            .iter()
+            .filter(|f| self.pack.claims(&f.path) == Some(Claim::Manifest))
+            .map(|f| f.path.clone())
+            .collect()
     }
 }
 
@@ -128,12 +146,7 @@ impl EngineLanguage for Prepared {
         PythonPack.repair_syntax(source)
     }
 
-    fn builtin_identity(&self, name: &str) -> ExternalIdentity {
-        let kind = self
-            .builtins
-            .get(name)
-            .copied()
-            .unwrap_or(DeclKind::Variable);
+    fn builtin_identity(&self, name: &str, kind: DeclKind) -> ExternalIdentity {
         let module = vec![Descriptor::Namespace(BUILTINS_MODULE.to_owned())];
         let declaration = Scope {
             kind,
@@ -147,25 +160,6 @@ impl EngineLanguage for Prepared {
             display_name: identity.display_name,
         }
     }
-}
-
-/// The kind of each class and function that the builtins stub declares at its top level.
-fn builtin_kinds(stub: &str) -> BTreeMap<String, DeclKind> {
-    let name = |rest: &str| {
-        rest.chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect::<String>()
-    };
-    stub.lines()
-        .filter_map(|line| {
-            if let Some(rest) = line.strip_prefix("class ") {
-                Some((name(rest), DeclKind::Class))
-            } else {
-                line.strip_prefix("def ")
-                    .map(|rest| (name(rest), DeclKind::Function))
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -204,13 +198,5 @@ mod tests {
         let path = ProjectRelativePath::new(name).unwrap();
         let claim = pack().unwrap().claims(&path);
         assert_eq!(claim, Some(scippy_engine::Claim::Manifest));
-    }
-
-    #[test]
-    fn the_builtins_have_the_kind_of_the_stub() {
-        let kinds = builtin_kinds(tree_sitter_stack_graphs_python::STACK_GRAPHS_BUILTINS_SOURCE);
-        assert_eq!(kinds.get("str"), Some(&DeclKind::Class));
-        assert_eq!(kinds.get("len"), Some(&DeclKind::Function));
-        assert_eq!(kinds.get("__name__"), None);
     }
 }

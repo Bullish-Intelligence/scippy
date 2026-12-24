@@ -4,7 +4,7 @@ use super::{Declared, Doc, SCHEME};
 use crate::IndexRequest;
 use crate::emit::SymbolInfo;
 use crate::error::ScippyError;
-use crate::extract::{DeclarationFact, Extractor};
+use crate::extract::{DeclarationFact, Extractor, Facts};
 use crate::identity::{Descriptor, IdentityBuilder, Package};
 use crate::language::{Analysis, ExternalAsset, ProjectModel, Reach};
 use crate::reconcile::DeclarationIndex;
@@ -44,6 +44,29 @@ pub(super) fn anonymous_facts(doc: &Doc) -> Vec<DeclarationFact> {
             extra_anchors: Vec::new(),
             digests: None,
         })
+        .collect()
+}
+
+/// The extent and the scope of each declaration and each nameless node that holds others. The
+/// target policy of the pack reads them to tell where a reference stands.
+pub(super) fn containers(facts: &Facts) -> Vec<((u32, u32), Scope)> {
+    facts
+        .declarations
+        .iter()
+        .filter(|f| f.kind.is_container())
+        .map(|f| {
+            let scope = Scope {
+                kind: f.kind,
+                name: f.name.clone(),
+            };
+            (f.extent, scope)
+        })
+        .chain(
+            facts
+                .scopes
+                .iter()
+                .map(|&extent| (extent, anonymous_scope(extent))),
+        )
         .collect()
 }
 

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Output;
 
 use protobuf::Message;
-use scip::types::{Index, SymbolRole};
+use scip::types::{Index, SymbolRole, occurrence::Typed_range};
 
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -69,8 +69,20 @@ fn occurrences(index: &Index, definitions: bool) -> BTreeSet<(String, Vec<i32>, 
         .iter()
         .flat_map(|d| d.occurrences.iter().map(move |o| (d, o)))
         .filter(|(_, o)| (o.symbol_roles & SymbolRole::Definition as i32 != 0) == definitions)
-        .map(|(d, o)| (d.relative_path.clone(), o.range.clone(), o.symbol.clone()))
+        .map(|(d, o)| (d.relative_path.clone(), range(o), o.symbol.clone()))
         .collect()
+}
+
+/// The range of an occurrence: line, first column, and last column. A range over several lines
+/// has the line and the column of both ends.
+fn range(occurrence: &scip::types::Occurrence) -> Vec<i32> {
+    match &occurrence.typed_range {
+        Some(Typed_range::SingleLineRange(r)) => vec![r.line, r.start_character, r.end_character],
+        Some(Typed_range::MultiLineRange(r)) => {
+            vec![r.start_line, r.start_character, r.end_line, r.end_character]
+        }
+        None => Vec::new(),
+    }
 }
 
 #[test]
@@ -79,9 +91,15 @@ fn both_engines_give_the_same_definitions_and_the_expected_links() {
     project(dir.path());
     let (stack, _) = index(dir.path(), "stack-graphs");
     let (scippy, _) = index(dir.path(), "scippy");
-    let definitions = occurrences(&stack, true);
-    assert!(definitions.len() > 5, "{definitions:?}");
-    assert_eq!(occurrences(&scippy, true), definitions);
+    // Only the Scippy engine keeps the file with the syntax error: its facts stay.
+    let definitions = |index: &Index| -> BTreeSet<_> {
+        occurrences(index, true)
+            .into_iter()
+            .filter(|(path, _, _)| path != "broken.py")
+            .collect()
+    };
+    assert!(definitions(&stack).len() > 5, "{:?}", definitions(&stack));
+    assert_eq!(definitions(&scippy), definitions(&stack));
     // The links: `helper` and `Base` in `app/main.py` name the declarations in `app/base.py`.
     let links = [
         ((3, 0, 8), "scippy python demo 1 app/base/helper()."),

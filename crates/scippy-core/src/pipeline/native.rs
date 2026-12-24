@@ -1,8 +1,10 @@
 //! The native pack path: the pack declares and resolves, the core finishes.
 
-use super::finish::Finisher;
-use super::identities::{assign_identities, identity_builder};
-use super::inputs::{ManifestTexts, manifest_path, read_manifests};
+use super::finish::{
+    Finisher, Hierarchy, is_method, link_overrides, record_inheritance, report_unordered,
+};
+use super::identities::{assign_identities, containers, identity_builder};
+use super::inputs::{ManifestTexts, read_claimed, read_manifests};
 use super::load::{read_source, skip_shadowed};
 use super::{Doc, PackOutput, PackRun, SCHEME};
 use crate::bindings::Place;
@@ -10,8 +12,9 @@ use crate::emit::SymbolInfo;
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
 use crate::identity::IdentityBuilder;
+use crate::inherit::Inheritance;
 use crate::language::{
-    DependencyAlias, NativeAnalysis, NativeDocument, NativeInput, NativeLink, NativeManifest,
+    DependencyAlias, HeaderSupertype, NativeAnalysis, NativeDocument, NativeInput, NativeLink,
     NativeSource, NativeTarget, ReferenceRole, VirtualSymbol,
 };
 use crate::project::ProjectFile;
@@ -21,8 +24,8 @@ use crate::reconcile::{
 use crate::report::IndexReport;
 use crate::stagelog::StageLog;
 use scippy_model::{
-    AnalysisEdge, DeclKind, Diagnostic, InputProblem, LossReason, ProjectRelativePath,
-    ReferenceKind, Scope, Severity, SourceAnchor, Stage, SymbolId,
+    AnalysisEdge, DeclKind, Diagnostic, InputLoss, ProjectRelativePath, ReferenceKind, Scope,
+    Severity, SourceAnchor, Stage, SymbolId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -58,11 +61,23 @@ pub(super) fn index_native_pack(
         .manifest_name()
         .map(|name| read_manifests(manifest_texts, name, shards, aliases))
         .unwrap_or_default();
+    let mut reported: Vec<InputLoss> = Vec::new();
     for problem in problems
         .into_iter()
         .chain(native.input_problems(root, &paths, &manifests))
     {
+        reported.push(problem.loss().clone());
         pack_out.report.lose(problem);
+    }
+    // The manifests that the pack reads. The project model reads the ones of the root and of the
+    // shards: a problem that it reported is not reported twice.
+    let (native_manifests, problems) =
+        read_claimed(manifest_texts, &prepared.manifest_files(all_files));
+    for problem in problems {
+        if !reported.contains(problem.loss()) {
+            reported.push(problem.loss().clone());
+            pack_out.report.lose(problem);
+        }
     }
     let model = native.project_model(root, &paths, &manifests);
     // Read the files that the pack accepts.
@@ -79,30 +94,13 @@ pub(super) fn index_native_pack(
         }
     }
     stages.add("read_sources", mark);
-    let name = native.manifest_name().unwrap_or_default();
-    let mut native_manifests = Vec::with_capacity(manifests.len());
-    for manifest in &manifests {
-        let path = manifest_path(name, &manifest.folder);
-        match ProjectRelativePath::new(&path) {
-            Ok(path) => native_manifests.push(NativeManifest {
-                path,
-                text: &manifest.text,
-            }),
-            Err(error) => pack_out.report.lose(InputProblem::at(
-                Severity::Warning,
-                Stage::Discover,
-                LossReason::InvalidPath,
-                &path,
-                format!("ignored: the manifest has no valid path: {error}"),
-            )),
-        }
-    }
     let mark = stages.start();
     let mut output = prepared.analyze(&NativeInput {
         root,
         files: all_files,
         sources: &sources,
         manifests: &native_manifests,
+        reported: &reported,
     });
     stages.add("analyze", mark);
     pack_out.report.losses.extend(output.take_losses());
@@ -156,12 +154,42 @@ pub(super) fn index_native_pack(
 
     // Stage E: reconcile. Stage G: build the documents.
     let mark = stages.start();
-    let mut finisher = Finisher::new(pack.scip_language().to_string(), true, &externals);
+    let mut finisher = Finisher::new(pack.scip_language().to_string(), &externals);
+    let omitted = |header: &[HeaderSupertype<'_>]| native.omitted_supertypes(header);
+    let hierarchy = Hierarchy {
+        redeclaration: native.redeclaration(),
+        omitted: &omitted,
+    };
+    let mut inheritance = Inheritance::new(native.hierarchy_failure());
+    // The position in `out` of the document that defines each method, and the file and the name
+    // span of each class.
+    let mut method_documents: BTreeMap<SymbolId, usize> = BTreeMap::new();
+    let mut class_sites: BTreeMap<SymbolId, (String, (u32, u32))> = BTreeMap::new();
     let mut out = Vec::new();
     let mut stubs = Vec::new();
     for (doc, native_doc) in docs {
-        let targeting = Targeting::new(&*model, Vec::new());
+        let targeting = Targeting::new(&*model, containers(&doc.facts));
         let reconciled = reconcile_native(&index, &virtual_anchors, native_doc, &targeting);
+        record_inheritance(
+            &doc,
+            &reconciled,
+            &hierarchy,
+            &mut inheritance,
+            &mut pack_out.capture,
+        );
+        if !native_doc.stub {
+            for d in doc.declared.iter().filter(|d| is_method(d)) {
+                method_documents.insert(d.symbol.clone(), out.len());
+            }
+            for d in doc.declared.iter().filter(|d| d.fact.kind.is_class_like()) {
+                class_sites.entry(d.symbol.clone()).or_insert_with(|| {
+                    (
+                        doc.path.as_str().to_owned(),
+                        (d.fact.anchor.start_byte, d.fact.anchor.end_byte),
+                    )
+                });
+            }
+        }
         finisher.account(request, &mut pack_out, &doc, &reconciled);
         let built = finisher.build(doc, &reconciled, native_doc.stub);
         if native_doc.stub {
@@ -170,6 +198,8 @@ pub(super) fn index_native_pack(
             out.push(built);
         }
     }
+    report_unordered(&inheritance, &class_sites, &mut pack_out.report);
+    link_overrides(&inheritance, &method_documents, &mut out);
     stages.add("reconcile_build", mark);
     stages.print(&format!("native-{}", pack.id()));
     pack_out.documents = out;
@@ -207,7 +237,7 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
             summary: d.extent.unwrap_or(d.span),
             body: d.body,
             extra_anchors: Vec::new(),
-            digests: None,
+            digests: d.digests.clone(),
         });
         if d.of_module {
             facts.module_aliases.push(d.span);
@@ -220,6 +250,25 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
         .map(|r| r.span)
         .collect();
     facts.reads.sort_unstable();
+    facts.imports = native_doc
+        .references
+        .iter()
+        .filter(|r| r.role == ReferenceRole::Import)
+        .map(|r| r.span)
+        .collect();
+    facts.imports.sort_unstable();
+    let mut supertypes: Vec<_> = native_doc
+        .references
+        .iter()
+        .filter_map(|r| r.supertype.map(|s| (r.span, s.has_arguments)))
+        .collect();
+    supertypes.sort_unstable();
+    facts.supertypes = supertypes.iter().map(|(span, _)| *span).collect();
+    facts.supertype_arguments = supertypes
+        .iter()
+        .filter(|(_, arguments)| *arguments)
+        .map(|(span, _)| *span)
+        .collect();
     facts
 }
 
@@ -296,6 +345,14 @@ fn declare_virtual<'a>(
     Ok((externals, virtual_anchors))
 }
 
+/// What the references of a native document at one span give together.
+#[derive(Default)]
+struct Merged {
+    places: BTreeSet<Place>,
+    reason: Option<&'static str>,
+    kind: Option<ReferenceKind>,
+}
+
 /// Decide the outcome of each reference of a native document. The targets of the pack are the
 /// candidates. The core joins each target to a declaration by document and span.
 ///
@@ -306,16 +363,22 @@ fn reconcile_native(
     native_doc: &NativeDocument,
     targeting: &Targeting,
 ) -> Vec<Reconciled> {
-    // The targets of one reference location, and whether the pack says a target file is skipped.
-    let mut merged: BTreeMap<SourceAnchor, (BTreeSet<Place>, bool)> = BTreeMap::new();
+    // The targets of one reference location, the reason that the pack gives when it has none, and
+    // the kind of the reference.
+    let mut merged: BTreeMap<SourceAnchor, Merged> = BTreeMap::new();
     for r in &native_doc.references {
         let reference = SourceAnchor {
             path: native_doc.path.clone(),
             start_byte: r.span.0,
             end_byte: r.span.1,
         };
-        let (places, skipped) = merged.entry(reference).or_default();
-        *skipped |= r.target_skipped;
+        let Merged {
+            places,
+            reason,
+            kind,
+        } = merged.entry(reference).or_default();
+        *reason = reason.or(r.reason);
+        *kind = kind.or(r.kind);
         places.extend(r.targets.iter().filter_map(|target| match target {
             NativeTarget::Declaration(path, span) => Some(Place {
                 anchor: SourceAnchor {
@@ -333,40 +396,52 @@ fn reconcile_native(
     }
     merged
         .into_iter()
-        .map(|(reference, (places, skipped))| {
-            // A native reference has no syntax: it names its target in one way.
-            let kind = ReferenceKind::Plain;
-            let mut joined: Vec<(&Place, &SymbolId)> = places
-                .iter()
-                .filter_map(|place| declarations.get(place).map(|symbol| (place, symbol)))
-                .collect();
-            let refused = targeting.refuse(declarations, &reference, kind, &mut joined, |j| j.0);
-            let project_joined = joined.iter().filter(|(place, _)| !place.external).count();
-            let mut resolution = decide(
-                declarations,
-                &reference,
-                &joined,
-                Evidence {
-                    found: !places.is_empty(),
-                    refused,
-                    joined: project_joined,
-                    bound: None,
-                    nearest: false,
-                },
-            );
-            // A reference to a skipped file has no target. The pack says so, and the reason is
-            // more exact than the missing path.
-            if skipped && resolution.outcome == BindingOutcome::Unresolved(UnresolvedReason::NoPath)
-            {
-                resolution.outcome = BindingOutcome::Unresolved(UnresolvedReason::TargetSkipped);
-            }
-            Reconciled {
+        .map(
+            |(
                 reference,
-                kind,
-                resolution,
-                graph: None,
-            }
-        })
+                Merged {
+                    places,
+                    reason,
+                    kind,
+                },
+            )| {
+                let kind_known = kind.is_some();
+                let kind = kind.unwrap_or(ReferenceKind::Plain);
+                let mut joined: Vec<(&Place, &SymbolId)> = places
+                    .iter()
+                    .filter_map(|place| declarations.get(place).map(|symbol| (place, symbol)))
+                    .collect();
+                let refused =
+                    targeting.refuse(declarations, &reference, kind, &mut joined, |j| j.0);
+                let project_joined = joined.iter().filter(|(place, _)| !place.external).count();
+                let mut resolution = decide(
+                    declarations,
+                    &reference,
+                    &joined,
+                    Evidence {
+                        found: !places.is_empty(),
+                        refused,
+                        joined: project_joined,
+                        bound: None,
+                        nearest: false,
+                    },
+                );
+                // A reference that the pack found no target for has the reason of the pack. It is more
+                // exact than the missing path.
+                if let Some(code) = reason
+                    && resolution.outcome == BindingOutcome::Unresolved(UnresolvedReason::NoPath)
+                {
+                    resolution.outcome = BindingOutcome::Unresolved(UnresolvedReason::Pack(code));
+                }
+                Reconciled {
+                    reference,
+                    kind,
+                    kind_known,
+                    resolution,
+                    graph: None,
+                }
+            },
+        )
         .collect()
 }
 

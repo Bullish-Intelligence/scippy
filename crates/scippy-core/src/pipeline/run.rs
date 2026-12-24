@@ -139,6 +139,7 @@ impl<'a> PreparedWorkspace<'a> {
             &prepared_refs,
             &shards,
             &extra_files,
+            &found.all_files,
         );
         stages.add("support_inputs", mark);
 

@@ -68,8 +68,22 @@ pub(crate) enum UnresolvedReason {
     NotAddressable,
     /// The language pack refused every declaration that the ends joined.
     NotTargetable,
-    /// The reference names a file that the pack skipped. A native pack sets it, not the join.
-    TargetSkipped,
+    /// A native pack found no target and gave its own reason, as a stable code. The join does
+    /// not set it.
+    Pack(&'static str),
+}
+
+impl UnresolvedReason {
+    /// The stable text of the reason.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::NoPath => "no-path",
+            Self::NoDeclaration => "no-declaration",
+            Self::NotAddressable => "not-addressable",
+            Self::NotTargetable => "not-targetable",
+            Self::Pack(code) => code,
+        }
+    }
 }
 
 /// The normalized outcome of one reference location.
@@ -279,6 +293,9 @@ pub(crate) struct Reconciled {
     pub reference: SourceAnchor,
     /// How the reference names its target in the source.
     pub kind: ReferenceKind,
+    /// The pack named the kind, so the snapshot records it. A native pack that does not say
+    /// leaves it false, and `kind` is then `Plain`.
+    pub kind_known: bool,
     pub resolution: Resolution,
     /// The raw ends. `None` for a native reference.
     pub graph: Option<GraphEnds>,
@@ -563,6 +580,7 @@ pub(crate) fn reconcile(
             Reconciled {
                 reference,
                 kind,
+                kind_known: true,
                 resolution,
                 graph: Some(GraphEnds {
                     ends: groups.len(),

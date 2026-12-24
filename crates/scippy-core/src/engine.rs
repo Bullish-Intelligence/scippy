@@ -12,7 +12,7 @@
 //! | ambiguous | the name spans of the sites of every candidate |
 //! | module | the span `(0, 0)` of its document |
 //! | builtin | the virtual symbol of the name |
-//! | unresolved | none |
+//! | unresolved | none, and the reason of the engine |
 //!
 //! The adapter drops no input. A loss of the engine goes through [`NativeOutput::lose`].
 
@@ -21,12 +21,15 @@ use std::sync::Arc;
 
 use scippy_engine::{DefId, FileId, Inventory, LinkedFacts, Outcome, Pack, RawFile, Span, Target};
 use scippy_model::{
-    Diagnostic, InputProblem, LossReason, LossScope, ProjectRelativePath, Severity, Stage,
+    DeclKind, Diagnostic, InputProblem, LossReason, LossScope, ProjectRelativePath, Role, Severity,
+    Stage,
 };
 
+use crate::extract::BodyDigests;
 use crate::language::{
     ExternalIdentity, NativeDeclaration, NativeDocument, NativeInput, NativeOutput,
-    NativeReference, NativeTarget, REPAIRED_SYNTAX, ReferenceRole, VirtualSymbol, keeps_layout,
+    NativeReference, NativeSupertype, NativeTarget, REPAIRED_SYNTAX, ReferenceRole, VirtualSymbol,
+    keeps_layout,
 };
 
 /// What the adapter needs from a language, besides its engine pack.
@@ -34,8 +37,8 @@ pub trait EngineLanguage: Send + Sync {
     /// Repair source text that the grammar rejects but the language accepts, as
     /// [`Analysis::repair_syntax`](crate::Analysis::repair_syntax) does.
     fn repair_syntax(&self, source: &str) -> Option<String>;
-    /// The identity of the symbol of a name that the pack lists as built in.
-    fn builtin_identity(&self, name: &str) -> ExternalIdentity;
+    /// The identity of the symbol of a name that the pack lists as built in, with what it is.
+    fn builtin_identity(&self, name: &str, kind: DeclKind) -> ExternalIdentity;
 }
 
 /// Index the sources and the manifests of `input` with the engine.
@@ -134,8 +137,13 @@ fn translate(
                 of_module: false,
                 whole: Some(span(d.extent)),
                 outline: None,
-                extent: None,
+                extent: Some(span(d.summary)),
                 body: d.body.map(span),
+                digests: d.digests.map(|d| BodyDigests {
+                    sig: d.sig.clone(),
+                    body: d.body.clone(),
+                    body_tokens: d.body_tokens,
+                }),
             })
             .collect();
         let references = linked
@@ -148,12 +156,12 @@ fn translate(
                         sites(linked, entity.sites(), &mut output.diagnostics)
                     }
                     Outcome::Resolved(Target::Module(file)) => vec![module(inventory, *file)],
-                    Outcome::Resolved(Target::Builtin) => {
+                    Outcome::Resolved(Target::Builtin(kind)) => {
                         builtins
                             .entry(site.text.to_owned())
                             .or_insert_with(|| VirtualSymbol {
                                 key: site.text.to_owned(),
-                                identity: language.builtin_identity(site.text),
+                                identity: language.builtin_identity(site.text, *kind),
                             });
                         vec![NativeTarget::Virtual(site.text.to_owned())]
                     }
@@ -168,9 +176,19 @@ fn translate(
                 };
                 NativeReference {
                     span: span(site.span),
-                    role: ReferenceRole::Reference,
+                    role: match site.role {
+                        Role::Import => ReferenceRole::Import,
+                        _ => ReferenceRole::Reference,
+                    },
                     targets,
-                    target_skipped: false,
+                    reason: match one.outcome() {
+                        Outcome::Unresolved(reason) => Some(reason.code()),
+                        _ => None,
+                    },
+                    kind: Some(site.kind),
+                    supertype: site.base.map(|b| NativeSupertype {
+                        has_arguments: b.arguments,
+                    }),
                 }
             })
             .collect();
@@ -200,11 +218,8 @@ fn translate(
             LossScope::Path(path) => Some(path.as_str().to_owned()),
             LossScope::Run => None,
         };
-        // The core read each manifest, and the pack reports a manifest that it cannot use.
-        let manifest = path
-            .as_deref()
-            .is_some_and(|p| input.manifests.iter().any(|m| m.path == p));
-        if manifest && loss.reason == LossReason::ManifestError {
+        // The core reported it already, such as a manifest that the project model cannot use.
+        if input.reported.contains(loss) {
             continue;
         }
         let message = if loss.reason == LossReason::SyntaxError {

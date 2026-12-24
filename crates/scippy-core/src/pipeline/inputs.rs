@@ -1,7 +1,10 @@
 //! The manifests and the support files of a run.
 
-use crate::language::{DependencyAlias, Engine, LanguagePack, Manifest, PreparedPack};
+use crate::language::{
+    DependencyAlias, Engine, LanguagePack, Manifest, NativeManifest, PreparedPack,
+};
 use crate::project::ExtraFile;
+use crate::project::ProjectFile;
 use scippy_model::{AnalysisInput, InputProblem, LossReason, ProjectRelativePath, Severity, Stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -15,7 +18,7 @@ use std::path::Path;
 pub(super) struct ManifestTexts(HashMap<String, std::io::Result<Vec<u8>>>);
 
 /// The virtual path of the manifest `name` of `folder`.
-pub(super) fn manifest_path(name: &str, folder: &str) -> String {
+fn manifest_path(name: &str, folder: &str) -> String {
     if folder.is_empty() {
         name.to_string()
     } else {
@@ -56,8 +59,16 @@ pub(super) fn read_support_inputs(
     prepared: &[&dyn PreparedPack],
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
+    all_files: &[ProjectFile],
 ) -> SupportInputs {
-    hash_inputs(root, languages, prepared, shards, extra_files, true)
+    hash_inputs(
+        root,
+        languages,
+        prepared,
+        shards,
+        extra_files,
+        Some(all_files),
+    )
 }
 
 /// Hash the files that each pack names with [`PreparedPack::support_inputs`], and no manifest.
@@ -70,7 +81,7 @@ pub(super) fn read_pack_inputs(
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
 ) -> Vec<AnalysisInput> {
-    hash_inputs(root, languages, prepared, shards, extra_files, false).inputs
+    hash_inputs(root, languages, prepared, shards, extra_files, None).inputs
 }
 
 fn hash_inputs(
@@ -79,7 +90,7 @@ fn hash_inputs(
     prepared: &[&dyn PreparedPack],
     shards: &[ProjectRelativePath],
     extra_files: &[ExtraFile],
-    with_manifests: bool,
+    manifest_files: Option<&[ProjectFile]>,
 ) -> SupportInputs {
     let real: HashMap<&str, &Path> = extra_files
         .iter()
@@ -97,7 +108,7 @@ fn hash_inputs(
                     Some(Engine::Native(native)) => native.manifest_name(),
                     _ => None,
                 });
-        if let Some(name) = manifest.filter(|_| with_manifests) {
+        if let Some(name) = manifest.filter(|_| manifest_files.is_some()) {
             let folders = std::iter::once("").chain(shards.iter().map(ProjectRelativePath::as_str));
             for folder in folders {
                 let (path, disk) = manifest_location(root, name, folder, &real);
@@ -106,6 +117,15 @@ fn hash_inputs(
                 manifest_paths.insert(path.clone());
                 inputs.insert(path, (outside, disk));
             }
+        }
+        // The manifests that a native pack reads, wherever they lie.
+        for path in manifest_files.map_or_else(Vec::new, |files| prepared.manifest_files(files)) {
+            let disk = real
+                .get(path.as_str())
+                .map_or_else(|| root.join(path.as_str()), |p| p.to_path_buf());
+            let outside = (!disk.starts_with(root)).then(|| disk.to_string_lossy().into_owned());
+            manifest_paths.insert(path.as_str().to_owned());
+            inputs.insert(path.as_str().to_owned(), (outside, disk));
         }
         for file in prepared.support_inputs() {
             let disk = root.join(file);
@@ -186,6 +206,37 @@ pub(super) fn read_manifests(
                 Stage::Discover,
                 LossReason::ManifestError,
                 &virtual_path,
+                format!("ignored: the manifest cannot be read: {e}"),
+            )),
+        }
+    }
+    (manifests, problems)
+}
+
+/// The text of each manifest in `paths`, from the bytes that the hash step read, and a problem
+/// for each one that cannot be used.
+pub(super) fn read_claimed<'a>(
+    texts: &'a ManifestTexts,
+    paths: &[ProjectRelativePath],
+) -> (Vec<NativeManifest<'a>>, Vec<InputProblem>) {
+    let mut manifests = Vec::with_capacity(paths.len());
+    let mut problems = Vec::new();
+    for path in paths {
+        let read = match texts.0.get(path.as_str()) {
+            Some(Ok(bytes)) => std::str::from_utf8(bytes).map_err(|_| invalid_utf8()),
+            Some(Err(e)) => Err(std::io::Error::new(e.kind(), e.to_string())),
+            None => Err(std::io::Error::other("the run did not read it")),
+        };
+        match read {
+            Ok(text) => manifests.push(NativeManifest {
+                path: path.clone(),
+                text,
+            }),
+            Err(e) => problems.push(InputProblem::at(
+                Severity::Warning,
+                Stage::Discover,
+                LossReason::ManifestError,
+                path.as_str(),
                 format!("ignored: the manifest cannot be read: {e}"),
             )),
         }

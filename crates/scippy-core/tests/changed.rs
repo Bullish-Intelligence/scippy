@@ -101,6 +101,7 @@ impl PreparedPack for MovingPrepared {
                     kind: DeclKind::Section,
                     of_module: false,
                     whole: None,
+                    digests: None,
                     outline: None,
                     extent: None,
                     body: None,

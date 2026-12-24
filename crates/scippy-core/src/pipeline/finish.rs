@@ -4,13 +4,13 @@ use super::{Declared, Doc, PackOutput};
 use crate::IndexRequest;
 use crate::emit::{Document, Occurrence, SymbolInfo};
 use crate::inherit::{Inheritance, Selection};
-use crate::language::{Analysis, HeaderSupertype, Redeclaration};
-use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
+use crate::language::{HeaderSupertype, Redeclaration};
+use crate::reconcile::{BindingOutcome, Reconciled};
 use crate::report::{IndexReport, MultiTargetStats};
 use crate::snapshot::{Capture, reference_record};
 use scippy_model::{
-    AnalysisEdge, Bound, DeclKind, LineIndex, LossReason, LostFile, ProjectRelativePath,
-    ReferenceKind, Role, SymbolId,
+    AnalysisEdge, Bound, DeclKind, Diagnostic, LineIndex, LossReason, LostFile,
+    ProjectRelativePath, ReferenceKind, Role, Severity, Stage, SymbolId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -48,11 +48,63 @@ pub(super) fn enclosing_class(declared: &[Declared], start: u32, end: u32) -> Op
 /// its own header.
 type HeaderKey = (SymbolId, Option<(u32, u32)>);
 
+/// What the language says about the classes of a project. A pack of either engine gives it.
+pub(super) struct Hierarchy<'a> {
+    pub redeclaration: Redeclaration,
+    /// The supertypes of a class header that the runtime leaves out of the base list.
+    #[allow(clippy::type_complexity)]
+    pub omitted: &'a dyn Fn(&[HeaderSupertype<'_>]) -> Vec<usize>,
+}
+
+/// A class that has no C3 order gets a diagnostic, and no order: see `HierarchyFailure`.
+/// `sites` holds the file and the name span of each class.
+pub(super) fn report_unordered(
+    inheritance: &Inheritance,
+    sites: &BTreeMap<SymbolId, (String, (u32, u32))>,
+    report: &mut IndexReport,
+) {
+    for class in inheritance.unordered() {
+        let (file, range) = sites.get(&class).map_or((None, None), |(file, range)| {
+            (Some(file.clone()), Some(*range))
+        });
+        report.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            stage: Stage::Reconcile,
+            file,
+            range,
+            code: "hierarchy-inconsistent",
+            message:
+                "no consistent method resolution order: the supertypes of the class conflict, \
+                      or they form a cycle. The index chooses no order, so a member reference that \
+                      needs it keeps its graph target or stays ambiguous"
+                    .to_string(),
+        });
+    }
+}
+
+/// Stage G: an override method implements the method that it shadows. `documents` maps each
+/// method to the position of its document in `out`.
+pub(super) fn link_overrides(
+    inheritance: &Inheritance,
+    documents: &BTreeMap<SymbolId, usize>,
+    out: &mut [Document],
+) {
+    for (method, bases) in inheritance.overrides() {
+        let Some(&at) = documents.get(&method) else {
+            continue;
+        };
+        let symbols = &mut out[at].symbols;
+        if let Ok(i) = symbols.binary_search_by(|s| s.symbol.cmp(&method)) {
+            symbols[i].implements = bases.into_iter().collect();
+        }
+    }
+}
+
 /// Add the supertypes and the methods of the classes of one document.
 pub(super) fn record_inheritance(
     doc: &Doc,
     reconciled: &[Reconciled],
-    analysis: &dyn Analysis,
+    rules: &Hierarchy<'_>,
     inheritance: &mut Inheritance,
     capture: &mut Capture,
 ) {
@@ -92,7 +144,7 @@ pub(super) fn record_inheritance(
     // pack needs to tell what the runtime leaves out. A pack that says `Redeclaration::First`
     // gets one header for each declaration, in source order. Else the headers of the
     // declarations of one symbol join.
-    let first = analysis.redeclaration() == Redeclaration::First;
+    let first = rules.redeclaration == Redeclaration::First;
     let mut headers: BTreeMap<HeaderKey, Vec<(SymbolId, bool)>> = BTreeMap::new();
     for &(start, end) in &doc.facts.supertypes {
         let (Some(class), Some(supertype)) = (
@@ -143,7 +195,7 @@ pub(super) fn record_inheritance(
                 has_arguments: *has_arguments,
             })
             .collect();
-        for index in analysis.omitted_supertypes(&listed) {
+        for index in (rules.omitted)(&listed) {
             if let Some((symbol, _)) = header.get(index) {
                 inheritance.omit_supertype(&class, symbol.clone());
             }
@@ -264,10 +316,7 @@ pub(super) fn count(report: &mut IndexReport, r: &Reconciled) {
         }
         BindingOutcome::Unresolved(reason) => {
             report.references_unresolved += 1;
-            *report
-                .unresolved_reasons
-                .entry(reason_code(*reason))
-                .or_default() += 1;
+            *report.unresolved_reasons.entry(reason.code()).or_default() += 1;
             if multi {
                 stats.unresolved += 1;
             }
@@ -285,16 +334,6 @@ pub(super) fn count(report: &mut IndexReport, r: &Reconciled) {
                 stats.bounded += 1;
             }
         }
-    }
-}
-
-pub(super) fn reason_code(reason: UnresolvedReason) -> &'static str {
-    match reason {
-        UnresolvedReason::NoPath => "no-path",
-        UnresolvedReason::NoDeclaration => "no-declaration",
-        UnresolvedReason::NotAddressable => "not-addressable",
-        UnresolvedReason::NotTargetable => "not-targetable",
-        UnresolvedReason::TargetSkipped => "target-skipped",
     }
 }
 
@@ -318,7 +357,7 @@ pub(super) fn trace_line(lines: &LineIndex, r: &Reconciled) -> String {
                 .collect::<Vec<_>>()
                 .join(" | ")
         ),
-        BindingOutcome::Unresolved(reason) => format!("unresolved\t{}", reason_code(*reason)),
+        BindingOutcome::Unresolved(reason) => format!("unresolved\t{}", reason.code()),
         BindingOutcome::Bounded(bound) => format!("bounded\t{}", bound.code()),
     };
     let joined = &r.resolution;
@@ -346,8 +385,6 @@ pub(super) fn trace_line(lines: &LineIndex, r: &Reconciled) -> String {
 pub(super) struct Finisher<'a> {
     /// The SCIP language of the documents.
     language: String,
-    /// True for a native pack. It changes how the snapshot records a reference.
-    native: bool,
     /// The external symbols that a reference can resolve to.
     externals: &'a BTreeMap<SymbolId, SymbolInfo>,
     /// The external symbols that a reference resolved to.
@@ -355,14 +392,9 @@ pub(super) struct Finisher<'a> {
 }
 
 impl<'a> Finisher<'a> {
-    pub(super) fn new(
-        language: String,
-        native: bool,
-        externals: &'a BTreeMap<SymbolId, SymbolInfo>,
-    ) -> Self {
+    pub(super) fn new(language: String, externals: &'a BTreeMap<SymbolId, SymbolInfo>) -> Self {
         Self {
             language,
-            native,
             externals,
             referenced: BTreeMap::new(),
         }
@@ -378,9 +410,7 @@ impl<'a> Finisher<'a> {
     ) {
         for r in reconciled {
             count(&mut out.report, r);
-            out.capture
-                .references
-                .push(reference_record(r, self.native));
+            out.capture.references.push(reference_record(r));
             if let BindingOutcome::Resolved(symbol) = &r.resolution.outcome
                 && let Some(info) = self.externals.get(symbol)
             {

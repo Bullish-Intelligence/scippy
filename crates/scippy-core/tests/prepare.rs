@@ -160,6 +160,7 @@ impl PreparedPack for Prepared {
                     kind: DeclKind::Section,
                     of_module: false,
                     whole: None,
+                    digests: None,
                     outline: None,
                     extent: None,
                     body: None,

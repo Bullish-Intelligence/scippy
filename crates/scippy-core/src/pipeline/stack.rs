@@ -1,7 +1,10 @@
 //! The stack-graphs pack path: shards, binding engines, reconcile, and identities.
 
-use super::finish::{Finisher, is_method, mark_unions, order_by_mro, record_inheritance};
-use super::identities::{anonymous_scope, assign_identities, declare_external, identity_builder};
+use super::finish::{
+    Finisher, Hierarchy, is_method, link_overrides, mark_unions, order_by_mro, record_inheritance,
+    report_unordered,
+};
+use super::identities::{assign_identities, containers, declare_external, identity_builder};
 use super::inputs::{ManifestTexts, read_manifests};
 use super::load::load_file;
 use super::memory::{MemoryMeter, shard_estimate};
@@ -17,7 +20,7 @@ use crate::error::ScippyError;
 use crate::extract::Extractor;
 use crate::identity::IdentityBuilder;
 use crate::inherit::Inheritance;
-use crate::language::{Analysis, DependencyAlias, LanguagePack, ProjectModel};
+use crate::language::{Analysis, DependencyAlias, HeaderSupertype, LanguagePack, ProjectModel};
 use crate::project::ExtraFile;
 use crate::project::FoundFile;
 use crate::reconcile::{DeclarationIndex, Reconciled, Targeting, reconcile};
@@ -25,8 +28,8 @@ use crate::report::IndexReport;
 use crate::schedule;
 use crate::source::SourceStore;
 use scippy_model::{
-    DeclKind, Diagnostic, InputProblem, LossReason, ProjectRelativePath, Scope, Severity,
-    SourceAnchor, Stage, SymbolId,
+    DeclKind, InputProblem, LossReason, ProjectRelativePath, Scope, Severity, SourceAnchor, Stage,
+    SymbolId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -209,7 +212,12 @@ pub(super) fn index_pack(
     let mut method_documents: BTreeMap<SymbolId, usize> = BTreeMap::new();
     // The file and the name span of each class, for the hierarchy diagnostics.
     let mut class_sites: BTreeMap<SymbolId, (String, (u32, u32))> = BTreeMap::new();
-    let mut finisher = Finisher::new(pack.scip_language().to_string(), false, &externals);
+    let omitted = |header: &[HeaderSupertype<'_>]| analysis.omitted_supertypes(header);
+    let hierarchy = Hierarchy {
+        redeclaration: analysis.redeclaration(),
+        omitted: &omitted,
+    };
+    let mut finisher = Finisher::new(pack.scip_language().to_string(), &externals);
     // The classes of every document must be known before a union can be told from other
     // ambiguity, so the documents wait here between the two loops.
     let mut staged: Vec<(Doc, Vec<Reconciled>)> = Vec::with_capacity(docs.len());
@@ -218,26 +226,7 @@ pub(super) fn index_pack(
         let bindings = by_document.remove(&doc.path).unwrap_or_default();
         let members: HashSet<(u32, u32)> = doc.facts.members.iter().copied().collect();
         let keywords: HashSet<(u32, u32)> = doc.facts.keywords.iter().copied().collect();
-        let containers = doc
-            .facts
-            .declarations
-            .iter()
-            .filter(|f| f.kind.is_container())
-            .map(|f| {
-                let scope = Scope {
-                    kind: f.kind,
-                    name: f.name.clone(),
-                };
-                (f.extent, scope)
-            })
-            .chain(
-                doc.facts
-                    .scopes
-                    .iter()
-                    .map(|&extent| (extent, anonymous_scope(extent))),
-            )
-            .collect();
-        let targeting = Targeting::new(&*model, containers);
+        let targeting = Targeting::new(&*model, containers(&doc.facts));
         stages.add("reconcile_setup", mark);
         let mark = stages.start();
         let reconciled = reconcile(&index, bindings, &members, &keywords, &targeting);
@@ -246,7 +235,7 @@ pub(super) fn index_pack(
         record_inheritance(
             &doc,
             &reconciled,
-            analysis,
+            &hierarchy,
             &mut inheritance,
             &mut pack_out.capture,
         );
@@ -264,26 +253,7 @@ pub(super) fn index_pack(
         staged.push((doc, reconciled));
         stages.add("inheritance_record", mark);
     }
-    // A class that has no C3 order gets a diagnostic, and no order: see `HierarchyFailure`.
-    for class in inheritance.unordered() {
-        let (file, range) = class_sites
-            .get(&class)
-            .map_or((None, None), |(file, range)| {
-                (Some(file.clone()), Some(*range))
-            });
-        pack_out.report.diagnostics.push(Diagnostic {
-            severity: Severity::Warning,
-            stage: Stage::Reconcile,
-            file,
-            range,
-            code: "hierarchy-inconsistent",
-            message:
-                "no consistent method resolution order: the supertypes of the class conflict, \
-                      or they form a cycle. The index chooses no order, so a member reference that \
-                      needs it keeps its graph target or stays ambiguous"
-                    .to_string(),
-        });
-    }
+    report_unordered(&inheritance, &class_sites, &mut pack_out.report);
     for (doc, mut reconciled) in staged {
         let mark = stages.start();
         order_by_mro(&doc, &mut reconciled, &inheritance, &externals);
@@ -299,16 +269,7 @@ pub(super) fn index_pack(
         stages.add("build_document", mark);
     }
     let mark = stages.start();
-    // Stage G: an override method implements the method that it shadows.
-    for (method, bases) in inheritance.overrides() {
-        let Some(&at) = method_documents.get(&method) else {
-            continue;
-        };
-        let symbols = &mut out[at].symbols;
-        if let Ok(i) = symbols.binary_search_by(|s| s.symbol.cmp(&method)) {
-            symbols[i].implements = bases.into_iter().collect();
-        }
-    }
+    link_overrides(&inheritance, &method_documents, &mut out);
     stages.add("overrides", mark);
     stages.print(pack.id());
     pack_out.documents = out;

@@ -118,21 +118,27 @@ impl PreparedPack for FakePrepared {
                         targets: span_of(name)
                             .map(|s| vec![NativeTarget::Declaration(source.path.clone(), s)])
                             .unwrap_or_default(),
-                        target_skipped: false,
+                        reason: None,
+                        kind: None,
+                        supertype: None,
                     }),
                     // `skip <name>`: the pack skipped the target file. It gives no target.
                     (Some("skip"), Some(_)) => references.push(NativeReference {
                         span,
                         role: ReferenceRole::Reference,
                         targets: Vec::new(),
-                        target_skipped: true,
+                        reason: Some("target-skipped"),
+                        kind: None,
+                        supertype: None,
                     }),
                     // `lost <name>`: a target span that no declaration claims.
                     (Some("lost"), Some(_)) => references.push(NativeReference {
                         span,
                         role: ReferenceRole::Reference,
                         targets: vec![NativeTarget::Declaration(source.path.clone(), (500, 501))],
-                        target_skipped: false,
+                        reason: None,
+                        kind: None,
+                        supertype: None,
                     }),
                     // `both <name>`: two targets, a declaration and a file.
                     (Some("both"), Some(name)) => references.push(NativeReference {
@@ -146,7 +152,9 @@ impl PreparedPack for FakePrepared {
                                 (0, 0),
                             )])
                             .collect(),
-                        target_skipped: false,
+                        reason: None,
+                        kind: None,
+                        supertype: None,
                     }),
                     // `deny <name>`: a reference to the declaration `secret` of `b.txt`, which the pack refuses.
                     (Some("deny"), Some(_)) => references.push(NativeReference {
@@ -156,7 +164,9 @@ impl PreparedPack for FakePrepared {
                             ProjectRelativePath::new("b.txt").unwrap(),
                             (0, 11),
                         )],
-                        target_skipped: false,
+                        reason: None,
+                        kind: None,
+                        supertype: None,
                     }),
                     (Some("decl"), Some(name)) => declarations.push(NativeDeclaration {
                         span,
@@ -164,6 +174,7 @@ impl PreparedPack for FakePrepared {
                         kind: DeclKind::Section,
                         of_module: false,
                         whole: None,
+                        digests: None,
                         outline: None,
                         extent: None,
                         body: None,
@@ -189,7 +200,9 @@ impl PreparedPack for FakePrepared {
                                 ReferenceRole::Reference
                             },
                             targets,
-                            target_skipped: false,
+                            reason: None,
+                            kind: None,
+                            supertype: None,
                         });
                     }
                     (Some("tag"), Some(name)) => {
@@ -210,7 +223,9 @@ impl PreparedPack for FakePrepared {
                             span,
                             role: ReferenceRole::Reference,
                             targets: vec![NativeTarget::Virtual(name.to_string())],
-                            target_skipped: false,
+                            reason: None,
+                            kind: None,
+                            supertype: None,
                         });
                     }
                     _ => {}

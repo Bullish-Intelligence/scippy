@@ -61,7 +61,7 @@ pub(crate) struct DeclarationFact {
 /// the tokens. A decorator of a Python function or class is not inside the extent, so it
 /// is in neither digest.
 #[derive(Clone, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode)]
-pub(crate) struct BodyDigests {
+pub struct BodyDigests {
     /// The first 128 bits of the SHA-256 of the signature tokens, as lowercase hex.
     pub sig: String,
     /// The first 128 bits of the SHA-256 of the body tokens, as lowercase hex.

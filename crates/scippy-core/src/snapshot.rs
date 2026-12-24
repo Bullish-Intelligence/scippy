@@ -10,7 +10,7 @@ use scippy_model::{
 
 use crate::emit::SymbolInfo;
 use crate::language::RootMode;
-use crate::reconcile::{BindingOutcome, Reconciled, UnresolvedReason};
+use crate::reconcile::{BindingOutcome, Reconciled};
 use crate::report::IndexReport;
 
 pub(crate) fn symbol_info(s: &SymbolInfo) -> AnalysisSymbol {
@@ -24,9 +24,8 @@ pub(crate) fn symbol_info(s: &SymbolInfo) -> AnalysisSymbol {
     }
 }
 
-/// The record of a reconciled reference. `native` is true for a reference that a native pack
-/// gave.
-pub(crate) fn reference_record(r: &Reconciled, native: bool) -> AnalysisReference {
+/// The record of a reconciled reference.
+pub(crate) fn reference_record(r: &Reconciled) -> AnalysisReference {
     let outcome = match &r.resolution.outcome {
         BindingOutcome::Resolved(s) => ReferenceOutcome::Resolved {
             target: s.as_str().to_owned(),
@@ -42,14 +41,7 @@ pub(crate) fn reference_record(r: &Reconciled, native: bool) -> AnalysisReferenc
             unordered: r.resolution.unordered,
         },
         BindingOutcome::Unresolved(r) => ReferenceOutcome::Unresolved {
-            reason: match r {
-                UnresolvedReason::NoPath => "no-path",
-                UnresolvedReason::NoDeclaration => "no-declaration",
-                UnresolvedReason::NotAddressable => "not-addressable",
-                UnresolvedReason::NotTargetable => "not-targetable",
-                UnresolvedReason::TargetSkipped => "target-skipped",
-            }
-            .to_owned(),
+            reason: r.code().to_owned(),
         },
         BindingOutcome::Bounded(b) => ReferenceOutcome::Bounded { bound: *b },
     };
@@ -58,7 +50,7 @@ pub(crate) fn reference_record(r: &Reconciled, native: bool) -> AnalysisReferenc
         start: r.reference.start_byte,
         end: r.reference.end_byte,
         outcome,
-        kind: (!native).then_some(r.kind),
+        kind: r.kind_known.then_some(r.kind),
     }
 }
 

@@ -20,6 +20,7 @@ use scippy_model::{
 };
 
 use crate::error::PrepareError;
+use crate::extract::BodyDigests;
 use crate::identity::{Descriptor, Package};
 use crate::project::{ExtraFile, InputLimits, ProjectFile};
 
@@ -419,6 +420,13 @@ pub trait PreparedPack: Send + Sync {
         let _ = input;
         NativeOutput::default()
     }
+    /// The manifests among `files` that [`PreparedPack::analyze`] reads, such as every
+    /// `pyproject.toml` of the project. The core reads each one once, hashes it as a support
+    /// input, and gives its text in [`NativeInput::manifests`]. The default is none.
+    fn manifest_files(&self, files: &[ProjectFile]) -> Vec<ProjectRelativePath> {
+        let _ = files;
+        Vec::new()
+    }
 }
 
 /// The prepared form of a pack that has no configuration.
@@ -558,9 +566,12 @@ pub struct NativeInput<'a> {
     pub files: &'a [ProjectFile],
     /// The files that the pack accepts and that the core could read, in walk order.
     pub sources: &'a [NativeSource],
-    /// The manifests that [`NativeAnalysis::manifest_name`] names, in the root and in each shard.
-    /// The core read each one once, and the project model parsed the same text.
+    /// The manifests that [`PreparedPack::manifest_files`] names. The core read each one once and
+    /// hashed it as a support input.
     pub manifests: &'a [NativeManifest<'a>],
+    /// The losses that the core already reported for this run, such as a manifest that the
+    /// project model could not use. The pack reports no loss twice.
+    pub reported: &'a [InputLoss],
 }
 
 /// A manifest that the core read for a native pack.
@@ -576,6 +587,8 @@ pub enum ReferenceRole {
     Reference,
     /// The occurrence reads the content of the target, as an embed does.
     Read,
+    /// The occurrence names an imported symbol, in an import statement.
+    Import,
 }
 
 /// A declaration that a native pack found.
@@ -601,6 +614,8 @@ pub struct NativeDeclaration {
     /// The span of the body of the declaration, in bytes. A section has the text after its
     /// heading line. `None`: the declaration has no body.
     pub body: Option<(u32, u32)>,
+    /// The digests of the declaration. `None`: the declaration has no body.
+    pub digests: Option<BodyDigests>,
 }
 
 /// The target of a native reference.
@@ -622,10 +637,22 @@ pub struct NativeReference {
     pub span: (u32, u32),
     pub role: ReferenceRole,
     pub targets: Vec<NativeTarget>,
-    /// The reference names a file that the pack skipped, such as a note over its size limit.
-    /// The file has no declaration, so `targets` has no entry for it. When no target is left,
-    /// the reference is unresolved with the reason `target-skipped`, not `no-path`.
-    pub target_skipped: bool,
+    /// Why the pack found no target, as the stable code of the reason: `target-skipped` for a
+    /// file that the pack skipped, such as a note over its size limit. The file has no
+    /// declaration, so `targets` has no entry for it. When no target is left, the reference is
+    /// unresolved with this reason, not `no-path`. `None`: the pack gives no reason.
+    pub reason: Option<&'static str>,
+    /// How the reference names its target in the source. `None`: the pack does not say.
+    pub kind: Option<ReferenceKind>,
+    /// The reference names a supertype in the header of a class.
+    pub supertype: Option<NativeSupertype>,
+}
+
+/// A supertype in the header of a class, for [`NativeReference::supertype`].
+#[derive(Clone, Copy, Debug)]
+pub struct NativeSupertype {
+    /// The header entry gives type arguments, such as `Base[T]`.
+    pub has_arguments: bool,
 }
 
 /// A document of a native pack.
@@ -715,6 +742,22 @@ pub trait NativeAnalysis: Send + Sync {
     /// The core reads it in the project root and in each shard. The default is none.
     fn manifest_name(&self) -> Option<&'static str> {
         None
+    }
+    /// What the core does with a class that has no C3 method resolution order, as
+    /// [`Analysis::hierarchy_failure`] says.
+    fn hierarchy_failure(&self) -> HierarchyFailure {
+        HierarchyFailure::Unordered
+    }
+    /// What the core does with two class declarations that have one symbol, as
+    /// [`Analysis::redeclaration`] says.
+    fn redeclaration(&self) -> Redeclaration {
+        Redeclaration::Merge
+    }
+    /// The supertypes that the runtime leaves out of the base list, as
+    /// [`Analysis::omitted_supertypes`] says.
+    fn omitted_supertypes(&self, header: &[HeaderSupertype<'_>]) -> Vec<usize> {
+        let _ = header;
+        Vec::new()
     }
     /// Build the project model for one run, as [`Analysis::project_model`] does. `root` is the
     /// project root. `files` lists every file that the pack owns, also a file that the model

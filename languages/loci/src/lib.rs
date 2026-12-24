@@ -603,6 +603,7 @@ fn build_output(
                 kind,
                 of_module: false,
                 whole: None,
+                digests: None,
                 outline: records.get(&anchor.span).cloned(),
                 extent: sections
                     .get(&anchor.span)
@@ -624,6 +625,7 @@ fn build_output(
                 kind: DeclKind::Alias,
                 of_module: true,
                 whole: None,
+                digests: None,
                 outline: None,
                 extent: None,
                 body: None,
@@ -661,7 +663,9 @@ fn build_output(
                     span: span(record.span),
                     role: ReferenceRole::Reference,
                     targets: vec![NativeTarget::Virtual(key)],
-                    target_skipped: false,
+                    reason: None,
+                    kind: None,
+                    supertype: None,
                 });
                 continue;
             }
@@ -710,7 +714,9 @@ fn build_output(
                                 span: span(target_part),
                                 role,
                                 targets: module(target).into_iter().collect(),
-                                target_skipped: false,
+                                reason: None,
+                                kind: None,
+                                supertype: None,
                             });
                         }
                         link.anchor_span = Some(span(anchor_part));
@@ -718,7 +724,9 @@ fn build_output(
                             span: span(anchor_part),
                             role,
                             targets: vec![NativeTarget::Declaration(p, span(a))],
-                            target_skipped: false,
+                            reason: None,
+                            kind: None,
+                            supertype: None,
                         });
                         output.links.push(link);
                         continue;
@@ -762,7 +770,9 @@ fn build_output(
                     _ => false,
                 };
             references.push(NativeReference {
-                target_skipped,
+                reason: target_skipped.then_some("target-skipped"),
+                kind: None,
+                supertype: None,
                 span: span(record.span),
                 role: if record.embed {
                     ReferenceRole::Read
