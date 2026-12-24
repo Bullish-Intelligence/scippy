@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use scippy_engine::{
-    Grammar, Grammars, Inventory, LinkedFacts, Outcome, Pack, PackError, PackSource, RawFile,
-    Target,
+    Grammar, Grammars, Inventory, LinkedFacts, Listing, Outcome, Pack, PackError, PackSource,
+    RawFile, Target,
 };
 use scippy_model::{DeclKind, ProjectRelativePath, Role};
 
@@ -112,6 +112,14 @@ fn render(linked: &LinkedFacts<'_>, outcome: &Outcome) -> String {
             format!("module {}", linked.inventory().file(*f).path())
         }
         Outcome::Resolved(Target::Builtin(_)) => "builtin".to_owned(),
+        Outcome::Resolved(Target::Outside(o)) => {
+            let listing = match o.listing() {
+                Listing::Listed => "listed",
+                Listing::Unlisted => "unlisted",
+            };
+            let name = o.name().map_or(String::new(), |n| format!(":{n}"));
+            format!("outside {listing} {}{name}", o.path().join("."))
+        }
         Outcome::Ambiguous(c) => format!(
             "ambiguous [{}]",
             c.iter().map(entity).collect::<Vec<_>>().join(" | ")
@@ -596,8 +604,8 @@ mod paths {
     #[test]
     fn a_standard_library_name_is_outside_the_project() {
         let r = run(&[("m.py", "import os\nfrom typing import List\nos.path\n")]);
-        assert_eq!(r.at("m.py", "os", 1), "unresolved external-module");
-        assert_eq!(r.at("m.py", "List", 1), "unresolved external-module");
+        assert_eq!(r.at("m.py", "os", 1), "outside listed os");
+        assert_eq!(r.at("m.py", "List", 1), "outside listed typing:List");
     }
 
     #[test]
@@ -606,13 +614,10 @@ mod paths {
             ("scripts/typing.py", "def helper():\n    pass\n"),
             ("scripts/run.py", "import typing\ntyping.helper()\n"),
         ]);
-        assert_eq!(
-            r.at("scripts/run.py", "typing", 1),
-            "unresolved external-module"
-        );
+        assert_eq!(r.at("scripts/run.py", "typing", 1), "outside listed typing");
         assert_eq!(
             r.at("scripts/run.py", "helper", 1),
-            "unresolved receiver-unknown"
+            "outside listed typing:helper"
         );
     }
 
@@ -676,10 +681,7 @@ mod paths {
             ("pyproject.toml", manifest),
             ("tests/test_a.py", "import app\n"),
         ]);
-        assert_eq!(
-            r.at("tests/test_a.py", "app", 1),
-            "unresolved module-not-found"
-        );
+        assert_eq!(r.at("tests/test_a.py", "app", 1), "outside unlisted app");
     }
 
     #[test]
@@ -811,7 +813,7 @@ mod paths {
         ]);
         assert_eq!(
             r.at("b.py", "nothing_here", 1),
-            "unresolved module-not-found"
+            "outside unlisted nothing_here"
         );
         assert_eq!(r.at("b.py", "missing", 1), "unresolved name-not-in-module");
     }
@@ -1209,7 +1211,7 @@ mod bindings {
             ("ext.py", FALLBACK),
             ("useext.py", "from ext import load\n\nload(2)\n"),
         ]);
-        assert_eq!(r.at("ext.py", "load", 1), "unresolved module-not-found");
+        assert_eq!(r.at("ext.py", "load", 1), "outside unlisted yaml:load");
         assert_eq!(r.at("ext.py", "load", 2), "unresolved partly-outside");
         assert_eq!(r.at("useext.py", "load", 1), "unresolved partly-outside");
         assert_eq!(r.at("useext.py", "load", 2), "unresolved partly-outside");
@@ -2307,6 +2309,170 @@ mod builtin_names {
         ] {
             assert_eq!(kind(name), Some(DeclKind::Class), "{name}");
         }
+    }
+}
+
+/// A name that the code imports from outside the project: the code itself names the target.
+mod outside {
+    use super::*;
+
+    #[test]
+    fn a_name_that_a_from_import_takes_is_outside_in_the_statement_and_at_each_use() {
+        let r = run(&[("m.py", "from yaml import load\nload(1)\n")]);
+        assert_eq!(r.at("m.py", "yaml", 1), "outside unlisted yaml");
+        assert_eq!(r.at("m.py", "load", 1), "outside unlisted yaml:load");
+        assert_eq!(r.at("m.py", "load", 2), "outside unlisted yaml:load");
+        assert_eq!(r.route("m.py", "load", 2), "import");
+    }
+
+    #[test]
+    fn a_module_that_the_pack_lists_is_outside_and_listed() {
+        let r = run(&[(
+            "m.py",
+            "from typing import Optional\nimport json\nOptional\njson.dumps(1)\n",
+        )]);
+        assert_eq!(r.at("m.py", "typing", 1), "outside listed typing");
+        assert_eq!(
+            r.at("m.py", "Optional", 1),
+            "outside listed typing:Optional"
+        );
+        assert_eq!(
+            r.at("m.py", "Optional", 2),
+            "outside listed typing:Optional"
+        );
+        assert_eq!(r.at("m.py", "json", 1), "outside listed json");
+        assert_eq!(r.at("m.py", "json", 2), "outside listed json");
+        assert_eq!(r.at("m.py", "dumps", 1), "outside listed json:dumps");
+    }
+
+    #[test]
+    fn a_plain_import_and_its_first_member_are_outside() {
+        let r = run(&[("m.py", "import yaml\nyaml.safe_load(1)\n")]);
+        assert_eq!(r.at("m.py", "yaml", 1), "outside unlisted yaml");
+        assert_eq!(r.at("m.py", "yaml", 2), "outside unlisted yaml");
+        assert_eq!(
+            r.at("m.py", "safe_load", 1),
+            "outside unlisted yaml:safe_load"
+        );
+    }
+
+    #[test]
+    fn an_alias_names_the_module_and_the_first_member_the_name() {
+        let r = run(&[(
+            "m.py",
+            "import numpy as np\nnp.array(1)\nnp.linalg.norm(2)\n",
+        )]);
+        assert_eq!(r.at("m.py", "np", 2), "outside unlisted numpy");
+        assert_eq!(r.at("m.py", "array", 1), "outside unlisted numpy:array");
+        assert_eq!(r.at("m.py", "linalg", 1), "outside unlisted numpy:linalg");
+    }
+
+    #[test]
+    fn a_member_past_the_first_stays_unresolved() {
+        let r = run(&[(
+            "m.py",
+            "import numpy as np\nnp.linalg.norm(2)\nfrom os import path\npath.join(1)\n",
+        )]);
+        assert_eq!(r.at("m.py", "norm", 1), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "join", 1), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn a_dotted_import_names_each_segment_and_the_code_that_imports_a_path_reads_through_it() {
+        let r = run(&[(
+            "m.py",
+            "import os.path\nimport a.b.c\nos.path.join(1)\na.b.c.f\n",
+        )]);
+        assert_eq!(r.at("m.py", "os", 1), "outside listed os");
+        assert_eq!(r.at("m.py", "path", 1), "outside listed os.path");
+        assert_eq!(r.at("m.py", "a", 1), "outside unlisted a");
+        assert_eq!(r.at("m.py", "b", 1), "outside unlisted a.b");
+        assert_eq!(r.at("m.py", "c", 1), "outside unlisted a.b.c");
+        assert_eq!(r.at("m.py", "path", 2), "outside listed os.path");
+        assert_eq!(r.at("m.py", "join", 1), "outside listed os.path:join");
+        assert_eq!(r.at("m.py", "b", 2), "outside unlisted a.b");
+        assert_eq!(r.at("m.py", "c", 2), "outside unlisted a.b.c");
+        assert_eq!(r.at("m.py", "f", 1), "outside unlisted a.b.c:f");
+    }
+
+    #[test]
+    fn a_name_with_an_outside_import_and_a_project_fallback_keeps_the_old_answer() {
+        let code = "try:\n    from yaml import load\nexcept ImportError:\n    def load(s):\n        return s\nload(1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "load", 2), "unresolved partly-outside");
+    }
+
+    #[test]
+    fn two_different_outside_imports_of_one_name_stay_unresolved() {
+        let code =
+            "try:\n    import ujson as json\nexcept ImportError:\n    import json\njson.dumps(1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "json", 3), "unresolved module-not-found");
+        assert_eq!(r.at("m.py", "dumps", 1), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn two_equal_outside_imports_of_one_name_are_one_outside_name() {
+        let r = run(&[("m.py", "import yaml\nimport yaml\nyaml\n")]);
+        assert_eq!(r.at("m.py", "yaml", 3), "outside unlisted yaml");
+    }
+
+    #[test]
+    fn a_name_that_the_project_holds_as_a_folder_or_a_file_is_not_outside() {
+        let r = run(&[
+            ("deep/data/x.py", "v = 1\n"),
+            ("deep/tool.py", "w = 1\n"),
+            ("m.py", "import data\nimport tool\nfrom data import q\n"),
+        ]);
+        assert_eq!(r.at("m.py", "data", 1), "unresolved module-not-found");
+        assert_eq!(r.at("m.py", "tool", 1), "unresolved module-not-found");
+        assert_eq!(r.at("m.py", "q", 1), "unresolved module-not-found");
+    }
+
+    #[test]
+    fn a_relative_import_is_never_outside() {
+        let r = run(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/a.py", "from .nothing import x\nfrom . import y\n"),
+        ]);
+        assert_eq!(r.at("pkg/a.py", "x", 1), "unresolved module-not-found");
+        assert_eq!(r.at("pkg/a.py", "y", 1), "unresolved name-not-in-module");
+    }
+
+    #[test]
+    fn a_star_import_from_outside_names_nothing() {
+        let r = run(&[("m.py", "from yaml import *\nload(1)\n")]);
+        assert_eq!(r.at("m.py", "load", 1), "unresolved glob-import-in-file");
+    }
+
+    #[test]
+    fn a_base_class_from_outside_is_outside_and_a_base() {
+        let code = "from ext import Base\nclass A(Base): ...\ndef f(a: A):\n    a.m()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "Base", 1), "outside unlisted ext:Base");
+        assert_eq!(r.at("m.py", "Base", 2), "outside unlisted ext:Base");
+        assert_eq!(
+            r.row_of("m.py", "Base", 2).base,
+            Some(("A".to_owned(), 0, false))
+        );
+        assert_eq!(
+            r.at("m.py", "m", 1),
+            "unresolved member-may-be-in-external-base"
+        );
+    }
+
+    #[test]
+    fn an_outside_module_in_a_union_reads_no_member() {
+        let code = "import ext\nclass A:\n    def m(self): ...\nif c:\n    o = ext\nelse:\n    o = A()\no.m()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn an_outside_name_in_an_annotation_is_still_an_outside_type() {
+        let code = "from typing import Optional\nclass A:\n    def m(self): ...\ndef f(x: Optional[A]):\n    x.m()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@3");
     }
 }
 

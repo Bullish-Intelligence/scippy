@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::inventory::{FileId, Inventory};
+use crate::outcome::Listing;
 use crate::roots::{Root, dir_of, join, strip_dir};
 use crate::tables::{PathTable, Step};
 
@@ -19,9 +20,11 @@ pub(crate) enum Located {
     /// A folder of modules with no file of its own. It is a namespace package: a name in it is a
     /// file or a folder below it.
     Folder(String),
-    /// A name that the pack lists as outside the project.
-    External,
-    /// No step finds a file.
+    /// A module that lies outside the project: the pack lists it, or no file and no folder of the
+    /// inventory has its first name.
+    Outside(Listing),
+    /// No step finds a file, and the project holds the first name somewhere. The module can be a
+    /// file that the lookup did not find.
     Missing,
 }
 
@@ -58,7 +61,7 @@ impl<'a> Paths<'a> {
         for step in &self.table.steps {
             let (file, found_folder) = match step {
                 Step::External if self.table.external.contains(first.as_str()) => {
-                    return Located::External;
+                    return Located::Outside(Listing::Listed);
                 }
                 Step::External => (None, None),
                 Step::Roots => (
@@ -79,7 +82,11 @@ impl<'a> Paths<'a> {
             }
             folder = folder.or(found_folder);
         }
-        folder.map_or(Located::Missing, Located::Folder)
+        match folder {
+            Some(dir) => Located::Folder(dir),
+            None if !self.inventory.holds_name(first) => Located::Outside(Listing::Unlisted),
+            None => Located::Missing,
+        }
     }
 
     /// The name `name` inside the folder `dir`: a file, or a folder.
@@ -103,7 +110,8 @@ impl<'a> Paths<'a> {
         self.file_in(&root, &segments)
     }
 
-    fn segments(&self, module: &str) -> Vec<String> {
+    /// The names of a module path.
+    pub fn segments(&self, module: &str) -> Vec<String> {
         module
             .split(self.table.separator.as_str())
             .filter(|s| !s.is_empty())

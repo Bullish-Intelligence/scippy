@@ -103,6 +103,7 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
     order_bindings(&scopes, &mut defs, &drafts.loops);
     summarize(&mut defs, &drafts.decorated);
     digest(tree, text, &mut defs);
+    let imported_paths = imported_paths(&drafts.refs, &drafts.imports);
     let refs = references(drafts.refs, &drafts.ignore, &defs, &drafts.imports);
     let mut index = index_of(&scopes, &defs, &refs);
     index.bases = base_sites(&defs, &drafts.exprs);
@@ -115,6 +116,7 @@ pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
         narrows: drafts.narrows,
         deferred: disjoint(&drafts.deferred),
         exports: export_list(text, &drafts.exports),
+        imported_paths,
         syntax_error: tree.has_error(),
         index,
     }
@@ -387,6 +389,18 @@ fn base_sites(defs: &[Def], exprs: &BTreeMap<Span, Expr>) -> HashMap<Span, BaseS
 
 fn slice(text: &str, span: Span) -> &str {
     &text[span.start as usize..span.end as usize]
+}
+
+/// The module paths of the import statements: the path up to each segment, and the module of
+/// each import.
+fn imported_paths(refs: &[Ref], imports: &[ImportDraft]) -> HashSet<String> {
+    let prefixes = refs.iter().filter_map(|r| match &r.kind {
+        RefKind::PathSegment { prefix } => Some(prefix.clone()),
+        _ => None,
+    });
+    prefixes
+        .chain(imports.iter().map(|i| i.module.clone()))
+        .collect()
 }
 
 /// The references: no declaration site, nothing inside an ignored span, and the name of each

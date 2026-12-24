@@ -6,7 +6,7 @@ use crate::capture::Packing;
 use crate::facts::{LocalDef, RefIndex, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
-use crate::outcome::{DefId, Entity, Outcome, Reason, Route, Target};
+use crate::outcome::{DefId, Entity, Outcome, Outside, Reason, Route, Target};
 use crate::paths::Located;
 use crate::resolver::{Answer, Resolver};
 use crate::span::Span;
@@ -45,7 +45,7 @@ impl Resolver<'_> {
             RefKind::ImportName { binding } => self.import_name(file, *binding),
             RefKind::Qualified { object, .. } => {
                 let object_ty = self.ty_of_expr(file, *object, depth + 1);
-                self.member_of(&object_ty, name, depth)
+                self.member_of(file, &object_ty, name, depth)
             }
         }
     }
@@ -53,7 +53,10 @@ impl Resolver<'_> {
     fn path_segment(&self, file: FileId, prefix: &str) -> Answer {
         match self.locate(file, prefix) {
             Located::File(unit) => Answer::target(Target::Module(unit), Route::Segment),
-            Located::External => Answer::unresolved(Reason::ExternalModule),
+            Located::Outside(listing) => Answer::target(
+                Target::Outside(Outside::new(self.split(prefix), None, listing)),
+                Route::Segment,
+            ),
             Located::Folder(_) => Answer::unresolved(Reason::NamespaceFolder),
             Located::Missing => Answer::unresolved(Reason::ModuleNotFound),
         }
@@ -69,14 +72,18 @@ impl Resolver<'_> {
     }
 
     /// The declarations that a member name denotes on the type of its object.
-    fn member_of(&self, object: &Ty, name: &str, depth: u32) -> Answer {
+    fn member_of(&self, file: FileId, object: &Ty, name: &str, depth: u32) -> Answer {
         if let [Atom::Module(unit)] = object.as_slice() {
             return self.module_member(*unit, name);
+        }
+        if let [Atom::OutsideModule(module)] = object.as_slice() {
+            return self.outside_member(file, module, name);
         }
         if object.contains(&Atom::TooDeep) {
             return Answer::unresolved(Reason::TooDeep);
         }
-        if object.is_empty() || object.contains(&Atom::Unknown) {
+        let unknown = |a: &Atom| matches!(a, Atom::Unknown | Atom::OutsideModule(_));
+        if object.is_empty() || object.iter().any(unknown) {
             return Answer::unresolved(Reason::ReceiverUnknown);
         }
         let mut groups: Vec<Entity> = Vec::new();
@@ -99,10 +106,28 @@ impl Resolver<'_> {
                     }
                 }
                 Atom::Module(_) => return Answer::unresolved(Reason::ModuleInUnion),
-                Atom::Func(..) | Atom::Ext(..) | Atom::None | Atom::Unknown | Atom::TooDeep => {}
+                Atom::Func(..)
+                | Atom::Ext(..)
+                | Atom::None
+                | Atom::Unknown
+                | Atom::TooDeep
+                | Atom::OutsideModule(_) => {}
             }
         }
         self.answer_of(groups, Reason::MemberNotFound, Route::Typed)
+    }
+
+    /// The member of a module that lies outside the project, read from the module itself: a name
+    /// in it, or a module path that the code imports. A member of that name is not followed.
+    fn outside_member(&self, file: FileId, module: &Outside, name: &str) -> Answer {
+        let target = self.imported_module(file, module, name).unwrap_or_else(|| {
+            Outside::new(
+                module.path().to_vec(),
+                Some(name.to_owned()),
+                module.listing(),
+            )
+        });
+        Answer::target(Target::Outside(target), Route::Module)
     }
 
     fn module_member(&self, unit: FileId, name: &str) -> Answer {

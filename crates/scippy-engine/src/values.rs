@@ -6,7 +6,7 @@
 use crate::facts::{Expr, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
-use crate::outcome::{DefId, Outcome, Reason, Target};
+use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::Resolver;
 use crate::span::Span;
 use crate::typing::{
@@ -48,7 +48,7 @@ impl Resolver<'_> {
             Expr::None => vec![Atom::None],
             Expr::Attr { head, member } => {
                 let object = self.ty_of_expr(file, *head, depth + 1);
-                self.member_ty(&object, self.text(file, *member), depth + 1)
+                self.member_ty(file, &object, self.text(file, *member), depth + 1)
             }
             Expr::Call { head } => self.call_ty(file, *head, Calling::Direct, depth + 1),
             Expr::Await { head } => match self.facts(file).exprs.get(head) {
@@ -250,11 +250,14 @@ impl Resolver<'_> {
     }
 
     /// The type of the member `name` of every atom of `object`.
-    pub fn member_ty(&self, object: &Ty, name: &str, depth: u32) -> Ty {
+    pub fn member_ty(&self, file: FileId, object: &Ty, name: &str, depth: u32) -> Ty {
         let mut out = Ty::new();
         for atom in object {
             let member = match atom {
                 Atom::Module(unit) => self.module_member_ty(*unit, name, depth),
+                Atom::OutsideModule(module) => self
+                    .imported_module(file, module, name)
+                    .map_or_else(unknown, |m| vec![Atom::OutsideModule(m)]),
                 Atom::Inst(class, _) | Atom::Class(class) | Atom::Super(class) => {
                     let search = if matches!(atom, Atom::Super(_)) {
                         Search::BasesOnly
@@ -270,6 +273,17 @@ impl Resolver<'_> {
             extend_unique(&mut out, member);
         }
         out
+    }
+
+    /// The module path `module.name` when the code of the file imports it as a module path.
+    pub fn imported_module(&self, file: FileId, module: &Outside, name: &str) -> Option<Outside> {
+        let sep = &self.pack.paths.as_ref()?.separator;
+        let mut path = module.path().to_vec();
+        path.push(name.to_owned());
+        self.facts(file)
+            .imported_paths
+            .contains(&path.join(sep))
+            .then(|| Outside::new(path, None, module.listing()))
     }
 
     fn module_member_ty(&self, unit: FileId, name: &str, depth: u32) -> Ty {

@@ -10,7 +10,7 @@ use scippy_model::DeclKind;
 use crate::capture::{Packing, Receiver};
 use crate::facts::{Binding, Expr, Written};
 use crate::inventory::FileId;
-use crate::outcome::{DefId, Outcome, Reason, Target};
+use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::Resolver;
 use crate::span::Span;
 use crate::tables::Pick;
@@ -36,6 +36,9 @@ pub(crate) enum Atom {
     Unknown,
     /// A search for the type stopped at a depth limit.
     TooDeep,
+    /// A module that lies outside the project. Only a member read from it alone is resolved: in
+    /// a union it says nothing.
+    OutsideModule(Outside),
 }
 
 /// A union of atoms. An empty type says nothing.
@@ -101,7 +104,12 @@ impl Resolver<'_> {
                 self.defs_ty(&sites, depth)
             }
             Outcome::Unresolved(Reason::TooDeep) => too_deep(),
-            Outcome::Resolved(Target::Builtin(_)) | Outcome::Unresolved(_) => unknown(),
+            Outcome::Resolved(Target::Outside(o)) if o.name().is_none() => {
+                vec![Atom::OutsideModule(o.clone())]
+            }
+            Outcome::Resolved(Target::Builtin(_) | Target::Outside(_)) | Outcome::Unresolved(_) => {
+                unknown()
+            }
         }
     }
 
@@ -271,7 +279,7 @@ impl Resolver<'_> {
         }
         let answer = self.plain(file, name, span.start);
         match &answer.outcome {
-            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_)) => {
+            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_) | Target::Outside(_)) => {
                 vec![Atom::Ext(name.to_owned(), Vec::new())]
             }
             Outcome::Resolved(Target::Entity(entity)) if entity.sites().len() == 1 => {
@@ -337,13 +345,13 @@ impl Resolver<'_> {
         let first = segments.next().unwrap_or("");
         let answer = self.plain(file, first, at.start);
         let mut ty = match &answer.outcome {
-            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_)) => {
+            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_) | Target::Outside(_)) => {
                 vec![Atom::Ext(first.to_owned(), Vec::new())]
             }
             other => self.ty_of_outcome(other, depth),
         };
         for segment in segments {
-            ty = self.member_ty(&ty, segment, depth + 1);
+            ty = self.member_ty(file, &ty, segment, depth + 1);
         }
         ty.into_iter().flat_map(instance).collect()
     }

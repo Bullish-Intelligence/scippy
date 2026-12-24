@@ -11,7 +11,7 @@ use scippy_model::Candidates;
 
 use crate::inventory::FileId;
 use crate::order::Linear;
-use crate::outcome::{DefId, Entity, Outcome, Reason, Route, Site, Target};
+use crate::outcome::{DefId, Entity, Outcome, Outside, Reason, Route, Site, Target};
 use crate::pack::Pack;
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::paths::{Located, Paths};
@@ -91,6 +91,13 @@ impl<'a> Resolver<'a> {
         self.paths
             .as_ref()
             .map_or(Located::Missing, |p| p.locate(from, module))
+    }
+
+    /// The names of a module path.
+    pub fn split(&self, module: &str) -> Vec<String> {
+        self.paths
+            .as_ref()
+            .map_or_else(Vec::new, |p| p.segments(module))
     }
 
     pub fn child_of_folder(&self, dir: &str, name: &str) -> Located {
@@ -261,7 +268,11 @@ impl<'a> Resolver<'a> {
         };
         let unit = match self.locate(id.file, &import.module) {
             Located::File(unit) => unit,
-            Located::External => return Outcome::no(Reason::ExternalModule),
+            Located::Outside(listing) => {
+                let path = self.split(&import.module);
+                let outside = Outside::new(path, import.item.clone(), listing);
+                return Outcome::Resolved(Target::Outside(outside));
+            }
             Located::Missing => return Outcome::no(Reason::ModuleNotFound),
             Located::Folder(dir) => return self.in_folder(&dir, import.item.as_deref()),
         };
@@ -285,7 +296,7 @@ impl<'a> Resolver<'a> {
         match self.child_of_folder(dir, item) {
             Located::File(file) => Outcome::module(file),
             Located::Folder(_) => Outcome::no(Reason::NamespaceFolder),
-            Located::External | Located::Missing => Outcome::no(Reason::NameNotInModule),
+            Located::Outside(_) | Located::Missing => Outcome::no(Reason::NameNotInModule),
         }
     }
 
@@ -352,6 +363,8 @@ impl<'a> Resolver<'a> {
 struct Reached {
     sites: Vec<DefId>,
     modules: Vec<FileId>,
+    /// Every outside target is also a failure, as the reason that it counts as.
+    outside: Vec<Outside>,
     failures: Vec<Reason>,
 }
 
@@ -372,6 +385,10 @@ impl Reached {
                     .extend(candidates.iter().flat_map(|e| e.sites().iter().copied()));
             }
             Outcome::Resolved(Target::Builtin(_)) => self.failures.push(Reason::NoBinding),
+            Outcome::Resolved(Target::Outside(outside)) => {
+                self.failures.push(outside.reason());
+                self.outside.push(outside);
+            }
             Outcome::Unresolved(reason) => self.failures.push(reason),
         }
     }
@@ -383,6 +400,13 @@ impl Reached {
         let reached = entities.len() + self.modules.len();
         if let Some(limit) = self.failures.iter().find(|r| **r == Reason::TooDeep) {
             return Settled::Failed(*limit);
+        }
+        if reached == 0 && !self.outside.is_empty() && self.outside.len() == self.failures.len() {
+            self.outside.sort();
+            self.outside.dedup();
+            if let [one] = self.outside.as_slice() {
+                return Settled::Answer(Outcome::Resolved(Target::Outside(one.clone())));
+            }
         }
         match (reached, self.failures.first()) {
             (0, Some(reason)) => Settled::Failed(*reason),

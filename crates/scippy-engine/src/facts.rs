@@ -2,7 +2,7 @@
 //! type layer reads. Only [`crate::assemble`] makes them, so every id and every span in them
 //! belongs to the file that holds them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
@@ -273,6 +273,8 @@ pub struct FileFacts {
     pub(crate) narrows: Vec<Narrow>,
     /// Spans of code that run later than their place in the text says.
     pub(crate) deferred: Vec<Span>,
+    /// The module paths that the code imports: each segment of the path of an import statement.
+    pub(crate) imported_paths: HashSet<String>,
     /// The names that the module lists as its exports, when it lists them in full.
     pub(crate) exports: Option<Vec<String>>,
     pub(crate) syntax_error: bool,

@@ -136,6 +136,14 @@ fn write_tables(linked: &LinkedFacts<'_>, prefix: &Path) -> std::io::Result<()> 
                     inventory.file(*file).path().to_string(),
                     String::new(),
                 ),
+                Outcome::Resolved(Target::Outside(o)) => {
+                    let name = o.name().map_or(String::new(), |n| format!(":{n}"));
+                    (
+                        "outside",
+                        format!("{}{name}", o.path().join(".")),
+                        String::new(),
+                    )
+                }
                 Outcome::Resolved(Target::Builtin(_)) => ("builtin", String::new(), String::new()),
                 Outcome::Ambiguous(c) => {
                     let all: Vec<_> = c.iter().flat_map(|e| e.sites().iter().copied()).collect();

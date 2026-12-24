@@ -80,6 +80,8 @@ pub struct Inventory {
     roots: Roots,
     /// Every folder that holds a file of the inventory, below it or deeper. The project root is one.
     dirs: HashSet<String>,
+    /// The name of every folder and of every file, without its extension, of the inventory.
+    names: HashSet<String>,
     losses: Vec<InputLoss>,
 }
 
@@ -98,6 +100,7 @@ impl Inventory {
             manifests: Vec::new(),
             roots: Roots::default(),
             dirs: HashSet::new(),
+            names: HashSet::new(),
             losses: Vec::new(),
         };
         for file in raw {
@@ -109,6 +112,10 @@ impl Inventory {
 
     fn read_roots(&mut self) {
         for file in &self.files {
+            for part in file.path.as_str().split('/') {
+                self.names
+                    .insert(part.split('.').next().unwrap_or(part).to_owned());
+            }
             let mut dir = dir_of(file.path.as_str());
             while self.dirs.insert(dir.to_owned()) && !dir.is_empty() {
                 dir = dir_of(dir);
@@ -120,6 +127,11 @@ impl Inventory {
         let (roots, losses) = Roots::read(table, &self.manifests, |d| self.dirs.contains(d));
         self.roots = roots;
         self.losses.extend(losses);
+    }
+
+    /// A folder or a file of the inventory has this name.
+    pub(crate) fn holds_name(&self, name: &str) -> bool {
+        self.names.contains(name)
     }
 
     /// A folder that holds a file of the inventory, below it or deeper.

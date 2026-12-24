@@ -44,7 +44,7 @@ pub use complete::{CompleteFacts, Incomplete};
 pub use facts::{FileFacts, LocalDef, RefIndex};
 pub use inventory::{DuplicatePath, FileId, Inventory, RawFile, SourceFile};
 pub use link::{BaseOf, Declaration, LinkedFacts, ReferenceSite};
-pub use outcome::{DefId, Entity, Linked, Outcome, Reason, Route, Target};
+pub use outcome::{DefId, Entity, Linked, Listing, Outcome, Outside, Reason, Route, Target};
 pub use pack::{Claim, Grammars, Pack, PackError, PackSource};
 pub use parsed::{NoTree, Origin, ParsedFile, ParsedFiles};
 pub use span::Span;

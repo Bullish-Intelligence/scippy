@@ -88,6 +88,60 @@ pub enum Target {
     Module(FileId),
     /// A name that the pack lists as built in, with what it is.
     Builtin(DeclKind),
+    /// A module, or a name in a module, that lies outside the project. The code names it in an
+    /// import.
+    Outside(Outside),
+}
+
+/// Whether the pack lists a module that lies outside the project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Listing {
+    /// The pack lists the module: it belongs to the library of the language.
+    Listed,
+    /// The pack does not list the module. No file or folder of the project has its first name.
+    Unlisted,
+}
+
+/// A module that lies outside the project, or a name in it. The code names it in an import. The
+/// engine does not know what the name is, so it does not say.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Outside {
+    path: Vec<String>,
+    name: Option<String>,
+    listing: Listing,
+}
+
+impl Outside {
+    pub(crate) fn new(path: Vec<String>, name: Option<String>, listing: Listing) -> Self {
+        Self {
+            path,
+            name,
+            listing,
+        }
+    }
+
+    /// The names of the module path, from the outer to the inner one.
+    pub fn path(&self) -> &[String] {
+        &self.path
+    }
+
+    /// The name in the module. It is `None` when the target is the module itself.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn listing(&self) -> Listing {
+        self.listing
+    }
+
+    /// The reason that an answer would give where it does not name the target. An outside
+    /// target counts as this reason where it joins other answers.
+    pub(crate) fn reason(&self) -> Reason {
+        match self.listing {
+            Listing::Listed => Reason::ExternalModule,
+            Listing::Unlisted => Reason::ModuleNotFound,
+        }
+    }
 }
 
 /// Why a reference has no target.
