@@ -124,6 +124,9 @@ pub enum Reason {
     NoObject,
     /// A named argument names no parameter that the callee declares.
     KeywordNotAParameter,
+    /// The code does not say what the callee is, or the callee lies outside the project. A named
+    /// argument cannot be matched with a parameter.
+    CalleeUnknown,
     /// A parameter that collects the extra keyword arguments takes the named argument. The
     /// argument has no parameter of its own.
     KeywordCollected,
@@ -152,6 +155,7 @@ impl Reason {
             Self::MemberNotFound => "member-not-found",
             Self::NoObject => "no-object",
             Self::KeywordNotAParameter => "keyword-not-a-parameter",
+            Self::CalleeUnknown => "callee-unknown",
             Self::KeywordCollected => "keyword-collected",
             Self::ImportCycle => "import-cycle",
             Self::TooDeep => "too-deep",

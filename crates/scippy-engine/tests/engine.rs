@@ -1037,6 +1037,24 @@ mod keywords {
     }
 
     #[test]
+    fn a_keyword_to_a_callee_that_is_unknown_says_so() {
+        let code = "import os\nunknown(a=1)\nos.path.join(sep=1)\ndef h(p):\n    p(b=1)\nimport ext\nclass P(ext.Base): ...\nP(z=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "a", 1), "unresolved callee-unknown");
+        assert_eq!(r.at("m.py", "sep", 1), "unresolved callee-unknown");
+        assert_eq!(r.at("m.py", "b", 1), "unresolved callee-unknown");
+        assert_eq!(r.at("m.py", "z", 1), "unresolved callee-unknown");
+    }
+
+    #[test]
+    fn a_keyword_to_a_known_callee_with_no_such_parameter_says_so() {
+        let code = "def f(x):\n    pass\nf(y=1)\nclass C:\n    def __init__(self):\n        pass\nC(z=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "y", 1), "unresolved keyword-not-a-parameter");
+        assert_eq!(r.at("m.py", "z", 1), "unresolved keyword-not-a-parameter");
+    }
+
+    #[test]
     fn a_keyword_of_a_class_call_names_a_parameter_of_the_constructor() {
         let r = run(&[(
             "m.py",
@@ -1056,7 +1074,7 @@ mod keywords {
         let code = "import ext\nclass P(ext.Base):\n    x: int\n    y = 1\nP(x=1, y=2)\n";
         let r = run(&[("m.py", code)]);
         assert_eq!(r.at("m.py", "x", 1), "m.py:x@3");
-        assert_eq!(r.at("m.py", "y", 1), "unresolved keyword-not-a-parameter");
+        assert_eq!(r.at("m.py", "y", 1), "unresolved callee-unknown");
     }
 }
 

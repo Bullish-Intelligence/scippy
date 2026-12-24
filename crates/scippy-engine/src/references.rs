@@ -121,7 +121,12 @@ impl Resolver<'_> {
     fn keyword(&self, file: FileId, name: &str, callee: Span, depth: u32) -> Answer {
         let mut groups: Vec<Entity> = Vec::new();
         let mut limit = None;
-        for atom in self.ty_of_expr(file, callee, depth + 1) {
+        let callee_ty = self.ty_of_expr(file, callee, depth + 1);
+        let known = !callee_ty.is_empty()
+            && callee_ty
+                .iter()
+                .all(|a| matches!(a, Atom::Func(..) | Atom::Class(_)));
+        for atom in callee_ty {
             match atom {
                 Atom::Func(func, _) => match self.parameter_named(func, name) {
                     Parameter::Named(entity) => groups.push(entity),
@@ -138,7 +143,14 @@ impl Resolver<'_> {
         }
         match limit {
             Some(reason) if groups.is_empty() => Answer::unresolved(reason),
-            _ => self.answer_of(groups, Reason::KeywordNotAParameter, Route::Keyword),
+            _ => {
+                let none = if known {
+                    Reason::KeywordNotAParameter
+                } else {
+                    Reason::CalleeUnknown
+                };
+                self.answer_of(groups, none, Route::Keyword)
+            }
         }
     }
 
@@ -183,7 +195,10 @@ impl Resolver<'_> {
         match self.class_members(class, constructor, Search::OwnAndBases, depth + 1) {
             Lookup::Found(found) => self.constructor_keyword(&found, name),
             Lookup::Missing => self.fields_named(class, name, Chain::Known, depth),
-            Lookup::Poison => self.fields_named(class, name, Chain::Open, depth),
+            Lookup::Poison => match self.fields_named(class, name, Chain::Open, depth)? {
+                fields if fields.is_empty() => Err(Reason::CalleeUnknown),
+                fields => Ok(fields),
+            },
             Lookup::NoOrder => Err(Reason::NoClassOrder),
             Lookup::TooDeep => Err(Reason::TooDeep),
         }
