@@ -11,7 +11,7 @@ use scippy_metalayer::{
 };
 
 use index_output::RunOutput;
-use registry::registry;
+use registry::{PythonEngine, registry};
 
 mod cache_choice;
 mod index_output;
@@ -53,6 +53,14 @@ struct IndexArgs {
     /// The SCIP file to write.
     #[arg(long, short, default_value = "index.scip")]
     output: PathBuf,
+    /// The engine that indexes Python. It changes Python only: TypeScript and notes do not
+    /// change. It is there to compare the two engines. With `scippy`, the flags of the Stack
+    /// Graphs path have no effect: `--graph-cache`, `--no-graph-cache`,
+    /// `--graph-cache-max-bytes`, `--no-reuse-unchanged-roots`, `--resolve-threads`,
+    /// `--build-threads`, `--memory-budget`, `--max-work`, `--max-queue-len`, and
+    /// `--max-arena-cells`.
+    #[arg(long, value_enum, default_value_t = PythonEngine::StackGraphs)]
+    engine: PythonEngine,
     /// Skip a file larger than this many bytes. The default is 1 MiB. In a vault, it is the
     /// largest `note_max_bytes`.
     #[arg(long)]
@@ -282,7 +290,7 @@ fn check_paths(args: &IndexArgs, cache: Option<&Path>) -> Result<(), String> {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Languages => {
-            for pack in registry() {
+            for pack in registry(PythonEngine::default()) {
                 println!("{}", pack.id());
             }
             ExitCode::SUCCESS
@@ -302,6 +310,7 @@ fn main() -> ExitCode {
             let IndexArgs {
                 project_root,
                 output,
+                engine,
                 max_file_bytes,
                 max_total_bytes,
                 package_name,
@@ -382,7 +391,8 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let indexed = index_and_publish(&request, &registry(), &strictness, target.as_ref());
+            let indexed =
+                index_and_publish(&request, &registry(engine), &strictness, target.as_ref());
             match indexed {
                 Ok(IndexRun {
                     report,

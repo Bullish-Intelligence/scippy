@@ -98,10 +98,11 @@ pub fn run(args: Args) -> ExitCode {
         let mut new = Vec::new();
         if args.discover {
             let packs: BTreeSet<&str> = files.iter().filter_map(|f| f.pack.as_deref()).collect();
-            let languages: Vec<&dyn LanguagePack> = crate::registry::registry()
-                .into_iter()
-                .filter(|p| packs.contains(p.id()))
-                .collect();
+            let languages: Vec<&dyn LanguagePack> =
+                crate::registry::registry(crate::registry::PythonEngine::default())
+                    .into_iter()
+                    .filter(|p| packs.contains(p.id()))
+                    .collect();
             let request = IndexRequest::new(
                 root.clone(),
                 args.scip.clone().unwrap_or_else(|| args.common.db.clone()),

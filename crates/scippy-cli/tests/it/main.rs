@@ -15,6 +15,7 @@ mod cli;
 mod complete;
 mod conformance;
 mod edges;
+mod engines;
 mod export_projection;
 mod graph_cache;
 mod graph_cache_default;
