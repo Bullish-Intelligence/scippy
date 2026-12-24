@@ -100,10 +100,11 @@ fn both_engines_give_the_same_definitions_and_the_expected_links() {
     };
     assert!(definitions(&stack).len() > 5, "{:?}", definitions(&stack));
     assert_eq!(definitions(&scippy), definitions(&stack));
-    // The links: the imports and the uses of `helper` and `Base` in `app/main.py` name the declarations in `app/base.py`.
+    // The links: the imports and the uses of `helper` and `Base` in `app/main.py` name the
+    // declarations in `app/base.py`.
     let links = [
         ((0, 21, 25), "scippy python demo 1 app/base/Base#"),
-        ((0, 26, 32), "scippy python demo 1 app/base/helper()."),
+        ((0, 27, 33), "scippy python demo 1 app/base/helper()."),
         ((3, 12, 16), "scippy python demo 1 app/base/Base#"),
         ((5, 15, 21), "scippy python demo 1 app/base/helper()."),
     ];

@@ -281,9 +281,7 @@ pub(super) fn count(report: &mut IndexReport, r: &Reconciled) {
     let (ends, shadowed, outside, value_flow_dropped) = graph.map_or((0, 0, 0, 0), |g| {
         (g.ends, g.shadowed, g.outside, g.value_flow_dropped)
     });
-    // A native reference has no raw ends. Its only multi-target fact is a refusal by the project
-    // model: a declaration that the pack named and the model dropped.
-    let multi = ends + shadowed >= 2 || (graph.is_none() && r.resolution.refused > 0);
+    let multi = ends + shadowed >= 2;
     let stats: &mut MultiTargetStats = &mut report.multi_target;
     if multi {
         stats.raw += 1;
