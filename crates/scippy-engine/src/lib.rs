@@ -24,6 +24,7 @@ mod facts;
 mod inventory;
 mod link;
 mod members;
+mod order;
 mod outcome;
 mod pack;
 mod parsed;

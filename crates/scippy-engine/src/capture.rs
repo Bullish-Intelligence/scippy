@@ -96,6 +96,7 @@ enum Capture {
     PathDots,
     Ignore,
     Unbind,
+    NoDefinition,
     Expr(ExprKind),
     ExprHead,
     ExprMember,
@@ -124,7 +125,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 34] = [
+const FIXED: [(&str, Capture); 35] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -152,6 +153,7 @@ const FIXED: [(&str, Capture); 34] = [
     ("path.dots", Capture::PathDots),
     ("ignore", Capture::Ignore),
     ("unbind", Capture::Unbind),
+    ("no-definition", Capture::NoDefinition),
     ("expr.head", Capture::ExprHead),
     ("expr.member", Capture::ExprMember),
     ("expr.arg", Capture::ExprArg),
@@ -215,6 +217,9 @@ pub(crate) enum Rule {
     Ignore(Slot),
     /// A declaration of the name in this scope binds no new name.
     Unbind(Slot),
+    /// The name at this place declares nothing, whatever other patterns say: it reads and
+    /// writes a name that a declaration elsewhere binds.
+    NoDefinition(Slot),
     /// An expression node for the type layer.
     Expr(ExprRule),
     /// A test that shows the type of a name: inside `range`, the name has the type `ty`.
@@ -560,6 +565,7 @@ impl<'q> Shape<'q> {
             },
             Anchor::Ignore => Rule::Ignore(self.required(C::Ignore)?),
             Anchor::Unbind => Rule::Unbind(self.required(C::Unbind)?),
+            Anchor::NoDefinition => Rule::NoDefinition(self.required(C::NoDefinition)?),
             Anchor::Expr(kind) => Rule::Expr(self.expression(kind)?),
             Anchor::Narrow => Rule::Narrow {
                 name: self.required(C::NarrowName)?,
@@ -700,6 +706,7 @@ enum Anchor {
     PathSegment,
     Ignore,
     Unbind,
+    NoDefinition,
     Expr(ExprKind),
     Narrow,
 }
@@ -716,6 +723,7 @@ impl Anchor {
             Capture::PathSegment => Self::PathSegment,
             Capture::Ignore => Self::Ignore,
             Capture::Unbind => Self::Unbind,
+            Capture::NoDefinition => Self::NoDefinition,
             Capture::Expr(kind) => Self::Expr(kind),
             Capture::NarrowName => Self::Narrow,
             _ => return None,

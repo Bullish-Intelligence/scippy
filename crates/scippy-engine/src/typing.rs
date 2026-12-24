@@ -10,7 +10,7 @@ use scippy_model::DeclKind;
 use crate::capture::{Packing, Receiver};
 use crate::facts::{Binding, Expr, Written};
 use crate::inventory::FileId;
-use crate::outcome::{DefId, Outcome, Target};
+use crate::outcome::{DefId, Outcome, Reason, Target};
 use crate::resolver::Resolver;
 use crate::span::Span;
 use crate::tables::Pick;
@@ -34,6 +34,8 @@ pub(crate) enum Atom {
     Super(DefId),
     /// The code does not say.
     Unknown,
+    /// A search for the type stopped at a depth limit.
+    TooDeep,
 }
 
 /// A union of atoms. An empty type says nothing.
@@ -50,6 +52,20 @@ pub(crate) fn extend_unique(into: &mut Ty, atoms: impl IntoIterator<Item = Atom>
 
 pub(crate) fn unknown() -> Ty {
     vec![Atom::Unknown]
+}
+
+pub(crate) fn too_deep() -> Ty {
+    vec![Atom::TooDeep]
+}
+
+/// The type of what an atom with no member or element gives: unknown, or the limit that the
+/// atom already reached.
+pub(crate) fn unknown_after(atom: &Atom) -> Ty {
+    if *atom == Atom::TooDeep {
+        too_deep()
+    } else {
+        unknown()
+    }
 }
 
 /// The arguments that `pick` names.
@@ -84,6 +100,7 @@ impl Resolver<'_> {
                     .collect();
                 self.defs_ty(&sites, depth)
             }
+            Outcome::Unresolved(Reason::TooDeep) => too_deep(),
             Outcome::Resolved(Target::Builtin) | Outcome::Unresolved(_) => unknown(),
         }
     }
@@ -106,7 +123,7 @@ impl Resolver<'_> {
     /// The type of a declaration. A declaration in the middle of its own type is unknown.
     pub fn def_ty(&self, id: DefId, depth: u32) -> Ty {
         if depth > MAX_TYPE_DEPTH {
-            return unknown();
+            return too_deep();
         }
         if let Some(known) = self.memo.borrow().get(&id) {
             return known.clone().unwrap_or_else(unknown);

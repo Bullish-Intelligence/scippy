@@ -56,3 +56,7 @@
 (import_statement name: (aliased_import name: (dotted_name (identifier) @path.segment) @path.module))
 (import_from_statement module_name: (dotted_name (identifier) @path.segment) @path.module)
 (import_from_statement module_name: (relative_import (import_prefix) @path.dots (dotted_name (identifier) @path.segment) @path.module))
+
+; An augmented assignment to a member reads and writes a member that a declaration elsewhere
+; binds. It declares no field.
+(augmented_assignment left: (attribute attribute: (identifier) @no-definition))

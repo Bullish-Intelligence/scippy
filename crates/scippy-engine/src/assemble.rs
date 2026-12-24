@@ -3,7 +3,7 @@
 //! The extractor reports what each match said. This module merges the reports of one name,
 //! places each name in a scope, and drops what the code cancels.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
@@ -26,6 +26,8 @@ pub(crate) struct Drafts {
     pub ignore: Vec<Span>,
     /// A declaration of the name at this span, in its scope, binds no new name.
     pub unbind: Vec<Span>,
+    /// Names at these spans declare nothing.
+    pub undeclared: Vec<Span>,
     pub exprs: BTreeMap<Span, Expr>,
     pub narrows: Vec<Narrow>,
     pub globs: Vec<Glob>,
@@ -59,7 +61,11 @@ pub(crate) struct ImportDraft {
 /// Make the facts of a file of `text`.
 pub(crate) fn assemble(text: &str, drafts: Drafts, tree: &Tree) -> FileFacts {
     let scopes = scopes_of(drafts.scopes, text.len());
-    let mut defs = declared(&scopes, text, merged(drafts.defs));
+    let mut defs = declared(
+        &scopes,
+        text,
+        merged(declarations(drafts.defs, &drafts.undeclared)),
+    );
     defs.extend(drafts.imports.iter().map(|i| imported(&scopes, text, i)));
     defs.sort_by_key(|d| (d.name_span, d.kind().map(|k| k.code())));
     for at in &drafts.unbind {
@@ -122,6 +128,15 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
         open.push(i);
     }
     Scopes(scopes)
+}
+
+/// The drafts of the names that declare something.
+fn declarations(drafts: Vec<DefDraft>, undeclared: &[Span]) -> Vec<DefDraft> {
+    let undeclared: HashSet<Span> = undeclared.iter().copied().collect();
+    drafts
+        .into_iter()
+        .filter(|d| !undeclared.contains(&d.name_span))
+        .collect()
 }
 
 /// One draft for each name and kind. Each query adds the facts that it knows.
@@ -217,39 +232,58 @@ fn slice(text: &str, span: Span) -> &str {
 }
 
 /// The references: no declaration site, nothing inside an ignored span, and the name of each
-/// import as a reference to what it imports.
+/// import as a reference to what it imports. An import that a `global`-like statement cancels
+/// binds nothing, so its name stays a plain reference.
 fn references(
     drafts: Vec<Ref>,
     ignore: &[Span],
     defs: &[Def],
     imports: &[ImportDraft],
 ) -> Vec<Ref> {
-    let sites: std::collections::HashSet<Span> = defs.iter().map(|d| d.name_span).collect();
-    let import_refs: HashMap<Span, Span> = imports
+    let sites: HashMap<Span, LocalDef> = defs
         .iter()
-        .map(|i| (i.item.unwrap_or(i.name_span), i.name_span))
+        .enumerate()
+        .map(|(i, d)| (d.name_span, LocalDef(i as u32)))
         .collect();
+    let import_refs: HashMap<Span, LocalDef> = imports
+        .iter()
+        .filter_map(|i| Some((i.item.unwrap_or(i.name_span), *sites.get(&i.name_span)?)))
+        .collect();
+    let ignored = disjoint(ignore);
     let mut refs: Vec<Ref> = drafts
         .into_iter()
-        .filter(|r| !sites.contains(&r.span))
+        .filter(|r| !sites.contains_key(&r.span) && !import_refs.contains_key(&r.span))
         .filter(|r| {
             let exempt = matches!(r.kind, RefKind::Named { .. } | RefKind::PathSegment { .. });
-            exempt || !ignore.iter().any(|i| i.contains(r.span))
+            exempt || !holds(&ignored, r.span)
         })
-        .filter(|r| !import_refs.contains_key(&r.span))
         .collect();
-    for (span, binding) in import_refs {
-        if let Some(def) = defs.iter().position(|d| d.name_span == binding) {
-            refs.push(Ref {
-                span,
-                kind: RefKind::ImportName {
-                    binding: LocalDef(def as u32),
-                },
-            });
-        }
-    }
+    refs.extend(import_refs.into_iter().map(|(span, binding)| Ref {
+        span,
+        kind: RefKind::ImportName { binding },
+    }));
     refs.sort_by_key(|r| r.span);
     refs
+}
+
+/// The spans, sorted, with the overlapping ones joined.
+fn disjoint(spans: &[Span]) -> Vec<Span> {
+    let mut sorted = spans.to_vec();
+    sorted.sort();
+    let mut out: Vec<Span> = Vec::new();
+    for span in sorted {
+        match out.last_mut() {
+            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
+            _ => out.push(span),
+        }
+    }
+    out
+}
+
+/// One of the disjoint spans holds `span`.
+fn holds(disjoint: &[Span], span: Span) -> bool {
+    let after = disjoint.partition_point(|s| s.start <= span.start);
+    after > 0 && disjoint[after - 1].contains(span)
 }
 
 fn index_of(scopes: &Scopes, defs: &[Def], refs: &[Ref]) -> Index {

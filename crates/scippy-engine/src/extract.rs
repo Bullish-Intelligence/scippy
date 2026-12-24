@@ -86,6 +86,7 @@ impl Collector {
             }
             Rule::Ignore(slot) => self.drafts.ignore.push(m.one(*slot)),
             Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
+            Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Expr(r) => self.expression(r, m, text),
             Rule::Narrow { name, ty, range } => self.drafts.narrows.push(Narrow {
                 name: slice(text, m.one(*name)).to_owned(),

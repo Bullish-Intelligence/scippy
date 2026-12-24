@@ -7,15 +7,18 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::facts::{Binding, FileFacts, LocalDef, Reach, ScopeId};
+use scippy_model::Candidates;
+
 use crate::inventory::FileId;
-use crate::outcome::{DefId, Entity, Outcome, Reason, Route, Target};
+use crate::order::Linear;
+use crate::outcome::{DefId, Entity, Outcome, Reason, Route, Site, Target};
 use crate::pack::Pack;
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::paths::{Located, Paths};
 use crate::span::Span;
 use crate::typing::Ty;
 
-/// How many imports one name follows before the engine calls it a loop.
+/// How many imports one name follows before the engine gives up.
 const MAX_IMPORT_DEPTH: u32 = 6;
 
 /// An outcome and the mechanism that decided it.
@@ -43,14 +46,6 @@ impl Answer {
     pub fn target(target: Target, route: Route) -> Self {
         Self::new(Outcome::Resolved(target), route)
     }
-
-    /// An answer that names the entity with these sites. No site is no binding.
-    pub fn sites(sites: Vec<DefId>, route: Route) -> Self {
-        Outcome::sites(sites).map_or_else(
-            || Self::unresolved(Reason::NoBinding),
-            |o| Self::new(o, route),
-        )
-    }
 }
 
 pub(crate) struct Resolver<'a> {
@@ -58,6 +53,7 @@ pub(crate) struct Resolver<'a> {
     files: &'a [ParsedFile],
     paths: Option<Paths<'a>>,
     pub(crate) memo: RefCell<HashMap<DefId, Option<Ty>>>,
+    pub(crate) orders: RefCell<HashMap<DefId, Linear>>,
 }
 
 impl<'a> Resolver<'a> {
@@ -67,6 +63,7 @@ impl<'a> Resolver<'a> {
             files: &parsed.files,
             paths: Paths::new(parsed.inventory()),
             memo: RefCell::new(HashMap::new()),
+            orders: RefCell::new(HashMap::new()),
         }
     }
 
@@ -132,7 +129,7 @@ impl<'a> Resolver<'a> {
     pub fn plain(&self, file: FileId, name: &str, pos: u32, depth: u32) -> Answer {
         let candidates = self.lexical_candidates(file, name, pos);
         if !candidates.is_empty() {
-            return self.through_bindings(file, &candidates, depth);
+            return self.bindings(file, &candidates, depth);
         }
         if let Some(answer) = self.through_globs(file, name, depth) {
             return answer;
@@ -146,24 +143,55 @@ impl<'a> Resolver<'a> {
         Answer::unresolved(Reason::NoBinding)
     }
 
-    fn through_bindings(&self, file: FileId, candidates: &[LocalDef], depth: u32) -> Answer {
-        let mut sites = Vec::new();
+    /// The entities of these declarations: one for each file, scope, and name.
+    pub fn entities(&self, ids: &[DefId]) -> Vec<Entity> {
+        let sites: Vec<Site<'_>> = ids
+            .iter()
+            .map(|id| Site {
+                id: *id,
+                scope: self.def(*id).scope,
+                name: &self.def(*id).name,
+            })
+            .collect();
+        Entity::group(&sites)
+    }
+
+    /// The answer for entities that a lookup found: none, one, or several that the code does not
+    /// choose between.
+    pub fn answer_of(&self, mut entities: Vec<Entity>, none: Reason, route: Route) -> Answer {
+        entities.sort();
+        entities.dedup();
+        let outcome = match entities.len() {
+            0 => return Answer::unresolved(none),
+            1 => Outcome::Resolved(Target::Entity(entities.remove(0))),
+            _ => match Candidates::new(entities) {
+                Ok(candidates) => Outcome::Ambiguous(candidates),
+                Err(_) => return Answer::unresolved(none),
+            },
+        };
+        Answer::new(outcome, route)
+    }
+
+    /// What the bindings of one name mean. This is the one rule for a name in a file and for a
+    /// name that another file imports. Each binding is followed. When they all reach the
+    /// project, the answer is one entity or an ambiguous answer. When some fail, the answer is
+    /// not certain: a binding that reaches the project does not win over one that does not.
+    pub fn bindings(&self, file: FileId, bindings: &[LocalDef], depth: u32) -> Answer {
+        let mut reached = Reached::default();
         let mut route = Route::Scope;
-        for &local in candidates {
+        for &local in bindings {
             if matches!(self.facts(file).def(local).binding, Binding::Imported(_)) {
                 route = Route::Import;
             }
-            match self.follow(Self::id(file, local), depth) {
-                Outcome::Resolved(Target::Entity(entity)) => {
-                    sites.extend_from_slice(entity.sites())
-                }
-                Outcome::Resolved(Target::Module(unit)) => {
-                    return Answer::target(Target::Module(unit), Route::Module);
-                }
-                other => return Answer::new(other, route),
-            }
+            reached.add(self.follow(Self::id(file, local), depth));
         }
-        Answer::sites(sites, route)
+        match reached.settle(self) {
+            Settled::Answer(Outcome::Resolved(Target::Module(unit))) => {
+                Answer::target(Target::Module(unit), Route::Module)
+            }
+            Settled::Answer(outcome) => Answer::new(outcome, route),
+            Settled::Failed(reason) => Answer::new(Outcome::no(reason), route),
+        }
     }
 
     /// Star imports: the last one that has the name wins. An import from outside stops the search.
@@ -176,7 +204,7 @@ impl<'a> Resolver<'a> {
                 return None;
             };
             match self.top_member(unit, name, depth + 1) {
-                Outcome::Unresolved(_) => {}
+                Outcome::Unresolved(Reason::NameNotInModule) => {}
                 found => return Some(Answer::new(found, Route::Glob)),
             }
         }
@@ -194,11 +222,11 @@ impl<'a> Resolver<'a> {
     /// The declaration itself, or what an import brings.
     pub fn follow(&self, id: DefId, depth: u32) -> Outcome {
         let import = match &self.def(id).binding {
-            Binding::Declared(_) => return Outcome::Resolved(Target::Entity(Entity::of(id))),
+            Binding::Declared(_) => return Outcome::Resolved(Target::Entity(self.entity_of(id))),
             Binding::Imported(import) => import,
         };
         if depth > MAX_IMPORT_DEPTH {
-            return Outcome::no(Reason::ImportCycle);
+            return Outcome::no(Reason::TooDeep);
         }
         let unit = match self.locate(id.file, &import.module) {
             Located::File(unit) => unit,
@@ -209,36 +237,36 @@ impl<'a> Resolver<'a> {
             return Outcome::module(unit);
         };
         match self.top_member(unit, item, depth + 1) {
-            Outcome::Unresolved(_) => self
+            Outcome::Unresolved(Reason::NameNotInModule) => self
                 .child_module(unit, item)
                 .map_or_else(|| Outcome::no(Reason::NameNotInModule), Outcome::module),
             found => found,
         }
     }
 
-    /// A name that the top level of a module binds.
+    fn entity_of(&self, id: DefId) -> Entity {
+        let site = Site {
+            id,
+            scope: self.def(id).scope,
+            name: &self.def(id).name,
+        };
+        Entity::group(&[site]).remove(0)
+    }
+
+    /// A name that the top level of a module binds. The rule is the one of [`Self::bindings`].
     pub fn top_member(&self, unit: FileId, name: &str, depth: u32) -> Outcome {
         let facts = self.facts(unit);
-        let mut sites = Vec::new();
-        let mut module = None;
-        for &local in facts.defs_named(name) {
-            let def = facts.def(local);
-            if def.scope != ScopeId::ROOT || matches!(def.reach, Reach::Member) {
-                continue;
-            }
-            match self.follow(Self::id(unit, local), depth) {
-                Outcome::Resolved(Target::Entity(entity)) => {
-                    sites.extend_from_slice(entity.sites())
-                }
-                Outcome::Resolved(Target::Module(file)) => module = Some(file),
-                _ => {}
-            }
-        }
-        if let Some(found) = Outcome::sites(sites) {
-            return found;
-        }
-        if let Some(file) = module {
-            return Outcome::module(file);
+        let top: Vec<LocalDef> = facts
+            .defs_named(name)
+            .iter()
+            .copied()
+            .filter(|l| {
+                let def = facts.def(*l);
+                def.scope == ScopeId::ROOT && !matches!(def.reach, Reach::Member)
+            })
+            .collect();
+        if !top.is_empty() {
+            return self.bindings(unit, &top, depth).outcome;
         }
         self.glob_member(unit, name, depth)
             .unwrap_or_else(|| Outcome::no(Reason::NameNotInModule))
@@ -246,19 +274,87 @@ impl<'a> Resolver<'a> {
 
     /// A name that a module gets from its star imports.
     fn glob_member(&self, unit: FileId, name: &str, depth: u32) -> Option<Outcome> {
-        if depth > MAX_IMPORT_DEPTH || self.is_private(name) {
+        if self.is_private(name) {
             return None;
+        }
+        if depth > MAX_IMPORT_DEPTH {
+            return Some(Outcome::no(Reason::TooDeep));
         }
         for glob in self.facts(unit).globs.iter().rev() {
             let Located::File(next) = self.locate(unit, &glob.module) else {
                 return None;
             };
             match self.top_member(next, name, depth + 1) {
-                Outcome::Unresolved(_) => {}
+                Outcome::Unresolved(Reason::NameNotInModule) => {}
                 found => return Some(found),
             }
         }
         None
+    }
+}
+
+/// What the bindings of a name reached.
+#[derive(Default)]
+struct Reached {
+    sites: Vec<DefId>,
+    modules: Vec<FileId>,
+    failures: Vec<Reason>,
+}
+
+enum Settled {
+    Answer(Outcome),
+    Failed(Reason),
+}
+
+impl Reached {
+    fn add(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Resolved(Target::Entity(entity)) => {
+                self.sites.extend_from_slice(entity.sites())
+            }
+            Outcome::Resolved(Target::Module(unit)) => self.modules.push(unit),
+            Outcome::Ambiguous(candidates) => {
+                self.sites
+                    .extend(candidates.iter().flat_map(|e| e.sites().iter().copied()));
+            }
+            Outcome::Resolved(Target::Builtin) => self.failures.push(Reason::NoBinding),
+            Outcome::Unresolved(reason) => self.failures.push(reason),
+        }
+    }
+
+    fn settle(mut self, resolver: &Resolver<'_>) -> Settled {
+        self.modules.sort();
+        self.modules.dedup();
+        let entities = resolver.entities(&self.sites);
+        let reached = entities.len() + self.modules.len();
+        if let Some(limit) = self.failures.iter().find(|r| **r == Reason::TooDeep) {
+            return Settled::Failed(*limit);
+        }
+        match (reached, self.failures.first()) {
+            (0, Some(reason)) => Settled::Failed(*reason),
+            (0, None) => Settled::Failed(Reason::NoBinding),
+            (_, Some(_)) => Settled::Failed(Reason::PartlyOutside),
+            (_, None) if !self.modules.is_empty() && !entities.is_empty() => {
+                Settled::Failed(Reason::ConflictingBindings)
+            }
+            (_, None) if self.modules.len() > 1 => Settled::Failed(Reason::ConflictingBindings),
+            (_, None) if self.modules.len() == 1 => {
+                Settled::Answer(Outcome::module(self.modules[0]))
+            }
+            (_, None) => resolver_outcome(entities),
+        }
+    }
+}
+
+fn resolver_outcome(mut entities: Vec<Entity>) -> Settled {
+    entities.sort();
+    entities.dedup();
+    match entities.len() {
+        1 => Settled::Answer(Outcome::Resolved(Target::Entity(entities.remove(0)))),
+        _ => match Candidates::new(entities) {
+            Ok(candidates) => Settled::Answer(Outcome::Ambiguous(candidates)),
+            Err(_) => Settled::Failed(Reason::NoBinding),
+        },
     }
 }
 

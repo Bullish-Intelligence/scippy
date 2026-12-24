@@ -1106,7 +1106,10 @@ mod bindings {
         let r = run(&[
             ("a.py", "def f(x):\n    return x\n"),
             ("b.py", "def f(y):\n    return y\n"),
-            ("t.py", "try:\n    from a import f\nexcept ImportError:\n    from b import f\n\nf(1)\n"),
+            (
+                "t.py",
+                "try:\n    from a import f\nexcept ImportError:\n    from b import f\n\nf(1)\n",
+            ),
         ]);
         assert_eq!(r.at("t.py", "f", 1), "a.py:f@1");
         assert_eq!(r.at("t.py", "f", 2), "b.py:f@1");
@@ -1126,8 +1129,11 @@ mod bindings {
 
     #[test]
     fn a_fallback_beside_an_import_from_outside_is_not_certain() {
-        let r = run(&[("ext.py", FALLBACK), ("useext.py", "from ext import load\n\nload(2)\n")]);
-        assert_eq!(r.at("ext.py", "load", 1), "unresolved external-module");
+        let r = run(&[
+            ("ext.py", FALLBACK),
+            ("useext.py", "from ext import load\n\nload(2)\n"),
+        ]);
+        assert_eq!(r.at("ext.py", "load", 1), "unresolved module-not-found");
         assert_eq!(r.at("ext.py", "load", 2), "unresolved partly-outside");
         assert_eq!(r.at("useext.py", "load", 1), "unresolved partly-outside");
         assert_eq!(r.at("useext.py", "load", 2), "unresolved partly-outside");
@@ -1137,9 +1143,12 @@ mod bindings {
     fn a_module_and_a_declaration_under_one_name_conflict() {
         let r = run(&[
             ("a.py", "x = 1\n"),
-            ("t.py", "try:\n    import a as m\nexcept ImportError:\n    m = 1\nprint(m)\n"),
+            (
+                "t.py",
+                "try:\n    import a as m\nexcept ImportError:\n    m = 1\nprint(m)\n",
+            ),
         ]);
-        assert_eq!(r.at("t.py", "m", 1), "unresolved conflicting-bindings");
+        assert_eq!(r.at("t.py", "m", 2), "unresolved conflicting-bindings");
     }
 }
 
@@ -1174,8 +1183,11 @@ mod class_order {
         let source = pack_source();
         let old = "inconsistent_order = \"no-order\"";
         assert!(source.table.contains(old));
-        let table = source.table.replacen(old, "inconsistent_order = \"depth-first\"", 1);
-        let pack = Arc::new(Pack::load(&PackSource { table, ..source }, &grammars()).expect("loads"));
+        let table = source
+            .table
+            .replacen(old, "inconsistent_order = \"depth-first\"", 1);
+        let pack =
+            Arc::new(Pack::load(&PackSource { table, ..source }, &grammars()).expect("loads"));
         let r = run_with(pack, &[("m.py", INCONSISTENT)]);
         assert_eq!(r.at("m.py", "m", 1), "m.py:m@2");
     }
@@ -1184,7 +1196,10 @@ mod class_order {
     fn a_base_outside_the_project_that_comes_first_may_hold_the_member() {
         let code = "import ext\nclass A:\n    def m(self): ...\nclass P(ext.Base, A): ...\nclass Q(A, ext.Base): ...\ndef g(p: P, q: Q):\n    p.m()\n    q.m()\n";
         let r = run(&[("m.py", code)]);
-        assert_eq!(r.at("m.py", "m", 1), "unresolved member-may-be-in-external-base");
+        assert_eq!(
+            r.at("m.py", "m", 1),
+            "unresolved member-may-be-in-external-base"
+        );
         assert_eq!(r.at("m.py", "m", 2), "m.py:m@3");
     }
 
@@ -1193,7 +1208,10 @@ mod class_order {
         let code = "class A(A):\n    def m(self): ...\n    def n(self): ...\ndef g(a: A):\n    a.m()\n    a.zz()\n";
         let r = run(&[("m.py", code)]);
         assert_eq!(r.at("m.py", "m", 1), "m.py:m@2");
-        assert_eq!(r.at("m.py", "zz", 1), "unresolved member-may-be-in-external-base");
+        assert_eq!(
+            r.at("m.py", "zz", 1),
+            "unresolved member-may-be-in-external-base"
+        );
     }
 }
 
@@ -1258,8 +1276,14 @@ mod limits {
         for i in 1..=12 {
             files.push((format!("m{i}.py"), format!("from m{} import x\n", i - 1)));
         }
-        files.push(("use.py".to_owned(), "from m12 import x\nfrom m2 import x as y\n".to_owned()));
-        let borrowed: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        files.push((
+            "use.py".to_owned(),
+            "from m12 import x\nfrom m2 import x as y\n".to_owned(),
+        ));
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
         let r = run(&borrowed);
         assert_eq!(r.at("use.py", "x", 1), "unresolved too-deep");
         assert_eq!(r.at("use.py", "x", 2), "m0.py:x@1");

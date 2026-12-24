@@ -42,6 +42,25 @@ impl Pick {
     }
 }
 
+/// The order of the base classes. A pack that says nothing gets the C3 order with no fallback.
+fn class_order(
+    order: Option<RawClassOrder>,
+    inconsistent: Option<RawInconsistent>,
+) -> Result<ClassOrder, TableError> {
+    match (order.unwrap_or(RawClassOrder::C3), inconsistent) {
+        (RawClassOrder::C3, None | Some(RawInconsistent::NoOrder)) => {
+            Ok(ClassOrder::Linear(Inconsistent::NoOrder))
+        }
+        (RawClassOrder::C3, Some(RawInconsistent::DepthFirst)) => {
+            Ok(ClassOrder::Linear(Inconsistent::DepthFirst))
+        }
+        (RawClassOrder::DepthFirst, None) => Ok(ClassOrder::DepthFirst),
+        (RawClassOrder::DepthFirst, Some(_)) => {
+            Err(bad("types.inconsistent_order needs class_order = \"c3\""))
+        }
+    }
+}
+
 fn picks(raw: BTreeMap<String, String>) -> Result<BTreeMap<String, Pick>, TableError> {
     raw.into_iter()
         .map(|(name, spec)| match Pick::parse(&spec) {
@@ -69,6 +88,8 @@ pub(crate) struct RawTypes {
     #[serde(default)]
     iter_methods: Vec<String>,
     glob_private: Option<String>,
+    class_order: Option<RawClassOrder>,
+    inconsistent_order: Option<RawInconsistent>,
     #[serde(default)]
     tuples: Vec<String>,
     #[serde(default)]
@@ -78,6 +99,38 @@ pub(crate) struct RawTypes {
     #[serde(default)]
     index: BTreeMap<String, String>,
     packing: Option<RawPacking>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RawClassOrder {
+    C3,
+    DepthFirst,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RawInconsistent {
+    NoOrder,
+    DepthFirst,
+}
+
+/// What the order of the base classes does when no consistent order exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inconsistent {
+    /// The class has no order, and a lookup in it fails.
+    NoOrder,
+    /// The order is the depth-first, left-to-right order, with each class once.
+    DepthFirst,
+}
+
+/// How a class finds a member in its base classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClassOrder {
+    /// The C3 linearization: each class before its bases, and the bases in the order of the list.
+    Linear(Inconsistent),
+    /// The depth-first, left-to-right order, with each class once.
+    DepthFirst,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,7 +152,7 @@ pub(crate) struct PackingNames {
     pub keys: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TypeTable {
     /// The member that builds an instance.
     pub constructor: Option<String>,
@@ -125,6 +178,7 @@ pub(crate) struct TypeTable {
     pub iter_methods: Vec<String>,
     /// A star import skips names that start with this text.
     pub glob_private: Option<String>,
+    pub class_order: ClassOrder,
     pub packing: Option<PackingNames>,
 }
 
@@ -145,6 +199,7 @@ impl TryFrom<RawTypes> for TypeTable {
             enter: raw.enter,
             iter_methods: raw.iter_methods,
             glob_private: raw.glob_private,
+            class_order: class_order(raw.class_order, raw.inconsistent_order)?,
             packing: raw.packing.map(|p| PackingNames {
                 positional: p.positional,
                 keyword: p.keyword,

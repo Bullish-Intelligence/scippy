@@ -128,6 +128,10 @@ enter = ["__enter__", "__aenter__"]
 iter_methods = ["__iter__", "__aiter__"]
 # A star import skips names that start with this text.
 glob_private = "_"
+# The members of a class come from the class and then its bases, in the C3 order. A hierarchy
+# with no consistent order has no order: a lookup in it stays unresolved.
+class_order = "c3"
+inconsistent_order = "no-order"
 tuples = ["tuple", "Tuple"]
 
 # `*args: T` holds a `tuple` of `T`. `**kwargs: T` holds a `dict` from `str` to `T`.

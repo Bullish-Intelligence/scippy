@@ -6,10 +6,12 @@
 use crate::facts::{Expr, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
-use crate::outcome::{DefId, Outcome, Target};
+use crate::outcome::{DefId, Outcome, Reason, Target};
 use crate::resolver::Resolver;
 use crate::span::Span;
-use crate::typing::{Atom, MAX_TYPE_DEPTH, Ty, extend_unique, pick, unknown};
+use crate::typing::{
+    Atom, MAX_TYPE_DEPTH, Ty, extend_unique, pick, too_deep, unknown, unknown_after,
+};
 
 /// A call, and whether the code awaits its result.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,7 +24,7 @@ impl Resolver<'_> {
     /// The type of an expression that the code reads as a value.
     pub fn ty_of_expr(&self, file: FileId, span: Span, depth: u32) -> Ty {
         if depth > MAX_TYPE_DEPTH {
-            return unknown();
+            return too_deep();
         }
         let facts = self.facts(file);
         if let Some(expr) = facts.exprs.get(&span) {
@@ -138,7 +140,7 @@ impl Resolver<'_> {
                 {
                     args[n].clone()
                 }
-                _ => unknown(),
+                other => unknown_after(other),
             };
             extend_unique(&mut out, element);
         }
@@ -157,7 +159,7 @@ impl Resolver<'_> {
                     .get(name)
                     .map_or_else(unknown, |p| pick(args, *p)),
                 Atom::Inst(class, _) => self.iterated_instance(atom, *class, depth),
-                _ => unknown(),
+                other => unknown_after(other),
             };
             extend_unique(&mut out, element);
         }
@@ -167,32 +169,39 @@ impl Resolver<'_> {
     /// An instance that declares an iteration method with a written return type.
     fn iterated_instance(&self, atom: &Atom, class: DefId, depth: u32) -> Ty {
         match self.written_member(class, &self.pack.types.iter_methods, depth) {
-            Some(method) => self.iter_elem(&self.returned_by(method, atom, depth), depth + 1),
-            None => unknown(),
+            Ok(Some(method)) => self.iter_elem(&self.returned_by(method, atom, depth), depth + 1),
+            Ok(None) => unknown(),
+            Err(limit) => limit,
         }
     }
 
     /// The first of the named members that the class declares, when it declares it once and
-    /// writes a return type for it.
-    fn written_member(&self, class: DefId, names: &[String], depth: u32) -> Option<DefId> {
+    /// writes a return type for it. A limit of the class order gives the type of the limit.
+    fn written_member(
+        &self,
+        class: DefId,
+        names: &[String],
+        depth: u32,
+    ) -> Result<Option<DefId>, Ty> {
         for name in names {
-            if let Lookup::Found(found) =
-                self.class_members(class, name, Search::OwnAndBases, depth + 1)
-            {
-                return match found.as_slice() {
-                    [one]
-                        if self
-                            .def(*one)
+            match self.class_members(class, name, Search::OwnAndBases, depth + 1) {
+                Lookup::Found(found) => {
+                    let written = |one: &DefId| {
+                        self.def(*one)
                             .written()
-                            .is_some_and(|w| w.returns.is_some()) =>
-                    {
-                        Some(*one)
-                    }
-                    _ => None,
-                };
+                            .is_some_and(|w| w.returns.is_some())
+                    };
+                    return Ok(match found.as_slice() {
+                        [one] if written(one) => Some(*one),
+                        _ => None,
+                    });
+                }
+                Lookup::TooDeep => return Err(too_deep()),
+                Lookup::NoOrder => return Err(unknown()),
+                Lookup::Poison | Lookup::Missing => {}
             }
         }
-        None
+        Ok(None)
     }
 
     fn returned_by(&self, method: DefId, holder: &Atom, depth: u32) -> Ty {
@@ -214,7 +223,7 @@ impl Resolver<'_> {
                     .index
                     .get(name)
                     .map_or_else(unknown, |p| pick(args, *p)),
-                _ => unknown(),
+                other => unknown_after(other),
             };
             extend_unique(&mut out, element);
         }
@@ -228,11 +237,12 @@ impl Resolver<'_> {
             let entered = match atom {
                 Atom::Inst(class, _) => {
                     match self.written_member(*class, &self.pack.types.enter, depth) {
-                        Some(method) => self.returned_by(method, atom, depth),
-                        None => unknown(),
+                        Ok(Some(method)) => self.returned_by(method, atom, depth),
+                        Ok(None) => unknown(),
+                        Err(limit) => limit,
                     }
                 }
-                _ => unknown(),
+                other => unknown_after(other),
             };
             extend_unique(&mut out, entered);
         }
@@ -255,6 +265,7 @@ impl Resolver<'_> {
                 }
                 Atom::Ext(..) | Atom::None => vec![Atom::Ext(name.to_owned(), Vec::new())],
                 Atom::Func(..) | Atom::Unknown => unknown(),
+                Atom::TooDeep => too_deep(),
             };
             extend_unique(&mut out, member);
         }
@@ -263,7 +274,7 @@ impl Resolver<'_> {
 
     fn module_member_ty(&self, unit: FileId, name: &str, depth: u32) -> Ty {
         match self.top_member(unit, name, 0) {
-            Outcome::Unresolved(_) => self
+            Outcome::Unresolved(Reason::NameNotInModule) => self
                 .child_module(unit, name)
                 .map_or_else(unknown, |child| vec![Atom::Module(child)]),
             found => self.ty_of_outcome(&found, depth),
@@ -278,8 +289,10 @@ impl Resolver<'_> {
         search: Search,
         depth: u32,
     ) -> Ty {
-        let Lookup::Found(found) = self.class_members(class, name, search, depth) else {
-            return unknown();
+        let found = match self.class_members(class, name, search, depth) {
+            Lookup::Found(found) => found,
+            Lookup::TooDeep => return too_deep(),
+            Lookup::Poison | Lookup::Missing | Lookup::NoOrder => return unknown(),
         };
         let mut out = Ty::new();
         for member in found {

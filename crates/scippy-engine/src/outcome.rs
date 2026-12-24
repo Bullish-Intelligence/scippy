@@ -1,8 +1,10 @@
 //! The outcome of a reference: one of three, never a string in place of a type.
 
+use std::collections::BTreeMap;
+
 use scippy_model::Candidates;
 
-use crate::facts::{LocalDef, RefIndex};
+use crate::facts::{LocalDef, RefIndex, ScopeId};
 use crate::inventory::FileId;
 
 /// A declaration of a file of an inventory.
@@ -22,17 +24,55 @@ impl DefId {
     }
 }
 
-/// One entity. The code can declare it at several sites, such as a variable that two branches
-/// assign. It has at least one site, and the sites are in file order and without repeats.
+/// A declaration with what decides whether it belongs to the same entity as another one.
+#[derive(Clone, Copy)]
+pub(crate) struct Site<'a> {
+    pub id: DefId,
+    pub scope: ScopeId,
+    pub name: &'a str,
+}
+
+/// Sites that are not the declarations of one name in one scope of one file.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NotOneEntity;
+
+/// One entity: the declarations of one name in one scope of one file. The code can declare it at
+/// several sites, such as a variable that two branches assign. It has at least one site, and the
+/// sites are in file order and without repeats. Declarations of one name in two files, or in two
+/// scopes, are two entities.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Entity(Vec<DefId>);
 
 impl Entity {
-    /// The entity with these sites, or `None` for no site.
-    pub(crate) fn new(mut sites: Vec<DefId>) -> Option<Self> {
-        sites.sort();
-        sites.dedup();
-        (!sites.is_empty()).then_some(Self(sites))
+    /// The entity with these sites. The constructor refuses no site, and sites that do not
+    /// share a file, a scope, and a name.
+    pub(crate) fn new(sites: &[Site<'_>]) -> Result<Self, NotOneEntity> {
+        let first = sites.first().ok_or(NotOneEntity)?;
+        let alike = |s: &Site<'_>| {
+            s.id.file == first.id.file && s.scope == first.scope && s.name == first.name
+        };
+        if !sites.iter().all(alike) {
+            return Err(NotOneEntity);
+        }
+        let mut ids: Vec<DefId> = sites.iter().map(|s| s.id).collect();
+        ids.sort();
+        ids.dedup();
+        Ok(Self(ids))
+    }
+
+    /// The entities of these sites: one for each file, scope, and name.
+    pub(crate) fn group(sites: &[Site<'_>]) -> Vec<Self> {
+        let mut parts: BTreeMap<(FileId, ScopeId, &str), Vec<Site<'_>>> = BTreeMap::new();
+        for site in sites {
+            parts
+                .entry((site.id.file, site.scope, site.name))
+                .or_default()
+                .push(*site);
+        }
+        parts
+            .values()
+            .filter_map(|part| Self::new(part).ok())
+            .collect()
     }
 
     pub fn sites(&self) -> &[DefId] {
@@ -57,8 +97,13 @@ pub enum Reason {
     NoBinding,
     /// A star import can bind the name, and the engine does not follow it.
     GlobImportInFile,
-    /// The imports of the names form a loop.
-    ImportCycle,
+    /// Some bindings of the name reach the project, and others lie outside it or fail. The
+    /// engine does not present the project binding as the certain answer.
+    PartlyOutside,
+    /// The bindings of the name reach modules, or a module and a declaration, that differ.
+    ConflictingBindings,
+    /// The base classes have no consistent order.
+    NoClassOrder,
     /// The module lies outside the project, and the pack names it.
     ExternalModule,
     /// No step of the lookup finds the module.
@@ -83,7 +128,7 @@ pub enum Reason {
     OwnMemberNotFound,
     /// A member of the holding class that an external base class can hold.
     OwnMemberMayBeInExternalBase,
-    /// The written types chain deeper than the engine follows.
+    /// A chain of written types, imports, or base classes is longer than the engine follows.
     TooDeep,
 }
 
@@ -93,7 +138,9 @@ impl Reason {
         match self {
             Self::NoBinding => "no-binding",
             Self::GlobImportInFile => "glob-import-in-file",
-            Self::ImportCycle => "import-cycle",
+            Self::PartlyOutside => "partly-outside",
+            Self::ConflictingBindings => "conflicting-bindings",
+            Self::NoClassOrder => "no-class-order",
             Self::ExternalModule => "external-module",
             Self::ModuleNotFound => "module-not-found",
             Self::NameNotInModule => "name-not-in-module",
@@ -108,12 +155,6 @@ impl Reason {
             Self::OwnMemberMayBeInExternalBase => "own-member-may-be-in-external-base",
             Self::TooDeep => "too-deep",
         }
-    }
-}
-
-impl Entity {
-    pub(crate) fn of(site: DefId) -> Self {
-        Self(vec![site])
     }
 }
 
@@ -196,9 +237,5 @@ impl Outcome {
 
     pub(crate) fn module(file: FileId) -> Self {
         Self::Resolved(Target::Module(file))
-    }
-
-    pub(crate) fn sites(sites: Vec<DefId>) -> Option<Self> {
-        Entity::new(sites).map(|e| Self::Resolved(Target::Entity(e)))
     }
 }

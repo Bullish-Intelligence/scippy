@@ -3,15 +3,11 @@
 
 use scippy_model::DeclKind;
 
-use crate::facts::{Binding, Expr, ScopeId};
+use crate::facts::{Binding, ScopeId};
 use crate::inventory::FileId;
+use crate::order::{Ancestor, Failure};
 use crate::outcome::DefId;
 use crate::resolver::Resolver;
-use crate::span::Span;
-use crate::typing::Atom;
-
-/// How deep the search climbs through bases.
-const MAX_BASE_DEPTH: u32 = 12;
 
 /// The members of a class by name.
 pub(crate) enum Lookup {
@@ -19,6 +15,10 @@ pub(crate) enum Lookup {
     /// A base outside the project can hold the member.
     Poison,
     Missing,
+    /// The bases of the class have no consistent order.
+    NoOrder,
+    /// The hierarchy is deeper than the engine follows.
+    TooDeep,
 }
 
 /// Where a member search starts.
@@ -64,28 +64,33 @@ impl Resolver<'_> {
         self.class_of_scope(file, scope)
     }
 
+    /// The members called `name` of a class: the first class in the order that declares one.
     pub fn class_members(&self, class: DefId, name: &str, search: Search, depth: u32) -> Lookup {
-        if depth > MAX_BASE_DEPTH {
-            return Lookup::Poison;
-        }
-        if search == Search::OwnAndBases {
-            let own = self.own_members(class, name);
-            if !own.is_empty() {
-                return Lookup::Found(own);
-            }
-        }
-        let bases = self
-            .def(class)
-            .written()
-            .map(|w| w.bases.clone())
-            .unwrap_or_default();
-        for base in bases {
-            match self.through_base(class.file(), base, name, depth) {
-                Lookup::Missing => {}
-                other => return other,
+        let order = match self.class_order(class, depth) {
+            Ok(order) => order,
+            Err(Failure::NoOrder) => return Lookup::NoOrder,
+            Err(Failure::TooDeep) => return Lookup::TooDeep,
+        };
+        let skip = usize::from(search == Search::BasesOnly);
+        for ancestor in order.iter().skip(skip) {
+            match ancestor {
+                Ancestor::Class(c) => {
+                    let own = self.own_members(*c, name);
+                    if !own.is_empty() {
+                        return Lookup::Found(own);
+                    }
+                }
+                Ancestor::Outside(text) if !self.adds_no_members(text) => return Lookup::Poison,
+                Ancestor::Outside(_) => {}
             }
         }
         Lookup::Missing
+    }
+
+    /// A base outside the project is known to add no members that matter.
+    fn adds_no_members(&self, text: &str) -> bool {
+        let last = text.rsplit('.').next().unwrap_or("");
+        self.pack.types.ignore_bases.iter().any(|b| b == last)
     }
 
     /// The declarations of `name` in the body of the class.
@@ -103,28 +108,5 @@ impl Resolver<'_> {
             })
             .map(|l| Self::id(class.file(), *l))
             .collect()
-    }
-
-    fn through_base(&self, file: FileId, base: Span, name: &str, depth: u32) -> Lookup {
-        let head = self.base_head(file, base);
-        let ty = self.ty_of_expr(file, head, depth + 1);
-        if let [Atom::Class(base_class)] = ty.as_slice() {
-            return self.class_members(*base_class, name, Search::OwnAndBases, depth + 1);
-        }
-        // A base that is not a class of the project is fine when it is known to add nothing.
-        let last = self.text(file, head).rsplit('.').next().unwrap_or("");
-        if self.pack.types.ignore_bases.iter().any(|b| b == last) {
-            Lookup::Missing
-        } else {
-            Lookup::Poison
-        }
-    }
-
-    /// `Base[int]` names the class `Base`.
-    fn base_head(&self, file: FileId, base: Span) -> Span {
-        match self.facts(file).exprs.get(&base) {
-            Some(Expr::Index { head, .. }) => *head,
-            _ => base,
-        }
     }
 }
