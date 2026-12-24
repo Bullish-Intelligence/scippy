@@ -478,7 +478,7 @@ impl PythonModel {
     }
 
     /// The model for the Scippy engine: it refuses no declaration of an answer.
-    fn as_given(self) -> Self {
+    fn with_given_targets(self) -> Self {
         Self {
             targets: Targets::AsGiven,
             ..self

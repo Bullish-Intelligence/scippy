@@ -94,7 +94,7 @@ impl NativeAnalysis for PythonScippyPack {
         files: &[ProjectRelativePath],
         manifests: &[Manifest],
     ) -> Box<dyn ProjectModel> {
-        Box::new(PythonModel::new(files, manifests).as_given())
+        Box::new(PythonModel::new(files, manifests).with_given_targets())
     }
 
     fn hierarchy_failure(&self) -> HierarchyFailure {
