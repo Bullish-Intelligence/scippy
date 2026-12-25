@@ -2612,6 +2612,20 @@ mod narrowing_after_assert {
     }
 
     #[test]
+    fn a_test_of_a_base_class_does_not_make_the_declared_subclass_more_general() {
+        let code = "class Base:\n    def m(self): ...\nclass Sub(Base):\n    def m(self): ...\ndef get() -> Sub: ...\ndef f():\n    x = get()\n    assert isinstance(x, Base)\n    x.m()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@4");
+    }
+
+    #[test]
+    fn a_test_of_a_subclass_makes_the_declared_class_more_specific() {
+        let code = "class Base:\n    def m(self): ...\nclass Sub(Base):\n    def m(self): ...\ndef get() -> Base: ...\ndef f():\n    x = get()\n    assert isinstance(x, Sub)\n    x.m()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@4");
+    }
+
+    #[test]
     fn an_assert_in_a_module_narrows_the_rest_of_the_module() {
         let code = format!("{CLASSES}x = get()\nassert isinstance(x, Sub)\nx.only_sub()\n");
         let r = run(&[("m.py", &code)]);

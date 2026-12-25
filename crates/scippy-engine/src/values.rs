@@ -6,6 +6,7 @@
 use crate::facts::{Def, Expr, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
+use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{Resolver, in_own_value};
 use crate::span::{Span, containing};
@@ -72,14 +73,42 @@ impl Resolver<'_> {
             .filter(|n| n.name == name && n.range.contains(span))
             .filter(|n| !self.bound_again(file, name, n.range, span))
             .min_by_key(|n| n.range.len());
-        if let Some(narrow) = narrowed {
-            return self.ty_of_annotation(file, narrow.ty, None, depth + 1);
+        let declared = self.declared_ty(file, name, span, depth);
+        match narrowed {
+            Some(narrow) => {
+                let tested = self.ty_of_annotation(file, narrow.ty, None, depth + 1);
+                self.narrowed_ty(declared, tested, depth)
+            }
+            None => declared,
         }
-        let answer = self.plain(file, name, span.start);
-        match answer.outcome {
+    }
+
+    /// The type of the declarations that bind the name where the code at `span` reads it.
+    fn declared_ty(&self, file: FileId, name: &str, span: Span, depth: u32) -> Ty {
+        match self.plain(file, name, span.start).outcome {
             Outcome::Resolved(Target::Builtin(_)) => vec![Atom::Ext(name.to_owned(), Vec::new())],
             other => self.ty_of_outcome(&other, depth),
         }
+    }
+
+    /// The type of a name that a test narrows. A declared class that is the tested class or one
+    /// of its subclasses stays: the test cannot make the name more general. Any other test gives
+    /// the tested type.
+    fn narrowed_ty(&self, declared: Ty, tested: Ty, depth: u32) -> Ty {
+        let within = |d: &Atom| {
+            let (Atom::Inst(class, _) | Atom::Class(class)) = d else {
+                return false;
+            };
+            let Ok(order) = self.class_order(*class, depth) else {
+                return false;
+            };
+            tested.iter().any(|t| match t {
+                Atom::Inst(c, _) | Atom::Class(c) => order.contains(&Ancestor::Class(*c)),
+                _ => false,
+            })
+        };
+        let kept: Ty = declared.into_iter().filter(|d| within(d)).collect();
+        if kept.is_empty() { tested } else { kept }
     }
 
     /// The name binds again in the range of a test, before the code at `at`, or in a loop that
