@@ -2657,6 +2657,13 @@ mod keyword_of_a_union {
     }
 
     #[test]
+    fn a_member_of_the_union_that_lacks_the_callee_adds_nothing() {
+        let code = "class A:\n    def run(self, lifetime): ...\nclass B:\n    pass\ndef f(x: A | B):\n    x.run(lifetime=1)\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "lifetime", 1), "m.py:lifetime@2");
+    }
+
+    #[test]
     fn a_member_that_the_engine_does_not_know_makes_the_answer_unresolved() {
         let code = "from lib import C\nclass A:\n    def __init__(self, path, lifetime): ...\nclass B:\n    def __init__(self, path, lifetime): ...\ndef f(kind: type[A | B | C]):\n    kind('p', lifetime=1)\n";
         let r = run(&[("m.py", code)]);

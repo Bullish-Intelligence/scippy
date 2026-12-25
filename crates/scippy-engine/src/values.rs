@@ -374,7 +374,10 @@ impl Resolver<'_> {
         let found = match self.class_members(class, name, search, depth) {
             Lookup::Found(found) => found,
             Lookup::TooDeep => return too_deep(),
-            Lookup::Poison | Lookup::Missing | Lookup::NoOrder => return unknown(),
+            // A class that has no such member adds nothing: the value is not of that class
+            // where the code reads the member.
+            Lookup::Missing => return Ty::new(),
+            Lookup::Poison | Lookup::NoOrder => return unknown(),
         };
         let mut out = Ty::new();
         for member in found {
