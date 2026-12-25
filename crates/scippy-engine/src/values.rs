@@ -178,6 +178,9 @@ impl Resolver<'_> {
         match written.returns {
             Some(returns) if written.is_async == awaited => {
                 let holder = bound.cloned().or_else(|| self.owner_atom(func));
+                if self.names_open_variable(func.file(), returns, holder.as_ref(), depth) {
+                    return unknown();
+                }
                 self.ty_of_annotation(func.file(), returns, holder, depth + 1)
             }
             _ => unknown(),
@@ -266,6 +269,11 @@ impl Resolver<'_> {
 
     fn returned_by(&self, method: DefId, holder: &Atom, depth: u32) -> Ty {
         match self.def(method).written().and_then(|w| w.returns) {
+            Some(returns)
+                if self.names_open_variable(method.file(), returns, Some(holder), depth) =>
+            {
+                unknown()
+            }
             Some(returns) => {
                 self.ty_of_annotation(method.file(), returns, Some(holder.clone()), depth + 1)
             }

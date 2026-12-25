@@ -2546,6 +2546,15 @@ mod written_receivers {
     }
 
     #[test]
+    fn a_type_variable_in_a_result_or_a_field_is_fixed_later_and_says_nothing() {
+        let code = "from typing import TypeVar\nT = TypeVar('T', bound='Base')\nclass Base:\n    def m(self): ...\nclass Sub(Base):\n    def only_sub(self): ...\nclass Box:\n    value: T\ndef ok(x: T) -> T:\n    x.m()\n    return x\ndef f(s: Sub, b: Box):\n    ok(s).only_sub()\n    b.value.only_sub()\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "m", 1), "m.py:m@4");
+        assert_eq!(r.at("m.py", "only_sub", 1), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "only_sub", 2), "unresolved receiver-unknown");
+    }
+
+    #[test]
     fn a_type_parameter_with_no_bound_leaves_the_receiver_role() {
         let code =
             "class Meta(type):\n    n = 2\n    def f[T](cls: type[T]):\n        return cls.n\n";

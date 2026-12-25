@@ -8,7 +8,7 @@
 use scippy_model::DeclKind;
 
 use crate::capture::{Packing, Receiver};
-use crate::facts::{Binding, Expr, Written};
+use crate::facts::{Binding, Expr, RefKind, Written};
 use crate::inventory::FileId;
 use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
@@ -159,12 +159,20 @@ impl Resolver<'_> {
             return self.receiver_ty(id, receiver, written.ty, depth);
         }
         if let Some(ty) = written.ty {
+            if self.is_member(id) && self.names_open_variable(id.file(), ty, None, depth) {
+                return unknown();
+            }
             return self.packed(
                 written.packing,
                 self.ty_of_annotation(id.file(), ty, None, depth + 1),
             );
         }
         self.ty_of_assignment(id, written, depth)
+    }
+
+    /// The declaration lies in the body of a class: other code reads it through an instance.
+    fn is_member(&self, id: DefId) -> bool {
+        self.facts(id.file()).scope(self.def(id).scope).members
     }
 
     /// The first parameter of a method holds the instance, or the class. A type that the code
@@ -429,6 +437,48 @@ impl Resolver<'_> {
         self.bound_ty(entity.sites()[0].file(), &bounds, depth)
             .iter()
             .any(|a| matches!(a, Atom::Inst(c, _) if order.contains(&Ancestor::Class(*c))))
+    }
+
+    /// The annotation names a type variable that a call or an instance fixes later: the bound is
+    /// only a limit, so the annotation says nothing about the type. The variable of the receiver
+    /// is no such name: it stands for the class of the receiver.
+    pub(crate) fn names_open_variable(
+        &self,
+        file: FileId,
+        span: Span,
+        holder: Option<&Atom>,
+        depth: u32,
+    ) -> bool {
+        let facts = self.facts(file);
+        let first = facts.refs.partition_point(|r| r.span.start < span.start);
+        facts.refs[first..]
+            .iter()
+            .take_while(|r| r.span.end <= span.end)
+            .filter(|r| r.kind == RefKind::Plain)
+            .any(|r| {
+                let name = self.text(file, r.span);
+                let is_param = facts
+                    .type_params
+                    .iter()
+                    .any(|p| p.name == name && p.range.contains(r.span));
+                is_param
+                    || self.is_bounded_variable(file, name, r.span.start)
+                        && !holder.is_some_and(|h| {
+                            self.is_receiver_variable(file, name, r.span, h, depth)
+                        })
+            })
+    }
+
+    /// The name is a variable that a bound limits.
+    fn is_bounded_variable(&self, file: FileId, name: &str, at: u32) -> bool {
+        match self.plain(file, name, at).outcome {
+            Outcome::Resolved(Target::Entity(entity)) => entity
+                .sites()
+                .iter()
+                .filter_map(|s| self.def(*s).written())
+                .any(|w| !w.bounds.is_empty()),
+            _ => false,
+        }
     }
 
     /// A type parameter that the head of a function or a class writes stands for its bound.
