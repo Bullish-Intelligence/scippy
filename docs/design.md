@@ -1,0 +1,488 @@
+# Scippy design
+
+Status: target design, written 2026-12-25 from an architecture study of trunk
+`a1a800a` (later trunk commits up to `673a093` do not change it). It replaces
+the concept in the README, which still describes a Python SCIP indexer built on
+Stack Graphs. The steps that lead from today's code to this design are in
+[plan.md](plan.md). The evidence behind each choice is in the last section, and
+the spike sources are in [spikes/](spikes/README.md).
+
+There are no backward-compatibility constraints. Output formats, store schemas,
+flags, crate names and symbol strings may all change.
+
+## 1. Concept
+
+Scippy turns a folder of files in any language into one loss-accounted fact set
+of definitions, references and links, through data packs and a single resolver.
+Everything else is a projection of that fact set.
+
+The yardstick for every design choice is the cost of adding a language or a
+file type.
+
+### Core nouns
+
+| Noun | Meaning |
+| --- | --- |
+| Project | A root folder plus optional extra roots. It is the input set. Every file that was not read in full is recorded as a loss. |
+| Pack | A data folder that teaches Scippy one file type: a manifest, tree-sitter queries, and the names of the grammars it needs. It turns one file into file facts. |
+| File facts | The unresolved facts of one file: scopes, definitions, references, expressions and edges. They are a pure function of the pack and the file content. |
+| Kernel | The one resolver. It reads the file facts of all packs and gives every reference exactly one outcome. |
+| Fact set | The canonical typed result of a run: files with status, entities, definition sites, references with outcomes, and relations. |
+| Entity | A named thing with a structural key that is stable across runs. Annotations attach to entities. |
+| Projection | Anything derived from the fact set: the store, the SCIP export, a report. |
+
+### Outside the concept
+
+Stack Graphs, Loci and vault semantics, `loci-core` parity, agreement with
+`scip-python` as a requirement (it stays as a measurement), graph caches, and
+milestone gate numbers.
+
+### Vocabulary rules
+
+One name for one thing. The words below had several meanings and now have one.
+
+| Word | The one meaning | Former other meanings, now renamed or gone |
+| --- | --- | --- |
+| kernel | the resolver | "engine" in five senses |
+| pack | the data folder | the Rust `LanguagePack` trait |
+| entity key | the structural identity of an entity | "identity" as SCIP symbol assignment |
+| bind | match an entity of this run to an entity of an earlier run | "rebind" as Python name rebinding |
+| root | a folder of the project | shard, import root, root set |
+| store | the SQLite projection | "metalayer" |
+
+## 2. Shape
+
+```
+ files ──► pack (grammar + queries) ──► file facts ─┐
+ files ──► pack ─────────────────────► file facts ─┼─► kernel ──► fact set ──► store (facts, identity)
+ files ──► hand-written producer ────► file facts ─┘                      ├──► SCIP export
+                                                                          └──► report
+```
+
+Three properties hold everywhere:
+
+1. **Per-file facts are pure.** They depend on the pack digest, the path and the
+   content digest, and hold no cross-file id. This is what makes a later cache
+   or incremental index a local change.
+2. **One resolver.** No pack resolves its own references. Links between file
+   types (a note that names a code file, a document that names a symbol) need no
+   special case, and determinism lives in one place.
+3. **Honest outcomes.** Every reference has exactly one outcome: resolved,
+   ambiguous with candidates, or unresolved with a reason. A limit or a cycle is
+   reported as a reason. Nothing is dropped silently.
+
+## 3. Packs
+
+### Format
+
+A pack is a directory. It needs no Rust crate.
+
+```
+packs/python/
+  pack.toml
+  tags.scm        # tier 0: definitions with kinds and names (upstream naming)
+  scopes.scm      # tier 1: scopes, bindings, imports, exports
+  types.scm       # tier 2: members and light type flow
+  injections.scm  # optional: other grammars inside this file type
+```
+
+```toml
+[pack]
+id = "python"
+extensions = [".py"]
+tier = 2
+
+[grammars.python]          # a table, so that one pack can hold several grammars
+symbol = "python"          # resolved by the built-in grammar registry
+
+[[layer]]
+name = "main"
+grammar = "python"
+queries = ["tags.scm", "scopes.scm", "types.scm"]
+
+[module]
+exports = "listed-or-public"
+private_prefix = "_"
+
+[paths]
+separator = "."
+templates = ["{path}.py", "{path}/__init__.py"]
+steps = [{ base = "external-list" }, { base = "roots" }, { base = "package-parent" }]
+
+[symbols]                  # how an entity gets its exported symbol name
+module = "from-paths"
+function = "method"
+class = "type"
+variable = "term"
+
+[types]
+constructor = "__init__"
+class_order = "c3"
+```
+
+The whole folder is embedded or read from disk as one unit. The list of query
+files exists once, in `pack.toml`.
+
+### Precision tiers
+
+A pack states its tier. Below its tier, a reference gets an honest unresolved
+reason such as `needs-types`.
+
+| Tier | What resolves | What a pack author writes |
+| --- | --- | --- |
+| 0 | Syntactic definitions and links. No resolution across scopes. | `tags.scm`. Upstream grammar repositories ship one for many languages, in the shape Scippy uses. |
+| 1 | References through lexical scopes and imports, across files. | Scopes, bindings, imports, exports, and the `[paths]` table. |
+| 2 | Members through light type flow, class order, overrides. | Receivers, bases, annotations, type-flow expressions, and the `[types]` table. |
+
+This makes "any language" breadth-first: a new language is useful at tier 0
+within an hour and grows by tier.
+
+### Query vocabulary
+
+Capture names follow the upstream tree-sitter conventions, because they are the
+only ones with a written specification and a Rust implementation:
+
+- Tags: `@definition.<kind>`, `@name`, `@reference.<kind>`, `@doc`.
+- Injections: `@injection.content`, `@injection.language`.
+- Locals naming for scopes and bindings: `@local.scope`, `@local.definition`,
+  `@local.reference`.
+
+Scippy adds a small set of its own captures for what no ecosystem file covers:
+`@import`, `@import.module`, `@import.name`, `@import.item`, `@import.glob`,
+`@export`, `@scope.inner`, `@ignore`, plus settings such as `scope.order` and
+`scope.deferred`, and the tier 2 set (`@reference.object`, `@reference.member`,
+`@type`, `@value`, `@returns`, `@base`, `@expr.self`, `@expr.super`,
+`expr.<kind>`).
+
+Rules:
+
+- An unknown capture name is a load error.
+- An unknown predicate or directive is a load error. Today the query wrapper
+  ignores predicates it does not know, so such a pattern would match too much.
+- Existing `locals.scm` files of editors are not a base. They are written for
+  highlighting, are unmaintained in nvim-treesitter, and have scoping errors
+  that only show when references are resolved.
+
+### Grammars
+
+- The first version compiles grammars in, behind a registry that maps a name to
+  a grammar. Adding a built-in grammar is one dependency and one registry line.
+- The tree-sitter runtime is the newest release (0.27 at the time of writing,
+  which accepts grammar ABI 13 to 15).
+- A grammar loaded at run time from WebAssembly stays an open door behind a
+  cargo feature. It works, external scanners included, but it costs too much for
+  the first version (see the evidence section). Native shared libraries loaded
+  with `dlopen` are ruled out: unsandboxed code, and a C compiler or per-platform
+  binaries on every machine.
+- To keep that door open, six things hold in the grammar abstraction now:
+  1. Loading a grammar is fallible and returns a rich error (pack, grammar,
+     source, ABI, accepted range).
+  2. Parsers are made only inside the syntax module.
+  3. The registry owns process-wide state, not each grammar.
+  4. The grammar's native type never appears outside the grammar constructor.
+  5. A pack holds a map from names to grammars, not exactly one.
+  6. Packs are read as data from a directory.
+
+### Layers and several packs
+
+- **Layers** serve grammars that jointly define one file type: Markdown block,
+  Markdown inline and YAML front matter, or Python inside a quoted annotation.
+  Each layer is parsed with included ranges, so spans stay in file coordinates.
+  All layers of a file feed one file-facts value. The kernel never sees layers.
+- **Several packs over one inventory.** One pack claims each file; an overlap is
+  a load error. The pack of the referring file decides how to look up; the facts
+  of the target file answer.
+- **Foreign islands** such as code fences are opaque in the first version. Later
+  they become virtual files owned by the other pack. Two packs' facts never
+  share one file-facts value.
+
+### The one hook
+
+What cannot be data is one trait with pure functions. A hook sees text, paths
+and manifest values. It never sees facts or the resolver. That rule is what
+keeps resolution deterministic and in one place.
+
+```rust
+pub trait Semantics: Send + Sync {
+    fn repair(&self, _text: &str) -> Option<String> { None }
+    fn fold(&self, _form: &str, _text: &str) -> Option<String> { None }
+    fn manifest(&self, _path: &str, _doc: &Value, _out: &mut Declared) {}
+    fn locate(&self, _files: &dyn Files, _from: &str, _written: &str) -> Option<Located> { None }
+    fn name(&self, _entity: &NamingContext<'_>) -> Option<Vec<Descriptor>> { None }
+}
+```
+
+A hand-written producer is the other escape hatch: Rust code that returns file
+facts for a file type that tree-sitter queries cannot describe. It still does
+not resolve anything.
+
+## 4. Kernel
+
+The kernel keeps the present resolver's formulation: demand-driven lookup over
+an implicit scope graph, with name lookup, member lookup, class order and a
+light type layer that call each other. A rewrite as stack graphs or as a
+constraint solver would need the same mutual recursion and would have to
+re-express the positional binding rules.
+
+### Primitives
+
+```rust
+pub struct Ns(u8);                 // index into the pack's [namespaces]
+pub struct NsSet(u32);
+
+pub struct Scope { /* flags */ open: Option<Reason>, members_of: Option<Span> }
+
+pub struct Def {
+    name: String,
+    key: Box<str>,                 // fold(ns, name); the index is keyed by it
+    ns: NsSet,
+    exported: bool,
+    nameable: bool,
+    /* name span, extent, scope, reach, binding */
+}
+
+pub enum Lookup {                  // closed; one per reference
+    Lexical,                       // scope chain, then import-all edges, then the pack's open list
+    Member { object: Option<Span>, whole: Span },
+    Parameter { callee: Span },
+    Binding(LocalDef),             // follow an import
+    Path(PathRef),                 // cascade to a file, then an anchor in it
+}
+pub struct Ref { span: Span, ns: NsSet, lookup: Lookup }
+
+pub enum Container { File(FileId), Type(DefId), Params(DefId) }
+pub enum Found { Sites(Vec<DefId>), Module(FileId), Missing, Open(Reason), Limit(Reason) }
+
+pub struct PathRef { text: String, anchor: Option<Anchor> }
+pub enum Anchor { Item(Vec<Span>), Line(u32) }
+pub struct Step { base: Base, templates: Vec<Template>, fold: Option<FoldId> }
+pub enum Base {
+    ExternalList, Roots, PackageParent,
+    Project, FileDir,              // exact and relative paths
+    Index(IndexId),                // stem, basename, or an indexed namespace such as alias
+    Hook,
+}
+pub enum Located { File(FileId), Ambiguous(Vec<FileId>), External, Missing }
+```
+
+Four generalisations carry every language and file type studied so far:
+
+1. **Namespaces.** A definition and a reference carry a namespace set, and the
+   entity key includes it. A type and a value may share a name.
+2. **One container lookup.** `lookup_in(container, ns, key)` over a file, a type
+   or a parameter list replaces three near-copies. A scope may be *open* ("it
+   may hold more than we can see"), which replaces three special reasons.
+   Extension scopes (`members-of`) serve impl blocks.
+3. **The path cascade as data.** Ordered steps of base, template, index and
+   fold. The first step with a hit decides; more than one hit is ambiguous.
+   This covers Python imports, relative paths, `crate::` prefixes, and note
+   links by path, stem, alias or basename with case folding.
+4. **Layers and several packs**, as described above.
+
+Notes are a client of this kernel. `[[path/file#Heading]]` has the same shape as
+`from path.file import Heading`: a path cascade to a file, then a member of that
+file. Headings are section definitions in nested scopes, aliases are definitions
+in an indexed namespace, and tags are open symbols with no declaration.
+
+### The store of answers
+
+Every memoised answer goes through one cycle-aware store.
+
+- An answer is a pure function of its key. No depth argument exists anywhere.
+- A cycle is found when it closes. Every member of the cycle gets one declared
+  answer, `unresolved: cyclic`, and that answer is final.
+- No answer that was cut short is ever stored, so no answer depends on the order
+  in which references are resolved.
+- The kernel runs on a thread with a large stack. The length of the open stack
+  is the one place where a run can abort with a reported error.
+- The code is written as pure functions keyed by ids over immutable file facts,
+  each with a declared cyclic answer. That maps one-to-one onto a query
+  database such as salsa, should a long-lived process ever need one.
+
+### What stays Rust
+
+Class linearisation, binding-order rules, the type layer, and path resolution
+beyond templates (through the hook). These are algorithms, and they exist once.
+
+### Determinism
+
+Files are visited by path, references in source order, candidates sorted by
+path and span. No hash-map order reaches the output.
+
+## 5. Fact set
+
+The fact set is the one canonical result. The store, the SCIP export and
+identity binding are each a pure projection of it.
+
+```rust
+pub struct Snapshot {
+    pub run: RunInfo,
+    pub units: Vec<Unit>,             // each root, with its content digest
+    pub files: Vec<FileFacts>,        // one per accepted file, lost ones included
+    pub entities: Vec<Entity>,
+    pub outside: Vec<OutsideEntity>,  // builtins, external modules, tags
+    pub relations: Vec<Relation>,
+    pub losses: Vec<InputLoss>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+pub enum FileStatus { Indexed { repaired: bool, partial: bool }, Lost(LossReason) }
+
+pub struct Entity {
+    pub key: EntityKey,               // stable across runs; identity binds on it
+    pub kind: Kind,                   // closed base kind plus an open label
+    pub name: String,
+    pub container: Option<EntityId>,
+    pub digests: Option<Digests>,     // signature, body, body tokens
+    pub family: Code,                 // open: "code", "notes"; picks the bind rules
+}
+pub struct EntityKey { pub parent: Option<EntityId>, pub ns: Code, pub own: String }
+
+pub struct Site { pub entity: EntityId, pub name: Span, pub extent: Span, pub body: Option<Span> }
+
+pub struct Reference {
+    pub span: Span,
+    pub role: Role,                   // closed
+    pub outcome: Outcome,
+    pub route: Option<Code>,          // how it was decided
+}
+pub enum Outcome {
+    Resolved(Target),
+    Ambiguous { candidates: Candidates<Target>, kind: AmbiguityKind },
+    Unresolved { reason: Code, exact: bool },
+}
+pub enum Target { Entity(EntityId), Outside(OutsideId) }
+
+pub struct Relation {
+    pub kind: RelationKind,           // Inherits | Overrides | Link | Embed | Other(Code)
+    pub from: RelationEnd,
+    pub to: Outcome,                  // a link may be missing or ambiguous
+    pub at: Option<(FileIx, Span)>,
+    pub state: Option<Code>,
+}
+pub struct Code(Arc<str>);            // a stable text that a pack supplies
+```
+
+Rules:
+
+- A reference carries an entity id from the kernel to every projection. Nothing
+  is flattened to a span and joined back.
+- Closed, language-neutral: spans, paths, roles, the three outcomes, base kinds,
+  loss reasons, the core relation kinds.
+- Open, supplied by a pack as `Code`: unresolved reasons, routes, kind labels,
+  family, link kinds and states.
+- The entity key is structural (containers, namespace, name). It is never an
+  index of one run and never a parsed SCIP string.
+
+## 6. Projections
+
+### Store
+
+One crate, two modules, two SQLite files:
+
+- **Facts**: a read model of one fact set. It is rebuilt whenever its schema
+  version changes.
+- **Identity**: entities, locators, outcomes of binding, and annotations. It is
+  durable and is migrated forward.
+
+Identity binding gives each entity of a new run the id of an earlier entity or a
+new id. Its inputs come straight from `Entity` (key, kind, container, digests).
+The matching tiers are a table of specifications. A family supplies its locator
+grammar; the binding code knows no language and no file type.
+
+### SCIP
+
+SCIP is an export at the edge, in its own optional crate. The symbol string is
+derived there from the entity key and the pack's `[symbols]` table. No other
+crate sees SCIP text or depends on protobuf.
+
+The same edge can later import: where a precise indexer already emits SCIP for a
+language, its output can become a fact set, and identity and annotations work on
+top. This is an open door, not a plan.
+
+### Library hygiene
+
+- No printing and no environment reads below the command line. An operation
+  returns its timings and diagnostics beside its result. One optional progress
+  callback serves live output.
+- One configuration model, resolved once, each value remembering its source:
+  explicit options, then `SCIPPY_*` environment, then a per-project
+  `scippy.toml`, then a pack's suggestion, then defaults.
+- The request holds roots, limits, a package override and a job count. It holds
+  no cache or thread knobs of a former resolver.
+
+## 7. Crates
+
+| Crate | Purpose | May depend on |
+| --- | --- | --- |
+| `scippy` | The library: vocabulary and fact set, pack loader, grammar registry, kernel, discovery, pipeline, configuration, and the facade `Scippy::open(root).index()`. | tree-sitter, grammars as cargo features, serde |
+| `scippy-store` | The facts and identity projections. | `scippy` (model module only), rusqlite |
+| `scippy-scip` | SCIP export, later import. | `scippy`, scip, protobuf |
+| `scippy-cli` | Flags, environment, printing. | the three above |
+| `packs/*` | Data folders. | nothing |
+
+Four crates, where each boundary has a dependency reason: the store must not
+compile tree-sitter work it does not use, SCIP must not leak protobuf into the
+library, and the command line is the only place that prints. If the model module
+grows a second consumer that must not see the kernel, it becomes its own crate
+then, not before.
+
+## 8. Incremental indexing
+
+Nothing is built now. Four properties are kept so that it can be added without
+reshaping anything:
+
+1. File facts are a pure function of pack digest, path and content digest.
+2. Entity keys derive from content, never from a run-local index.
+3. Linking runs per unit (root), and each unit carries a digest of its pack, its
+   files and its dependencies.
+4. The fact set nests facts by file.
+
+Not to build until a measurement asks for it: an on-disk fact cache, a resolve
+memo across runs, sessions, memory-budget scheduling, or invalidation finer than
+a unit.
+
+## 9. Evidence
+
+What was run, and what is judgment. Sources are in [spikes/](spikes/README.md).
+
+### Measured
+
+| Question | What ran | Result |
+| --- | --- | --- |
+| Does resolution depend on order today? | Six tests on the present resolver (`spikes/memo-order`). | Yes. The same reference resolves or reports `too-deep` depending on statement or file order, because answers cut short by a depth limit or an open cycle are stored. |
+| Does a kernel without depth limits fix it? | A model kernel written twice: on salsa 0.29 and on a 46-line hand-written store (`spikes/cycle-store`). | Both give the same answers in every order tested, byte for byte, with one `cyclic` answer per cycle. The model leaves out ambiguous outcomes, nested scopes and union types. |
+| Is salsa worth adopting now? | Same spike. | No. Its persistence panics on a project with a cycle; a query on a cycle without declared handling panics at run time; about 17 new crates; a 0.x API. Its real gain is incremental re-execution (1 of 1,874 queries after an unrelated edit), which nothing needs yet. |
+| What does a new code language cost today? | A Rust-language pack on the present engine (`spikes/rust-pack`). | 52 lines of data and 20 lines of glue for the pack, no engine change; 139 more lines of Rust for the adapter. Rust `let` shadowing and `crate::` paths did not fit. |
+| Can existing editor queries be the base tier? | Counted nvim-treesitter (323 languages), Helix (341) and 11 upstream grammar repositories; compiled and compared the Python files. | No for `locals.scm` (about 20 to 30 percent saved, the easy lines, with scoping errors). Yes for `tags.scm` at tier 0 and `injections.scm`. |
+| Can a pack be pure data with a grammar loaded at run time? | CPython's `Lib/` (1,735 files, 33 MB) parsed with a compiled-in grammar, a `dlopen` library and a downloaded WebAssembly grammar on tree-sitter 0.27.3 (`spikes/runtime-grammars`). | Yes, with identical trees and matches, external scanners and included ranges working. Cost of WebAssembly against compiled-in: 96 crates against 15, 18.9 MB binary against 4.66 MB, 1,063 s clean build against 146 s plus cmake, parsing 1.6 to 2.4 times slower, 80 to 340 ms to load each grammar. |
+| Do current grammars work? | Same spike. | tree-sitter 0.27.3 accepts ABI 13 to 15. The Python pack queries written for grammar 0.23.5 compile unchanged against 0.25.0. Markdown block, inline and YAML front matter parse as layers. |
+
+### Read from the code, not run
+
+- The present pack contract is spread over seven traits, and an entity that the
+  resolver found is flattened to a span, joined back by span, and can be refused
+  afterwards.
+- The Stack Graphs path is between 5.7k and 11.5k lines of the core, depending
+  on how shared files are counted, plus four fork crates and a 13.8 MB prebuilt
+  blob.
+- Class linearisation and body digests each exist twice.
+- The notes folder that the owner wants indexed has about 4,600 Markdown files,
+  about 3,050 wikilinks mostly of the form `[[path/file.md|Label]]`, about 530
+  notes with an existing id in front matter, and about 770 links to absolute
+  code paths with line numbers.
+
+### Still untested
+
+- Whether note links fit the path cascade with no kernel branch on pack
+  identity. If they do not, or if the Markdown grammar cannot give reliable link
+  spans, the fallback is a separate resolver of 300 to 400 lines behind the same
+  outcome contract.
+- Whether Python's symbol naming reduces to the `[symbols]` table or needs the
+  `name` hook for its sibling rules.
+- Whether the kernel generalisations hold for a second language. The design is
+  abandoned in favour of explicit scope edges as data if a TypeScript-like pack
+  needs more than about 300 lines of new kernel Rust after the path cascade, or
+  if a hook starts to need facts or the resolver.
+- Wikilink and tag support in the Markdown grammar are build-time extensions
+  that nobody has checked.
+- Speed and memory of the kernel on a large project.
