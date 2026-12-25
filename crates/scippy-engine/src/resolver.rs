@@ -16,7 +16,6 @@ use crate::pack::Pack;
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::paths::{Located, Paths};
 use crate::span::{Span, containing};
-use crate::typing::Ty;
 
 /// An outcome and the mechanism that decided it.
 #[derive(Clone, Debug)]
@@ -49,7 +48,7 @@ pub(crate) struct Resolver<'a> {
     pub(crate) pack: &'a Pack,
     files: &'a [ParsedFile],
     paths: Option<Paths<'a>>,
-    pub(crate) memo: RefCell<HashMap<DefId, Option<Ty>>>,
+    pub(crate) types: RefCell<crate::typing::TypeMemo>,
     pub(crate) orders: RefCell<HashMap<DefId, Linear>>,
     /// The names that the search for a top-level name is in the middle of, from the first to the last.
     resolving: RefCell<Vec<(FileId, String)>>,
@@ -61,7 +60,7 @@ impl<'a> Resolver<'a> {
             pack: parsed.inventory().pack(),
             files: &parsed.files,
             paths: Paths::new(parsed.inventory()),
-            memo: RefCell::new(HashMap::new()),
+            types: RefCell::default(),
             orders: RefCell::new(HashMap::new()),
             resolving: RefCell::new(Vec::new()),
         }

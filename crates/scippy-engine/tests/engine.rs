@@ -2671,6 +2671,104 @@ mod keyword_of_a_union {
     }
 }
 
+/// The type of a name that depends on itself: a cycle adds nothing, and it is no unknown part.
+mod type_cycles {
+    use super::*;
+
+    const RETRY: &str = "from typing import Self\nclass Retry:\n    def __init__(self, total=0): ...\n    def increment(self, method=None) -> Self: ...\n    def only(self): ...\n";
+
+    #[test]
+    fn a_name_that_a_call_of_its_own_type_binds_again_keeps_its_type() {
+        let code = format!(
+            "{RETRY}def f():\n    retry = Retry(total=3)\n    retry = retry.increment(method=\"GET\")\n    retry.only()\n"
+        );
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "increment", 1), "m.py:increment@4");
+        assert_eq!(r.at("m.py", "method", 1), "m.py:method@4");
+        assert_eq!(r.at("m.py", "only", 1), "m.py:only@5");
+        assert_eq!(r.at("m.py", "total", 1), "m.py:total@3");
+    }
+
+    #[test]
+    fn a_real_unknown_part_stays_unknown_beside_a_cycle() {
+        let code = format!(
+            "{RETRY}def f(other):\n    x = Retry()\n    x = x.increment()\n    x = other(x)\n    x.only()\n    x.increment(method=1)\n"
+        );
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only", 1), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "method", 1), "unresolved callee-unknown");
+    }
+
+    #[test]
+    fn a_name_with_no_source_outside_the_cycle_has_no_type() {
+        let code = format!("{RETRY}def f():\n    x = x.increment()\n    x.only()\n");
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only", 1), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn two_names_that_bind_each_other_have_the_type_of_the_real_source() {
+        let code = format!(
+            "{RETRY}def f():\n    a = b.increment()\n    b = a.increment()\n    b = Retry()\n    a.only()\n    b.only()\n"
+        );
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only", 1), "m.py:only@5");
+        assert_eq!(r.at("m.py", "only", 2), "m.py:only@5");
+        let again = format!(
+            "{RETRY}def f():\n    b = a.increment()\n    a = b.increment()\n    a = Retry()\n    a.only()\n    b.only()\n"
+        );
+        let r = run(&[("m.py", &again)]);
+        assert_eq!(r.at("m.py", "only", 1), "m.py:only@5");
+        assert_eq!(r.at("m.py", "only", 2), "m.py:only@5");
+    }
+
+    #[test]
+    fn a_long_cycle_ends_in_a_type_and_not_in_the_depth_limit() {
+        let code = format!(
+            "{RETRY}def f():\n    a = b.increment()\n    b = c.increment()\n    c = d.increment()\n    d = e.increment()\n    e = g.increment()\n    g = a.increment()\n    g = Retry()\n    a.only()\n    e.only()\n"
+        );
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only", 1), "m.py:only@5");
+        assert_eq!(r.at("m.py", "only", 2), "m.py:only@5");
+    }
+
+    #[test]
+    fn a_loop_that_follows_a_link_of_its_own_type_keeps_the_type() {
+        let code = "class Node:\n    next: Node | None\n    value: int\ndef f(start: Node):\n    node = start\n    while node:\n        node = node.next\n        node.value\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "next", 1), "m.py:next@2");
+        assert_eq!(r.at("m.py", "value", 1), "m.py:value@3");
+    }
+
+    #[test]
+    fn the_answers_do_not_depend_on_the_order_of_the_files_or_of_the_functions() {
+        let one = format!(
+            "{RETRY}def g():\n    p = q.increment()\n    q = p.increment()\n    q = Retry()\n    p.only()\n    q.only()\ndef f():\n    x = Retry()\n    x = x.increment()\n    x.only()\n"
+        );
+        let two = "from m import Retry\ndef h():\n    u = v.increment()\n    v = u.increment()\n    u = Retry()\n    v.only()\n    u.only()\n";
+        let forward = run(&[("m.py", &one), ("n.py", two)]);
+        let reverse = run(&[("n.py", two), ("m.py", &one)]);
+        let key = |r: &Report| {
+            let mut all: Vec<_> = r
+                .rows
+                .iter()
+                .map(|row| (row.path.clone(), row.text.clone(), row.answer.clone()))
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(key(&forward), key(&reverse));
+        assert_eq!(forward.at("n.py", "only", 1), "m.py:only@5");
+        let swapped = format!(
+            "{RETRY}def f():\n    x = Retry()\n    x = x.increment()\n    x.only()\ndef g():\n    p = q.increment()\n    q = p.increment()\n    q = Retry()\n    p.only()\n    q.only()\n"
+        );
+        let third = run(&[("m.py", &swapped), ("n.py", two)]);
+        assert_eq!(third.at("m.py", "only", 1), "m.py:only@5");
+        assert_eq!(third.at("m.py", "only", 2), "m.py:only@5");
+        assert_eq!(third.at("m.py", "only", 3), "m.py:only@5");
+    }
+}
+
 mod no_language_in_the_engine {
     use super::*;
 

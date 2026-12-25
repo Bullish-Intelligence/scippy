@@ -129,17 +129,45 @@ impl Resolver<'_> {
         out
     }
 
-    /// The type of a declaration. A declaration in the middle of its own type is unknown.
+    /// The type of a declaration. A name that depends on its own type has the least type that
+    /// holds all of its sources: a cycle adds nothing. A read of a type that is in the middle of
+    /// its computation gives what the computation holds so far, and the computation runs again
+    /// until it adds nothing more. It stops, because the type only grows from a finite set of
+    /// atoms. A type that does not stop in time gets an unknown part.
     pub fn def_ty(&self, id: DefId, depth: u32) -> Ty {
         if depth > MAX_TYPE_DEPTH {
             return too_deep();
         }
-        if let Some(known) = self.memo.borrow().get(&id) {
-            return known.clone().unwrap_or_else(unknown);
+        if let Some(known) = self.types.borrow_mut().read(id) {
+            return known;
         }
-        self.memo.borrow_mut().insert(id, None);
-        let ty = self.compute_def_ty(id, depth);
-        self.memo.borrow_mut().insert(id, Some(ty.clone()));
+        let (at, outer) = self.types.borrow_mut().open(id);
+        let (mut below, mut rounds, mut cycled) = (Vec::new(), 0, false);
+        let mut ty: Ty;
+        loop {
+            ty = self.compute_def_ty(id, depth);
+            let hits = self.types.borrow_mut().take_hits();
+            below.extend(hits.iter().copied().filter(|h| *h < at));
+            if !hits.contains(&at) {
+                break;
+            }
+            cycled = true;
+            rounds += 1;
+            if !self.types.borrow_mut().grow(at, &ty) {
+                break;
+            }
+            if rounds > MAX_CYCLE_ROUNDS {
+                self.types.borrow_mut().grow(at, &unknown());
+                break;
+            }
+        }
+        if cycled {
+            ty = self.types.borrow().held(at);
+            if ty.is_empty() {
+                ty = unknown();
+            }
+        }
+        self.types.borrow_mut().close(at, id, &ty, below, outer);
         ty
     }
 
@@ -554,4 +582,73 @@ fn names_a_class(atom: &Atom) -> bool {
         atom,
         Atom::Inst(..) | Atom::Class(_) | Atom::Super(_) | Atom::Module(_)
     )
+}
+
+/// How often a type that depends on itself runs again.
+const MAX_CYCLE_ROUNDS: u32 = 32;
+
+/// The types of the declarations that the engine knows, and the ones in the middle of their
+/// computation. A type that was computed while an outer one was still open can lack a part of
+/// that outer type, so it is not kept: only a type that read no open type is final.
+#[derive(Default)]
+pub(crate) struct TypeMemo {
+    done: std::collections::HashMap<DefId, Ty>,
+    /// The declarations in the middle of their type, from the first to the last, with the type
+    /// that they hold so far.
+    open: Vec<(DefId, Ty)>,
+    /// The places in `open` that the computation in progress has read.
+    hits: Vec<usize>,
+}
+
+impl TypeMemo {
+    /// The final type, or what an open type holds so far. A read of an open type is a hit.
+    fn read(&mut self, id: DefId) -> Option<Ty> {
+        if let Some(done) = self.done.get(&id) {
+            return Some(done.clone());
+        }
+        let at = self.open.iter().position(|(open, _)| *open == id)?;
+        self.hit(at);
+        Some(self.open[at].1.clone())
+    }
+
+    fn hit(&mut self, at: usize) {
+        if !self.hits.contains(&at) {
+            self.hits.push(at);
+        }
+    }
+
+    /// Open the type of `id`. Return its place, and the reads of the computation around it.
+    fn open(&mut self, id: DefId) -> (usize, Vec<usize>) {
+        self.open.push((id, Ty::new()));
+        (self.open.len() - 1, std::mem::take(&mut self.hits))
+    }
+
+    /// The places that the last round read.
+    fn take_hits(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.hits)
+    }
+
+    /// Add the type to what the open type holds. Return whether it grew.
+    fn grow(&mut self, at: usize, ty: &Ty) -> bool {
+        let before = self.open[at].1.len();
+        extend_unique(&mut self.open[at].1, ty.iter().cloned());
+        self.open[at].1.len() > before
+    }
+
+    fn held(&self, at: usize) -> Ty {
+        self.open[at].1.clone()
+    }
+
+    /// Close the type at `at`. `below` holds the places before it that it read: with none, the
+    /// type is final. Otherwise it is not kept, and the type around it computes it again.
+    fn close(&mut self, at: usize, id: DefId, ty: &Ty, below: Vec<usize>, outer: Vec<usize>) {
+        self.open.truncate(at);
+        if below.is_empty() {
+            self.done.insert(id, ty.clone());
+        }
+        self.hits = outer;
+        for place in below {
+            self.hit(place);
+        }
+    }
 }
