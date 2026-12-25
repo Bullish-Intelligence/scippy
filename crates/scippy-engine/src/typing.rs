@@ -130,45 +130,56 @@ impl Resolver<'_> {
     }
 
     /// The type of a declaration. A name that depends on its own type has the least type that
-    /// holds all of its sources: a cycle adds nothing. A read of a type that is in the middle of
-    /// its computation gives what the computation holds so far, and the computation runs again
-    /// until it adds nothing more. It stops, because the type only grows from a finite set of
-    /// atoms. A type that does not stop in time gets an unknown part.
-    pub fn def_ty(&self, id: DefId, depth: u32) -> Ty {
-        if depth > MAX_TYPE_DEPTH {
-            return too_deep();
-        }
+    /// holds all of its sources: a cycle adds nothing.
+    ///
+    /// A read of a type that is in the middle of its computation gives what the cycle holds so
+    /// far. The first type of a cycle, the root, computes the whole cycle again until no type of
+    /// it grows. That ends: the types only grow, from a finite set of atoms, and a cycle that
+    /// does not end in `MAX_CYCLE_ROUNDS` rounds gets an unknown part. Then every type of the
+    /// cycle is final. A type that read a type outside its cycle, before the root, is not final:
+    /// the cycle of that type decides.
+    ///
+    /// The limit of depth counts the chain of names that depend on each other. Declarations of one
+    /// name in one scope make one step, however many there are.
+    pub fn def_ty(&self, id: DefId, _depth: u32) -> Ty {
         if let Some(known) = self.types.borrow_mut().read(id) {
             return known;
         }
-        let (at, outer) = self.types.borrow_mut().open(id);
-        let (mut below, mut rounds, mut cycled) = (Vec::new(), 0, false);
-        let mut ty: Ty;
-        loop {
-            ty = self.compute_def_ty(id, depth);
-            let hits = self.types.borrow_mut().take_hits();
-            below.extend(hits.iter().copied().filter(|h| *h < at));
-            if !hits.contains(&at) {
+        let def = self.def(id);
+        let group = (id.file(), def.scope, def.name.clone());
+        let Some((at, outer, mark)) = self.types.borrow_mut().open(id, group) else {
+            return too_deep();
+        };
+        let ty = self.compute_def_ty(id, 0);
+        let hits = self.types.borrow_mut().take_hits();
+        let below: Vec<usize> = hits.iter().copied().filter(|h| *h < at).collect();
+        if below.is_empty() && hits.contains(&at) {
+            return self.settle_cycle(id, (at, mark), outer, ty);
+        }
+        self.types.borrow_mut().close(at, id, &ty, below, outer)
+    }
+
+    /// The type of the root of a cycle: compute the cycle again until no type of it grows.
+    fn settle_cycle(&self, id: DefId, place: (usize, usize), outer: Vec<usize>, first: Ty) -> Ty {
+        let (at, mark) = place;
+        let saved = self.types.borrow_mut().begin_cycle(id, &first);
+        for round in 0.. {
+            let before = self.types.borrow_mut().start_round();
+            let ty = self.compute_def_ty(id, 0);
+            let mut memo = self.types.borrow_mut();
+            memo.take_hits();
+            memo.grow(id, &ty);
+            if memo.growth() == before {
                 break;
             }
-            cycled = true;
-            rounds += 1;
-            if !self.types.borrow_mut().grow(at, &ty) {
-                break;
-            }
-            if rounds > MAX_CYCLE_ROUNDS {
-                self.types.borrow_mut().grow(at, &unknown());
+            if round >= MAX_CYCLE_ROUNDS {
+                memo.grow(id, &unknown());
                 break;
             }
         }
-        if cycled {
-            ty = self.types.borrow().held(at);
-            if ty.is_empty() {
-                ty = unknown();
-            }
-        }
-        self.types.borrow_mut().close(at, id, &ty, below, outer);
-        ty
+        self.types
+            .borrow_mut()
+            .end_cycle(at, id, (mark, saved), outer)
     }
 
     fn compute_def_ty(&self, id: DefId, depth: u32) -> Ty {
@@ -584,31 +595,71 @@ fn names_a_class(atom: &Atom) -> bool {
     )
 }
 
-/// How often a type that depends on itself runs again.
+/// How often a cycle of types runs again.
 const MAX_CYCLE_ROUNDS: u32 = 32;
 
+/// How many types can be open at once.
+const MAX_OPEN_TYPES: usize = 256;
+
+/// The declarations of one name in one scope.
+type Group = (FileId, crate::facts::ScopeId, String);
+
+/// A type in the middle of its computation.
+struct Open {
+    id: DefId,
+    group: Group,
+    /// The steps of names that depend on each other, up to this type.
+    chain: u32,
+}
+
+/// The type of a member of a cycle, as one round of the cycle computed it.
+struct Round {
+    round: u64,
+    /// The open types that the type read, before its own place.
+    read: Vec<(usize, DefId)>,
+}
+
 /// The types of the declarations that the engine knows, and the ones in the middle of their
-/// computation. A type that was computed while an outer one was still open can lack a part of
-/// that outer type, so it is not kept: only a type that read no open type is final.
+/// computation.
 #[derive(Default)]
 pub(crate) struct TypeMemo {
+    /// The final types.
     done: std::collections::HashMap<DefId, Ty>,
-    /// The declarations in the middle of their type, from the first to the last, with the type
-    /// that they hold so far.
-    open: Vec<(DefId, Ty)>,
+    open: Vec<Open>,
     /// The places in `open` that the computation in progress has read.
     hits: Vec<usize>,
+    /// What each type of a cycle holds so far. The root of the cycle makes them final.
+    held: std::collections::HashMap<DefId, Ty>,
+    /// The types of the cycles in progress, in the order that they first held something.
+    members: Vec<DefId>,
+    /// The types of a cycle that the round in progress has computed already.
+    computed: std::collections::HashMap<DefId, Round>,
+    round: u64,
+    rounds: u64,
+    /// Counts the growth of the types that a cycle holds.
+    growth: u64,
 }
 
 impl TypeMemo {
-    /// The final type, or what an open type holds so far. A read of an open type is a hit.
+    /// The final type, what a cycle holds for the type, or nothing when the type has to be
+    /// computed. A read of an open type is a hit.
     fn read(&mut self, id: DefId) -> Option<Ty> {
         if let Some(done) = self.done.get(&id) {
             return Some(done.clone());
         }
-        let at = self.open.iter().position(|(open, _)| *open == id)?;
-        self.hit(at);
-        Some(self.open[at].1.clone())
+        if let Some(at) = self.open.iter().position(|open| open.id == id) {
+            self.hit(at);
+            return Some(self.held.get(&id).cloned().unwrap_or_default());
+        }
+        let found = self.computed.get(&id).filter(|c| c.round == self.round)?;
+        let places: Vec<usize> = found
+            .read
+            .iter()
+            .filter(|(at, open)| self.open.get(*at).is_some_and(|o| o.id == *open))
+            .map(|(at, _)| *at)
+            .collect();
+        places.into_iter().for_each(|at| self.hit(at));
+        Some(self.held.get(&id).cloned().unwrap_or_default())
     }
 
     fn hit(&mut self, at: usize) {
@@ -617,38 +668,87 @@ impl TypeMemo {
         }
     }
 
-    /// Open the type of `id`. Return its place, and the reads of the computation around it.
-    fn open(&mut self, id: DefId) -> (usize, Vec<usize>) {
-        self.open.push((id, Ty::new()));
-        (self.open.len() - 1, std::mem::take(&mut self.hits))
+    /// Open the type of `id`. Return its place, the reads of the computation around it, and the
+    /// place in the members from where its cycle can start. A chain of names that is too long
+    /// gives nothing.
+    fn open(&mut self, id: DefId, group: Group) -> Option<(usize, Vec<usize>, usize)> {
+        let chain = match self.open.last() {
+            Some(last) if last.group == group => last.chain,
+            Some(last) => last.chain + 1,
+            None => 1,
+        };
+        if chain > MAX_TYPE_DEPTH || self.open.len() >= MAX_OPEN_TYPES {
+            return None;
+        }
+        self.open.push(Open { id, group, chain });
+        let hits = std::mem::take(&mut self.hits);
+        Some((self.open.len() - 1, hits, self.members.len()))
     }
 
-    /// The places that the last round read.
+    /// The places that the computation read since the last call.
     fn take_hits(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.hits)
     }
 
-    /// Add the type to what the open type holds. Return whether it grew.
-    fn grow(&mut self, at: usize, ty: &Ty) -> bool {
-        let before = self.open[at].1.len();
-        extend_unique(&mut self.open[at].1, ty.iter().cloned());
-        self.open[at].1.len() > before
+    /// Add the type to what the cycle holds for `id`.
+    fn grow(&mut self, id: DefId, ty: &Ty) {
+        if !self.held.contains_key(&id) {
+            self.members.push(id);
+        }
+        let held = self.held.entry(id).or_default();
+        let before = held.len();
+        extend_unique(held, ty.iter().cloned());
+        self.growth += u64::from(held.len() > before);
     }
 
-    fn held(&self, at: usize) -> Ty {
-        self.open[at].1.clone()
+    fn growth(&self) -> u64 {
+        self.growth
     }
 
-    /// Close the type at `at`. `below` holds the places before it that it read: with none, the
-    /// type is final. Otherwise it is not kept, and the type around it computes it again.
-    fn close(&mut self, at: usize, id: DefId, ty: &Ty, below: Vec<usize>, outer: Vec<usize>) {
+    /// Close a type that is no root of a cycle. A type that read no open type is final. Any
+    /// other type is part of a cycle: it holds what it computed, and the root computes it again.
+    fn close(&mut self, at: usize, id: DefId, ty: &Ty, below: Vec<usize>, outer: Vec<usize>) -> Ty {
+        let read: Vec<(usize, DefId)> = below.iter().map(|p| (*p, self.open[*p].id)).collect();
         self.open.truncate(at);
+        self.hits = outer;
         if below.is_empty() {
             self.done.insert(id, ty.clone());
+            return ty.clone();
         }
+        self.grow(id, ty);
+        let round = self.round;
+        self.computed.insert(id, Round { round, read });
+        below.into_iter().for_each(|p| self.hit(p));
+        self.held[&id].clone()
+    }
+
+    /// The type `id` is the root of a cycle. Return the round around it.
+    fn begin_cycle(&mut self, id: DefId, first: &Ty) -> u64 {
+        self.grow(id, first);
+        self.round
+    }
+
+    /// Start a round of the root. Return the growth before it.
+    fn start_round(&mut self) -> u64 {
+        self.rounds += 1;
+        self.round = self.rounds;
+        self.growth
+    }
+
+    /// The cycle holds what it can. Make its types final, and close the root.
+    fn end_cycle(&mut self, at: usize, id: DefId, from: (usize, u64), outer: Vec<usize>) -> Ty {
+        let (mark, round) = from;
+        self.round = round;
+        self.open.truncate(at);
         self.hits = outer;
-        for place in below {
-            self.hit(place);
+        for member in self.members.split_off(mark.min(self.members.len())) {
+            let mut ty = self.held.remove(&member).unwrap_or_default();
+            if ty.is_empty() {
+                ty = unknown();
+            }
+            self.computed.remove(&member);
+            self.done.insert(member, ty);
         }
+        self.done.get(&id).cloned().unwrap_or_else(unknown)
     }
 }

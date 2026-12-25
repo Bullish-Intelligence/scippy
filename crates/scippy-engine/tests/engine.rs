@@ -2733,6 +2733,19 @@ mod type_cycles {
     }
 
     #[test]
+    fn many_bindings_of_one_name_make_one_step_of_depth() {
+        let mut code = format!("{RETRY}def f():\n    retry = Retry(total=0)\n");
+        for _ in 0..40 {
+            code.push_str("    retry = retry.increment(method=\"GET\")\n");
+        }
+        code.push_str("    retry.only()\n");
+        let r = run(&[("m.py", &code)]);
+        assert_eq!(r.at("m.py", "only", 1), "m.py:only@5");
+        assert_eq!(r.at("m.py", "increment", 40), "m.py:increment@4");
+        assert_eq!(r.at("m.py", "method", 40), "m.py:method@4");
+    }
+
+    #[test]
     fn a_loop_that_follows_a_link_of_its_own_type_keeps_the_type() {
         let code = "class Node:\n    next: Node | None\n    value: int\ndef f(start: Node):\n    node = start\n    while node:\n        node = node.next\n        node.value\n";
         let r = run(&[("m.py", code)]);
