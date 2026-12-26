@@ -292,16 +292,21 @@ Every memoised answer goes through one cycle-aware store.
 
 - A completed answer is a pure function of its key over immutable file facts.
   Query order and the remaining evaluation budget are outside the key.
-- Each query defines what a cycle means. An alias cycle with no target
-  can report `cyclic`. An invalid inheritance cycle reports a hierarchy
-  failure. A type cycle accumulates evidence until the participating answers
-  stop growing. This preserves the shipped result for rebinding such as
-  `retry = retry.increment(...)` and keeps genuinely unknown inputs unknown.
-- Provisional values stay local to an open cycle. Publish final answers after
-  it settles. Report budget exhaustion without retaining partial answers as
-  completed queries.
-- Bound evaluation at the evaluator boundary using limits tested against
-  deep chains and branching cycles.
+- Queries that need each other form a cycle. Their answers come from rounds. Each
+  starts with nothing, and in each round it reads what the others held in the
+  round before. So the answer depends on the query, and never on the question
+  that came first. A type only grows from round to round. This preserves the
+  shipped result for rebinding such as `retry = retry.increment(...)`. Inputs that
+  are unknown outside the cycle stay unknown.
+- An answer is final when no answer of its cycle changes any more. The answers of
+  a round are never read as final ones.
+- The limits count the longest chain of answers and the total work. A cycle is one
+  step of a chain, and all its members have one cost. An answer that needs more is
+  `too-deep` for every question.
+- The names at the top level of modules are no queries. Imports make a graph of
+  them, and a search finds the names of each import cycle together in linear time
+  (`names.rs`). An import inside the cycle adds nothing. The answer is what the
+  cycle finds outside itself, or `cyclic`.
 
 ### What stays Rust
 

@@ -34,7 +34,6 @@ impl Resolver<'_> {
         self.begin_reference();
         let answer = self.resolve_reference_inner(file, reference);
         if self.limit_hit() {
-            self.clear_after_limit();
             Answer::unresolved(Reason::TooDeep)
         } else {
             answer

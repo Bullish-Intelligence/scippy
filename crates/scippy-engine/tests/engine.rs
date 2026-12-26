@@ -1520,13 +1520,14 @@ mod limits {
     }
 
     #[test]
-    fn a_star_import_cycle_is_an_import_cycle() {
+    fn a_star_import_cycle_binds_no_name_of_its_own() {
         let r = run(&[
-            ("a.py", "from b import *\n"),
+            ("a.py", "from b import *\nlen\n"),
             ("b.py", "from a import *\n"),
             ("c.py", "from a import q\n"),
         ]);
-        assert_eq!(r.at("c.py", "q", 1), "unresolved cyclic");
+        assert_eq!(r.at("c.py", "q", 1), "unresolved name-not-in-module");
+        assert_eq!(r.at("a.py", "len", 1), "builtin");
     }
 
     #[test]
@@ -2965,13 +2966,13 @@ mod type_cycles {
     }
 
     #[test]
-    fn a_call_that_wraps_its_own_type_again_ends_with_an_unknown_part() {
-        // Each round of the cycle gives a type that holds the one before. Only the bound on the
-        // rounds ends it.
+    fn a_call_that_wraps_its_own_type_again_keeps_its_class() {
+        // Each round of the cycle gives a type that holds the one before. The bound on the levels
+        // of arguments ends it: the class is known, and only a deep argument is not.
         let code = "class A:\n    def wrap(self) -> \"A[Self]\": ...\ndef f():\n    x = A()\n    while x:\n        x = x.wrap()\n    x.wrap()\n";
         let r = run(&[("m.py", code)]);
-        assert_eq!(r.at("m.py", "wrap", 1), "unresolved receiver-unknown");
-        assert_eq!(r.at("m.py", "wrap", 2), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "wrap", 1), "m.py:wrap@2");
+        assert_eq!(r.at("m.py", "wrap", 2), "m.py:wrap@2");
     }
 
     /// `count` classes, each of which gives the next one to a loop. The last one gives a list of
@@ -3066,7 +3067,10 @@ mod kernel_order {
                 "from b import x\nclass A:\n    def m(self): ...\nclass B(A): ...\nclass C(A): ...\nx\n",
             ),
             ("b.py", "from a import x\nx = 1\n"),
-            ("c.py", "from a import missing\nprint(missing)\n"),
+            (
+                "c.py",
+                "from a import missing\nprint(missing)\nfrom b import x as y\nfrom lib import y\ny\n",
+            ),
         ];
         let base = run(&files);
         let base_key = key(&base);
@@ -3091,7 +3095,10 @@ mod kernel_order {
                 "from b import x\n\n\nclass A:\n    def m(self): ...\nclass B(A): ...\nclass C(A): ...\nx\n",
             ),
             ("b.py", "\nfrom a import x\n\nx = 1\n"),
-            ("c.py", "\nfrom a import missing\n\nprint(missing)\n"),
+            (
+                "c.py",
+                "\nfrom a import missing\n\nprint(missing)\nfrom b import x as y\n\nfrom lib import y\ny\n",
+            ),
         ];
         assert_eq!(
             base.rows.len(),

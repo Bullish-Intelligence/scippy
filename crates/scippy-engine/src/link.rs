@@ -56,6 +56,69 @@ pub struct ReferenceSite<'f> {
     pub base: Option<BaseOf>,
 }
 
+/// The call stack of the thread that resolves the references. The system gives it memory only where
+/// the thread uses it.
+const LINK_STACK: usize = 512 << 20;
+/// How many evaluations may nest on that stack. The budget of an answer ends a chain long before.
+/// Only a cycle nests deeper, because a cycle counts as one step.
+const LINK_FRAMES: usize = 8192;
+
+/// Resolve every reference on a thread with a deep call stack.
+fn answers(parsed: &ParsedFiles<'_>, order: &[FileId], reverse: bool) -> Vec<Vec<Linked>> {
+    let run = |frames| answers_here(parsed, order, reverse, frames);
+    std::thread::scope(|scope| {
+        let deep = std::thread::Builder::new()
+            .name("scippy-link".to_owned())
+            .stack_size(LINK_STACK)
+            .spawn_scoped(scope, || run(Some(LINK_FRAMES)));
+        match deep {
+            Ok(thread) => thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(_) => run(None),
+        }
+    })
+}
+
+fn answers_here(
+    parsed: &ParsedFiles<'_>,
+    file_order: &[FileId],
+    reverse: bool,
+    frames: Option<usize>,
+) -> Vec<Vec<Linked>> {
+    let resolver = Resolver::new(parsed);
+    if let Some(frames) = frames {
+        resolver.queries.set_max_frames(frames);
+    }
+    let all: Vec<FileId> = parsed.inventory().ids().collect();
+    let mut linked: Vec<Option<Vec<Linked>>> = all.iter().map(|_| None).collect();
+    for id in file_order.iter().chain(&all) {
+        if linked[id.index()].is_some() {
+            continue;
+        }
+        let mut refs: Vec<_> = parsed.get(*id).facts().ref_ids().collect();
+        if reverse {
+            refs.reverse();
+        }
+        let mut answers: Vec<Linked> = refs
+            .into_iter()
+            .map(|reference| {
+                let answer = resolver.resolve_reference(*id, reference);
+                Linked {
+                    reference,
+                    outcome: answer.outcome,
+                    route: answer.route,
+                }
+            })
+            .collect();
+        if reverse {
+            answers.reverse();
+        }
+        linked[id.index()] = Some(answers);
+    }
+    linked.into_iter().map(Option::unwrap_or_default).collect()
+}
+
 impl<'a> LinkedFacts<'a> {
     /// Resolve every reference of the parsed files.
     pub fn link(parsed: ParsedFiles<'a>) -> Self {
@@ -70,45 +133,7 @@ impl<'a> LinkedFacts<'a> {
         file_order: &[FileId],
         reverse_refs: bool,
     ) -> Self {
-        let linked = {
-            let resolver = Resolver::new(&parsed);
-            let mut settled: std::collections::HashMap<(FileId, crate::facts::RefIndex), Linked> =
-                std::collections::HashMap::new();
-            let all: Vec<FileId> = parsed.inventory().ids().collect();
-            let mut order = file_order.to_vec();
-            for id in &all {
-                if !order.contains(id) {
-                    order.push(*id);
-                }
-            }
-            for id in order {
-                let file = parsed.get(id);
-                let mut refs: Vec<_> = file.facts().ref_ids().collect();
-                if reverse_refs {
-                    refs.reverse();
-                }
-                for reference in refs {
-                    let answer = resolver.resolve_reference(id, reference);
-                    settled.insert(
-                        (id, reference),
-                        Linked {
-                            reference,
-                            outcome: answer.outcome,
-                            route: answer.route,
-                        },
-                    );
-                }
-            }
-            all.iter()
-                .map(|id| {
-                    let file = parsed.get(*id);
-                    file.facts()
-                        .ref_ids()
-                        .map(|reference| settled.remove(&(*id, reference)).expect("settled"))
-                        .collect()
-                })
-                .collect()
-        };
+        let linked = answers(&parsed, file_order, reverse_refs);
         let mut losses = parsed.inventory().losses().to_vec();
         let broken = parsed.iter().filter(|f| f.facts().has_syntax_error());
         losses.extend(broken.map(|f| {

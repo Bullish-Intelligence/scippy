@@ -63,7 +63,7 @@ pub(crate) struct Tree {
     files: HashMap<DefId, FileId>,
     /// The module that declares the module of a file.
     parents: HashMap<FileId, Module>,
-    /// The extensions of each type. The first question for a part of a type reads them.
+    /// The extensions of each type.
     blocks: OnceCell<HashMap<DefId, Vec<Block>>>,
 }
 
@@ -466,27 +466,27 @@ impl Resolver<'_> {
                 .files
                 .get(&id)
                 .map_or(Outcome::no(Reason::ModuleNotFound), |f| Outcome::module(*f)),
-            Binding::Imported(import) => self.query(QueryKey::Item(id, namespace), || {
-                let mut names = self.split_keeping_root(&import.module);
-                names.extend(import.item.as_deref());
-                let at = self.def(id).extent.start;
-                self.path(id.file, at, &names, namespace, Some(self.def(id).extent))
-            }),
+            Binding::Imported(_) => self.query(QueryKey::Item(id, namespace)),
         }
     }
 
-    fn query(&self, key: QueryKey, compute: impl FnOnce() -> Outcome) -> Outcome {
-        if self.limit_hit() {
-            return Outcome::no(Reason::TooDeep);
-        }
-        let cyclic = QueryValue::Outcome(Outcome::no(Reason::Cyclic));
-        let value = self
-            .queries
-            .get(key, cyclic, || QueryValue::Outcome(compute()));
+    /// What an import brings.
+    pub(crate) fn find_item(&self, id: DefId, namespace: u8) -> Outcome {
+        let Binding::Imported(import) = &self.def(id).binding else {
+            return Outcome::no(Reason::NoBinding);
+        };
+        let mut names = self.split_keeping_root(&import.module);
+        names.extend(import.item.as_deref());
+        let extent = self.def(id).extent;
+        self.path(id.file, extent.start, &names, namespace, Some(extent))
+    }
+
+    fn query(&self, key: QueryKey) -> Outcome {
+        let value = self.queries.get(key, self);
         match value {
             _ if self.limit_hit() => Outcome::no(Reason::TooDeep),
             QueryValue::Outcome(outcome) => outcome,
-            QueryValue::Order(_) => Outcome::no(Reason::NoBinding),
+            QueryValue::Order(_) | QueryValue::Type(_) => Outcome::no(Reason::NoBinding),
         }
     }
 
@@ -502,13 +502,11 @@ impl Resolver<'_> {
     ) -> Outcome {
         let once = globs == Globs::Once;
         let key = QueryKey::Star(file, scope, name.to_owned(), namespace, once);
-        self.query(key, || {
-            self.search_stars(file, scope, name, namespace, once)
-        })
+        self.query(key)
     }
 
     /// The search goes through the star imports level by level, and through each module once.
-    fn search_stars(
+    pub(crate) fn search_stars(
         &self,
         file: FileId,
         scope: ScopeId,
@@ -577,19 +575,15 @@ impl Resolver<'_> {
 
     /// The module or the type whose names a star import brings.
     fn star_target(&self, file: FileId, place: usize, once: bool) -> Outcome {
-        self.query(QueryKey::StarTarget(file, place, once), || {
-            let glob = &self.facts(file).globs[place];
-            let names = self.split_keeping_root(&glob.module);
-            let globs = if once { Globs::Skip } else { Globs::Once };
-            self.path_with(
-                file,
-                glob.whole.start,
-                &names,
-                TYPES,
-                Some(glob.whole),
-                globs,
-            )
-        })
+        self.query(QueryKey::StarTarget(file, place, once))
+    }
+
+    pub(crate) fn find_star_target(&self, file: FileId, place: usize, once: bool) -> Outcome {
+        let glob = &self.facts(file).globs[place];
+        let names = self.split_keeping_root(&glob.module);
+        let globs = if once { Globs::Skip } else { Globs::Once };
+        let at = glob.whole.start;
+        self.path_with(file, at, &names, TYPES, Some(glob.whole), globs)
     }
 
     /// The bindings that a module writes for a name.
@@ -727,11 +721,7 @@ impl Resolver<'_> {
             interfaces.extend(bounds.unwrap_or(&[]).iter().map(|b| (id.file, *b)));
         }
         let mut through_interface = Vec::new();
-        for block in entity
-            .sites()
-            .iter()
-            .flat_map(|id| self.blocks().get(id).into_iter().flatten())
-        {
+        for block in entity.sites().iter().flat_map(|id| self.blocks_of(*id)) {
             let mut found = self.parts_of_scope(block.file, block.body, name, namespace);
             if block.interface.is_none()
                 && found.iter().any(|id| !self.def(*id).public)
@@ -769,11 +759,14 @@ impl Resolver<'_> {
         answer(given)
     }
 
-    /// The extensions of each type of the project.
-    fn blocks(&self) -> &HashMap<DefId, Vec<Block>> {
-        if let Some(known) = self.tree().blocks.get() {
-            return known;
-        }
+    /// The extensions of each type of the project. While the resolver collects them, there are none:
+    /// the head of an extension cannot name its type through an extension.
+    fn blocks_of(&self, id: DefId) -> &[Block] {
+        let blocks = self.tree().blocks.get();
+        blocks.and_then(|b| b.get(&id)).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn collect_blocks(&self) {
         let mut found: HashMap<DefId, Vec<Block>> = HashMap::new();
         for file in self.inventory().ids() {
             let facts = self.facts(file);
@@ -786,14 +779,16 @@ impl Resolver<'_> {
                     body,
                     interface: extension.interface,
                 };
-                if let Place::Type(entity) = self.behind_alias(self.place_at(file, extension.ty)) {
+                self.queries.reset();
+                let place = self.behind_alias(self.place_at(file, extension.ty));
+                if let (Place::Type(entity), false) = (place, self.limit_hit()) {
                     for id in entity.sites() {
                         found.entry(*id).or_default().push(block);
                     }
                 }
             }
         }
-        self.tree().blocks.get_or_init(|| found)
+        let _ = self.tree().blocks.set(found);
     }
 
     /// The type that an alias stands for.

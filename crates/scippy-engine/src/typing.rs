@@ -12,9 +12,8 @@ use crate::facts::{Binding, Expr, RefKind, Written};
 use crate::inventory::FileId;
 use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
-use crate::resolver::Resolver;
+use crate::resolver::{QueryKey, QueryValue, Resolver};
 use crate::span::Span;
-use crate::store::Cost;
 use crate::tables::Pick;
 
 /// What an expression can be.
@@ -129,91 +128,16 @@ impl Resolver<'_> {
 
     /// The type of a declaration. A name that depends on its own type has the least type that
     /// holds all of its sources: a cycle adds nothing.
-    ///
-    /// A read of a type that is in the middle of its computation gives what the cycle holds so
-    /// far. The first type of a cycle, the root, computes the whole cycle again until no type of
-    /// it grows. A cycle that does not end in `MAX_CYCLE_ROUNDS` rounds gets an unknown part. Then
-    /// every type of the cycle is final. A type that read a type outside its cycle, before the root, is not final:
-    /// the cycle of that type decides.
     pub fn def_ty(&self, id: DefId) -> Ty {
-        if self.limit_hit() {
-            return too_deep();
-        }
-        if let Some(known) = self.types.borrow_mut().read(id) {
-            match known {
-                Known::Done(ty, cost) => {
-                    self.queries.charge(cost);
-                    return ty;
-                }
-                Known::Open(ty) | Known::Computed(ty) => {
-                    self.queries.charge(Cost::ONE);
-                    return ty;
-                }
-            }
-        }
-        if !self.eval_begin() {
-            return too_deep();
-        }
-        let ty = self.def_ty_inner(id);
-        let cost = self.queries.finish_eval();
-        if !self.limit_hit() && !cost.exceeds() {
-            self.types.borrow_mut().set_last_cost(cost);
-            self.queries.charge(cost);
-            ty
-        } else {
-            self.queries.charge(cost);
-            too_deep()
+        let value = self.queries.get(QueryKey::Type(id), self);
+        match value {
+            _ if self.limit_hit() => too_deep(),
+            QueryValue::Type(ty) => ty,
+            QueryValue::Outcome(_) | QueryValue::Order(_) => unknown(),
         }
     }
 
-    fn def_ty_inner(&self, id: DefId) -> Ty {
-        let Some((at, outer, mark)) = self.types.borrow_mut().open(id) else {
-            return too_deep();
-        };
-        let ty = self.compute_def_ty(id);
-        if self.limit_hit() {
-            return too_deep();
-        }
-        let hits = self.types.borrow_mut().take_hits();
-        let below: Vec<usize> = hits.iter().copied().filter(|h| *h < at).collect();
-        if below.is_empty() && hits.contains(&at) {
-            return self.settle_cycle(id, (at, mark), outer, ty);
-        }
-        self.types.borrow_mut().close(at, id, &ty, below, outer)
-    }
-
-    /// The type of the root of a cycle: compute the cycle again until no type of it grows.
-    fn settle_cycle(&self, id: DefId, place: (usize, usize), outer: Vec<usize>, first: Ty) -> Ty {
-        let (at, mark) = place;
-        let saved = self.types.borrow_mut().begin_cycle(id, &first);
-        for round in 0.. {
-            if self.limit_hit() {
-                return too_deep();
-            }
-            let before = self.types.borrow_mut().start_round();
-            let ty = self.compute_def_ty(id);
-            if self.limit_hit() {
-                return too_deep();
-            }
-            let mut memo = self.types.borrow_mut();
-            memo.take_hits();
-            memo.grow(id, &ty);
-            if memo.growth() == before {
-                break;
-            }
-            // A recursive generic constructor can grow a type forever. The cycle stops with an
-            // unknown part at the round bound, as the shipped evaluator did.
-            if round >= MAX_CYCLE_ROUNDS {
-                memo.grow(id, &unknown());
-                break;
-            }
-        }
-        self.types
-            .borrow_mut()
-            .end_cycle(at, id, (mark, saved), outer)
-    }
-
-    fn compute_def_ty(&self, id: DefId) -> Ty {
+    pub(crate) fn compute_def_ty(&self, id: DefId) -> Ty {
         let def = self.def(id);
         let written = match &def.binding {
             Binding::Imported(_) => return self.ty_of_outcome(&self.follow(id)),
@@ -603,186 +527,39 @@ fn atom_fits(atom: &Atom, room: &mut usize) -> bool {
     }
 }
 
-/// How often a cycle of types runs again. The atoms of a cycle can nest in each other, so a cycle
-/// can grow without end: the work budget counts evaluations and does not see the size of a type.
-const MAX_CYCLE_ROUNDS: u32 = 32;
+/// How deep the arguments of a type nest in a cycle. A method that returns `A[Self]` adds a level
+/// at each round, so a cycle through it would grow without end. A deeper argument is unknown.
+const MAX_CYCLE_NESTING: usize = 6;
 
-/// A type in the middle of its computation.
-struct Open {
-    id: DefId,
+/// The type that a member of a cycle holds, with the atoms that a new round gave.
+pub(crate) fn grown(held: &Ty, new: Ty) -> Ty {
+    let mut out = held.clone();
+    extend_unique(
+        &mut out,
+        new.into_iter().map(|a| flat(a, MAX_CYCLE_NESTING)),
+    );
+    out
 }
 
-/// The type of a member of a cycle, as one round of the cycle computed it.
-struct Round {
-    round: u64,
-    /// The final types that the type read, before its own place.
-    read: Vec<(usize, DefId)>,
-}
-
-/// What a read of the type memo found.
-pub(crate) enum Known {
-    Done(Ty, Cost),
-    Open(Ty),
-    Computed(Ty),
-}
-
-/// The types of the declarations that the engine knows, and the ones in the middle of their
-/// computation.
-#[derive(Default)]
-pub(crate) struct TypeMemo {
-    /// The final types.
-    done: std::collections::HashMap<DefId, Ty>,
-    /// The cost of each final type.
-    costs: std::collections::HashMap<DefId, Cost>,
-    /// The ids whose type the current `def_ty` just made final.
-    last_done: Vec<DefId>,
-    open: Vec<Open>,
-    /// The places in `open` that the computation in progress has read.
-    hits: Vec<usize>,
-    /// What each type of a cycle holds so far. The root of the cycle makes them final.
-    held: std::collections::HashMap<DefId, Ty>,
-    /// The types of the cycles in progress, in the order that they first held something.
-    members: Vec<DefId>,
-    /// The types of a cycle that the round in progress has computed already.
-    computed: std::collections::HashMap<DefId, Round>,
-    round: u64,
-    rounds: u64,
-    /// Counts the growth of the types that a cycle holds.
-    growth: u64,
-}
-
-impl TypeMemo {
-    pub(crate) fn clear(&mut self) {
-        self.done.clear();
-        self.costs.clear();
-        self.last_done.clear();
-        self.open.clear();
-        self.hits.clear();
-        self.held.clear();
-        self.members.clear();
-        self.computed.clear();
-        self.round = 0;
-        self.rounds = 0;
-        self.growth = 0;
-    }
-
-    fn mark_done(&mut self, id: DefId, ty: Ty) {
-        self.done.insert(id, ty);
-        self.last_done.push(id);
-    }
-
-    /// Give the types that the outermost `def_ty` just made final the cost of its evaluation.
-    fn set_last_cost(&mut self, cost: Cost) {
-        for id in self.last_done.drain(..) {
-            self.costs.insert(id, cost);
-        }
-    }
-
-    /// The final type, what a cycle holds for the type, or nothing when the type has to be
-    /// computed. A read of an open type is a hit.
-    fn read(&mut self, id: DefId) -> Option<Known> {
-        if let Some(done) = self.done.get(&id) {
-            let cost = self.costs.get(&id).copied().unwrap_or(Cost::ONE);
-            return Some(Known::Done(done.clone(), cost));
-        }
-        if let Some(at) = self.open.iter().position(|open| open.id == id) {
-            self.hit(at);
-            return Some(Known::Open(self.held.get(&id).cloned().unwrap_or_default()));
-        }
-        let found = self.computed.get(&id).filter(|c| c.round == self.round)?;
-        let places: Vec<usize> = found
-            .read
-            .iter()
-            .filter(|(at, open)| self.open.get(*at).is_some_and(|o| o.id == *open))
-            .map(|(at, _)| *at)
-            .collect();
-        places.into_iter().for_each(|at| self.hit(at));
-        Some(Known::Computed(
-            self.held.get(&id).cloned().unwrap_or_default(),
-        ))
-    }
-
-    fn hit(&mut self, at: usize) {
-        if !self.hits.contains(&at) {
-            self.hits.push(at);
-        }
-    }
-
-    /// Open the type of `id`. Return its place, the reads of the computation around it, and the
-    /// place in the members from where its cycle can start.
-    fn open(&mut self, id: DefId) -> Option<(usize, Vec<usize>, usize)> {
-        if self.open.len() >= 2048 {
-            return None;
-        }
-        self.open.push(Open { id });
-        let hits = std::mem::take(&mut self.hits);
-        Some((self.open.len() - 1, hits, self.members.len()))
-    }
-
-    /// The places that the computation read since the last call.
-    fn take_hits(&mut self) -> Vec<usize> {
-        std::mem::take(&mut self.hits)
-    }
-
-    /// Add the type to what the cycle holds for `id`.
-    fn grow(&mut self, id: DefId, ty: &Ty) {
-        if !self.held.contains_key(&id) {
-            self.members.push(id);
-        }
-        let held = self.held.entry(id).or_default();
-        let before = held.len();
-        extend_unique(held, ty.iter().cloned());
-        self.growth += u64::from(held.len() > before);
-    }
-
-    fn growth(&self) -> u64 {
-        self.growth
-    }
-
-    /// Close a type that is no root of a cycle. A type that read no open type is final. Any
-    /// other type is part of a cycle: it holds what it computed, and the root computes it again.
-    fn close(&mut self, at: usize, id: DefId, ty: &Ty, below: Vec<usize>, outer: Vec<usize>) -> Ty {
-        let read: Vec<(usize, DefId)> = below.iter().map(|p| (*p, self.open[*p].id)).collect();
-        self.open.truncate(at);
-        self.hits = outer;
-        if below.is_empty() {
-            self.mark_done(id, ty.clone());
-            return ty.clone();
-        }
-        self.grow(id, ty);
-        let round = self.round;
-        self.computed.insert(id, Round { round, read });
-        below.into_iter().for_each(|p| self.hit(p));
-        self.held[&id].clone()
-    }
-
-    /// The type `id` is the root of a cycle. Return the round around it.
-    fn begin_cycle(&mut self, id: DefId, first: &Ty) -> u64 {
-        self.grow(id, first);
-        self.round
-    }
-
-    /// Start a round of the root. Return the growth before it.
-    fn start_round(&mut self) -> u64 {
-        self.rounds += 1;
-        self.round = self.rounds;
-        self.growth
-    }
-
-    /// The cycle holds what it can. Make its types final, and close the root.
-    fn end_cycle(&mut self, at: usize, id: DefId, from: (usize, u64), outer: Vec<usize>) -> Ty {
-        let (mark, round) = from;
-        self.round = round;
-        self.open.truncate(at);
-        self.hits = outer;
-        for member in self.members.split_off(mark.min(self.members.len())) {
-            let mut ty = self.held.remove(&member).unwrap_or_default();
-            if ty.is_empty() {
-                ty = unknown();
-            }
-            self.computed.remove(&member);
-            self.mark_done(member, ty);
-        }
-        self.done.get(&id).cloned().unwrap_or_else(unknown)
+/// The atom with at most `levels` levels of arguments.
+fn flat(atom: Atom, levels: usize) -> Atom {
+    let all = |args: Vec<Ty>| -> Vec<Ty> {
+        args.into_iter()
+            .map(|arg| {
+                let mut out = Ty::new();
+                match levels.checked_sub(1) {
+                    Some(left) => extend_unique(&mut out, arg.into_iter().map(|a| flat(a, left))),
+                    None if arg.is_empty() => {}
+                    None => out = unknown(),
+                }
+                out
+            })
+            .collect()
+    };
+    match atom {
+        Atom::Inst(class, args) => Atom::Inst(class, all(args)),
+        Atom::Ext(name, args) => Atom::Ext(name, all(args)),
+        Atom::Func(func, Some(owner)) => Atom::Func(func, Some(Box::new(flat(*owner, levels)))),
+        other => other,
     }
 }

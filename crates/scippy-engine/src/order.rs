@@ -37,23 +37,15 @@ impl Resolver<'_> {
         if self.limit_hit() {
             return Err(Failure::TooDeep);
         }
-        let key = QueryKey::Order(class);
-        let value = self
-            .queries
-            .get(key, QueryValue::Order(Err(Failure::NoOrder)), || {
-                QueryValue::Order(self.compute_order(class))
-            });
-        let QueryValue::Order(result) = value else {
-            unreachable!()
-        };
-        if self.limit_hit() {
-            Err(Failure::TooDeep)
-        } else {
-            result
+        let value = self.queries.get(QueryKey::Order(class), self);
+        match value {
+            _ if self.limit_hit() => Err(Failure::TooDeep),
+            QueryValue::Order(result) => result,
+            QueryValue::Outcome(_) | QueryValue::Type(_) => Err(Failure::NoOrder),
         }
     }
 
-    fn compute_order(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
+    pub(crate) fn compute_order(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
         match self.pack.types.class_order {
             ClassOrder::DepthFirst => self.depth_first(class),
             ClassOrder::Linear(on_inconsistent) => match self.merge(class) {

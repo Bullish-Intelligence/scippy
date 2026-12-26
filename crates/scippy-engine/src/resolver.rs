@@ -10,13 +10,15 @@ use scippy_model::Candidates;
 
 use crate::inventory::{FileId, Inventory};
 use crate::modules::Tree;
+use crate::names::Names;
 use crate::order::{Ancestor, Failure};
 use crate::outcome::{DefId, Entity, Outcome, Outside, Reason, Route, Site, Target};
 use crate::pack::Pack;
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::paths::{Located, Paths};
 use crate::span::{Span, containing};
-use crate::store::QueryStore;
+use crate::store::{Evaluator, QueryStore};
+use crate::typing::Ty;
 
 /// An outcome and the mechanism that decided it.
 #[derive(Clone, Debug)]
@@ -45,9 +47,13 @@ impl Answer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// A question that the resolver keeps the answer of. Its order is the order in which the store
+/// computes the members of a cycle.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum QueryKey {
-    TopMember(FileId, String, u8),
+    /// The type of a declaration.
+    Type(DefId),
+    /// The order of the base classes of a class.
     Order(DefId),
     /// What an import brings, in a namespace.
     Item(DefId, u8),
@@ -57,9 +63,10 @@ pub(crate) enum QueryKey {
     StarTarget(FileId, usize, bool),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum QueryValue {
     Outcome(Outcome),
+    Type(Ty),
     Order(Result<std::rc::Rc<[Ancestor]>, Failure>),
 }
 
@@ -70,7 +77,7 @@ pub(crate) struct Resolver<'a> {
     /// The module tree, for a pack with one.
     tree: Tree,
     paths: Option<Paths<'a>>,
-    pub(crate) types: RefCell<crate::typing::TypeMemo>,
+    pub(crate) names: Names,
     pub(crate) queries: QueryStore<QueryKey, QueryValue>,
 }
 
@@ -82,11 +89,14 @@ impl<'a> Resolver<'a> {
             inventory: parsed.inventory(),
             tree: Tree::default(),
             paths: Paths::new(parsed.inventory()),
-            types: RefCell::default(),
+            names: RefCell::default(),
             queries: QueryStore::new(),
         };
         if let Some(table) = &resolver.pack.modules {
             resolver.tree = Tree::build(&resolver, table);
+            resolver.collect_blocks();
+            // These answers did not know the extensions.
+            resolver.queries = QueryStore::new();
         }
         resolver
     }
@@ -118,14 +128,7 @@ impl<'a> Resolver<'a> {
 
     /// Start one top-level reference. The budget is fresh, completed answers stay.
     pub(crate) fn begin_reference(&self) {
-        self.queries.reset_budget();
-    }
-
-    /// Drop all answers after a resource limit stopped the evaluation.
-    pub(crate) fn clear_after_limit(&self) {
-        self.queries.reset_budget();
-        self.queries.clear_done();
-        self.types.borrow_mut().clear();
+        self.queries.reset();
     }
 
     pub fn file(&self, id: FileId) -> &'a ParsedFile {
@@ -329,7 +332,7 @@ impl<'a> Resolver<'a> {
 
     /// A star import of the module brings the name. A module that lists its exports in full
     /// brings those names. Another module brings the names that are not private.
-    fn brings(&self, unit: FileId, name: &str) -> bool {
+    pub(crate) fn brings(&self, unit: FileId, name: &str) -> bool {
         match &self.facts(unit).exports {
             Some(listed) => listed.iter().any(|n| n == name),
             None => !self.is_private(name),
@@ -344,46 +347,9 @@ impl<'a> Resolver<'a> {
             .is_some_and(|prefix| name.starts_with(prefix.as_str()))
     }
 
-    /// The declaration itself, or what an import brings, in the value namespace.
-    pub fn follow(&self, id: DefId) -> Outcome {
-        self.follow_ns(id, 0)
-    }
-
-    pub fn follow_ns(&self, id: DefId, namespace: u8) -> Outcome {
-        if self.limit_hit() {
-            return Outcome::no(Reason::TooDeep);
-        }
-        self.compute_follow(id, namespace)
-    }
-
-    fn compute_follow(&self, id: DefId, namespace: u8) -> Outcome {
-        let Binding::Imported(import) = &self.def(id).binding else {
-            return Outcome::Resolved(Target::Entity(self.entity_of(id)));
-        };
-        let unit = match self.locate(id.file, &import.module) {
-            Located::File(unit) => unit,
-            Located::Outside(listing) => {
-                let path = self.split(&import.module);
-                let outside = Outside::new(path, import.item.clone(), listing);
-                return Outcome::Resolved(Target::Outside(outside));
-            }
-            Located::Missing => return Outcome::no(Reason::ModuleNotFound),
-            Located::Folder(dir) => return self.in_folder(&dir, import.item.as_deref()),
-        };
-        let Some(item) = &import.item else {
-            return Outcome::module(unit);
-        };
-        match self.top_member_ns(unit, item, namespace) {
-            Outcome::Unresolved(reason @ (Reason::NameNotInModule | Reason::Cyclic)) => self
-                .child_module(unit, item)
-                .map_or_else(|| Outcome::no(reason), Outcome::module),
-            found => found,
-        }
-    }
-
     /// An import of a folder, or of a name from a folder: a file below it is a module, and a folder
     /// is a folder. The folder has no target of its own.
-    fn in_folder(&self, dir: &str, item: Option<&str>) -> Outcome {
+    pub(crate) fn in_folder(&self, dir: &str, item: Option<&str>) -> Outcome {
         let Some(item) = item else {
             return Outcome::no(Reason::NamespaceFolder);
         };
@@ -403,68 +369,66 @@ impl<'a> Resolver<'a> {
         };
         Entity::group(&[site]).remove(0)
     }
+}
 
-    /// A name that the top level of a module binds. The rule is the one of [`Self::bindings`].
-    /// A name that the search meets again on its own way is an import cycle.
-    pub fn top_member(&self, unit: FileId, name: &str) -> Outcome {
-        self.top_member_ns(unit, name, 0)
-    }
-
-    pub fn top_member_ns(&self, unit: FileId, name: &str, namespace: u8) -> Outcome {
-        if self.limit_hit() {
-            return Outcome::no(Reason::TooDeep);
-        }
-        let key = QueryKey::TopMember(unit, name.to_owned(), namespace);
-        let value = self.queries.get(
-            key,
-            QueryValue::Outcome(Outcome::no(Reason::Cyclic)),
-            || QueryValue::Outcome(self.top_level_name(unit, name, namespace)),
-        );
-        let QueryValue::Outcome(outcome) = value else {
-            unreachable!()
-        };
-        if self.limit_hit() {
-            Outcome::no(Reason::TooDeep)
-        } else {
-            outcome
-        }
-    }
-
-    fn top_level_name(&self, unit: FileId, name: &str, namespace: u8) -> Outcome {
-        let facts = self.facts(unit);
-        let top: Vec<LocalDef> = facts
-            .defs_named(name)
-            .iter()
-            .copied()
-            .filter(|l| {
-                let def = facts.def(*l);
-                def.scope == ScopeId::ROOT
-                    && !matches!(def.reach, Reach::Member)
-                    && (namespace == 2 || def.namespace == 2 || def.namespace == namespace)
-            })
-            .collect();
-        if !top.is_empty() {
-            return self.bindings_ns(unit, &top, namespace).outcome;
-        }
-        self.glob_member(unit, name, namespace)
-            .unwrap_or_else(|| Outcome::no(Reason::NameNotInModule))
-    }
-
-    /// A name that a module gets from its star imports.
-    fn glob_member(&self, unit: FileId, name: &str, namespace: u8) -> Option<Outcome> {
-        for glob in self.facts(unit).globs.iter().rev() {
-            let Located::File(next) = self.locate(unit, &glob.module) else {
-                return None;
-            };
-            if !self.brings(next, name) {
-                continue;
+impl Evaluator<QueryKey, QueryValue> for Resolver<'_> {
+    fn compute(&self, key: &QueryKey) -> QueryValue {
+        match key {
+            QueryKey::Type(id) => QueryValue::Type(self.compute_def_ty(*id)),
+            QueryKey::Order(class) => QueryValue::Order(self.compute_order(*class)),
+            QueryKey::Item(id, namespace) => QueryValue::Outcome(self.find_item(*id, *namespace)),
+            QueryKey::Star(file, scope, name, namespace, once) => {
+                QueryValue::Outcome(self.search_stars(*file, *scope, name, *namespace, *once))
             }
-            match self.top_member_ns(next, name, namespace) {
-                Outcome::Unresolved(Reason::NameNotInModule) => {}
-                found => return Some(found),
+            QueryKey::StarTarget(file, place, once) => {
+                QueryValue::Outcome(self.find_star_target(*file, *place, *once))
             }
         }
-        None
+    }
+
+    /// A cycle starts with nothing: no type, no order, and no target.
+    fn bottom(&self, key: &QueryKey) -> QueryValue {
+        match key {
+            QueryKey::Type(_) => QueryValue::Type(Ty::new()),
+            QueryKey::Order(_) => QueryValue::Order(Err(Failure::NoOrder)),
+            QueryKey::Item(..) | QueryKey::Star(..) | QueryKey::StarTarget(..) => {
+                QueryValue::Outcome(Outcome::no(Reason::Cyclic))
+            }
+        }
+    }
+
+    /// A search that found nothing adds nothing to the others of its cycle.
+    fn shown(&self, key: &QueryKey, held: QueryValue) -> QueryValue {
+        match held {
+            QueryValue::Outcome(Outcome::Unresolved(_)) => self.bottom(key),
+            held => held,
+        }
+    }
+
+    /// The type of a member of a cycle only grows. Other answers follow what they read.
+    fn join(&self, _: &QueryKey, held: &QueryValue, new: QueryValue) -> QueryValue {
+        match (held, new) {
+            (QueryValue::Type(held), QueryValue::Type(new)) => {
+                QueryValue::Type(crate::typing::grown(held, new))
+            }
+            (_, new) => new,
+        }
+    }
+
+    /// A type with no source outside its cycle is unknown.
+    fn settled(&self, _: &QueryKey, held: QueryValue) -> QueryValue {
+        match held {
+            QueryValue::Type(ty) if ty.is_empty() => QueryValue::Type(crate::typing::unknown()),
+            held => held,
+        }
+    }
+
+    /// A type only grows, and slowly. The other answers can go back and forth for ever.
+    fn unstable(&self, key: &QueryKey) -> (usize, Option<QueryValue>) {
+        match key {
+            QueryKey::Type(_) => (1000, None),
+            _ => (32, Some(self.bottom(key))),
+        }
     }
 }
 

@@ -27,6 +27,7 @@ mod inventory;
 mod link;
 mod members;
 mod modules;
+mod names;
 mod order;
 mod outcome;
 mod pack;
