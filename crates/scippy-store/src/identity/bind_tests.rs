@@ -1108,18 +1108,15 @@ fn a_rejected_parent_orphans_its_parameters() {
     assert_eq!(state_of(&w.param("a/g().", "p")), "matched");
     // Reject the move. The parameter has no state of its own, so the store still shows it matched.
     w.store().reject(&parent).unwrap();
-    // The same input again: the rebinding is skipped, and the parameter is still orphaned.
+    // The same input again: the declaration g gets a new entity, with a new parameter.
     let again = w.publish(&make("g"));
-    assert!(again.skipped);
-    let after = |w: &World| w.rows().into_iter().find(|r| r.id == old_param).unwrap();
-    assert_eq!(state_of(&after(&w)), "orphaned");
-    // A later input: the declaration g mints a new entity, with a new parameter.
-    w.tag = "later".into();
-    w.publish(&make("g"));
-    assert_eq!(state_of(&after(&w)), "orphaned");
+    assert!(!again.skipped);
+    let after = w.rows().into_iter().find(|r| r.id == old_param).unwrap();
+    assert_eq!(state_of(&after), "orphaned");
     assert_ne!(w.row("a/g().").id, parent);
     assert_ne!(w.param("a/g().", "p").id, old_param);
     assert_eq!(state_of(&w.param("a/g().", "p")), "matched");
+    assert!(w.publish(&make("g")).skipped);
 }
 
 #[test]

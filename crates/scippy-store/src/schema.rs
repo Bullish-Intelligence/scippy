@@ -69,10 +69,16 @@ impl Format {
 
     /// Open the database for writing. Create the file and its tables when they are missing.
     pub(crate) fn open(&self, path: &Path) -> Result<Connection, StoreError> {
+        // Look at the file through a reader first. A writer can change the bytes of a file that it
+        // refuses: it folds the WAL of a foreign database into the file when it closes.
+        if path.exists() {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(storage)?;
+            db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
+            self.accept(&self.header(&db, path)?, path)?;
+        }
         let mut db = Connection::open(path).map_err(storage)?;
         db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
-        // Check the file before the switch to WAL, which writes the header.
-        self.accept(&self.header(&db, path)?, path)?;
         enable_wal(&db)?;
         // A rebuild drops tables in one step, so the foreign keys wait until it ends. The pragma
         // has no effect inside a transaction.

@@ -9,7 +9,7 @@ use scippy_model::{
     KeyPart, Kind, ProjectRelativePath, RunInfo, Snapshot, sha256_hex,
 };
 
-use crate::identity::{IdentityOptions, IdentityStore};
+use crate::identity::IdentityStore;
 use crate::*;
 
 /// One file of a snapshot.
@@ -128,7 +128,7 @@ impl World {
     }
 
     pub fn store(&self) -> IdentityStore {
-        IdentityStore::open(self.identity_path(), &IdentityOptions::default()).unwrap()
+        IdentityStore::open(self.identity_path()).unwrap()
     }
 
     /// The options of a run over `snapshot` that follows the last published run.

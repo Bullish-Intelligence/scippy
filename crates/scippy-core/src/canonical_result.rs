@@ -59,35 +59,25 @@ fn key_of_symbol_inner(
     display_name: &str,
     container: &[String],
 ) -> EntityKey {
+    let origin = |package| EntityOriginKey {
+        pack: pack.unwrap_or("").into(),
+        root: String::new(),
+        package,
+    };
+    // A local symbol lives inside its container path. The document tells it from the others.
     if text.starts_with("local ") {
-        let mut parents: Vec<KeyPart> = container
-            .iter()
-            .map(|name| KeyPart::new("term", name.clone()))
-            .collect();
-        if parents.is_empty() {
-            return EntityKey {
-                origin: EntityOriginKey {
-                    pack: pack.unwrap_or("").into(),
-                    root: String::new(),
-                    package: None,
-                },
-                parents: Vec::new(),
-                own: KeyPart::new("local", text.to_owned()).with_discriminator(document_path),
-            };
-        }
-        // Local symbols live inside their container path plus the document discriminator.
-        let last = KeyPart::new("local", display_name.to_owned()).with_discriminator(document_path);
-        if let Some(parent) = parents.pop() {
-            parents.push(parent);
-        }
+        let name = if container.is_empty() {
+            text
+        } else {
+            display_name
+        };
         return EntityKey {
-            origin: EntityOriginKey {
-                pack: pack.unwrap_or("").into(),
-                root: String::new(),
-                package: None,
-            },
-            parents,
-            own: last,
+            origin: origin(None),
+            parents: container
+                .iter()
+                .map(|name| KeyPart::new("term", name.clone()))
+                .collect(),
+            own: KeyPart::new("local", name).with_discriminator(document_path),
         };
     }
     if let Ok(parsed) = scip::symbol::parse_symbol(text) {
@@ -116,29 +106,16 @@ fn key_of_symbol_inner(
         }
         if let Some(own) = parts.pop() {
             return EntityKey {
-                origin: EntityOriginKey {
-                    pack: pack.unwrap_or("").into(),
-                    root: String::new(),
-                    package,
-                },
+                origin: origin(package),
                 parents: parts,
                 own,
             };
         }
     }
-    let mut parents: Vec<KeyPart> = container
-        .iter()
-        .map(|name| KeyPart::new("term", name.clone()))
-        .collect();
-    parents.push(KeyPart::new("term", display_name.to_owned()));
     EntityKey {
-        origin: EntityOriginKey {
-            pack: pack.unwrap_or("").into(),
-            root: String::new(),
-            package: None,
-        },
+        origin: origin(None),
         parents: Vec::new(),
-        own: KeyPart::new("term", display_name.to_owned()).with_discriminator(document_path),
+        own: KeyPart::new("term", display_name).with_discriminator(document_path),
     }
 }
 

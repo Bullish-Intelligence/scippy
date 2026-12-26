@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::StoreError;
 use crate::schema::{Format, OtherVersion, storage};
@@ -467,26 +467,6 @@ pub use rebind::{BindOptions, BindReport, MIN_BODY_TOKENS, PreviousFiles};
 
 // ---- The store ----
 
-/// Options of [`IdentityStore::open`].
-#[derive(Debug, Default, Clone)]
-#[non_exhaustive]
-pub struct IdentityOptions {
-    /// The root set key of the run. The store binds to the first key. `None` skips the guard.
-    pub root_key: Option<String>,
-    /// Bind the store to `root_key` when it holds another key. The data stays.
-    pub replace_root_set: bool,
-}
-
-impl IdentityOptions {
-    /// Options that guard the store with `root_key`.
-    pub fn with_root_key(root_key: impl Into<String>) -> Self {
-        Self {
-            root_key: Some(root_key.into()),
-            replace_root_set: false,
-        }
-    }
-}
-
 /// The identity store. It holds entities, locators, outcomes, vetoes, and annotations.
 #[derive(Debug)]
 pub struct IdentityStore {
@@ -495,21 +475,12 @@ pub struct IdentityStore {
 }
 
 impl IdentityStore {
-    /// Open or create the identity store.
-    ///
-    /// A file with another format version is refused and stays as it is. So is a store that
-    /// belongs to another root set, unless `options.replace_root_set` is set. Then the store
-    /// binds to the new root set and keeps its data.
-    pub fn open(path: impl AsRef<Path>, options: &IdentityOptions) -> Result<Self, StoreError> {
-        let mut db = FORMAT.open(path.as_ref())?;
-        if let Some(key) = &options.root_key {
-            let tx = db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(storage)?;
-            guard_root_set(&tx, key, options.replace_root_set)?;
-            tx.commit().map_err(storage)?;
-        }
-        Ok(Self { db })
+    /// Open or create the identity store. A file with another format version is refused and stays
+    /// as it is.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Ok(Self {
+            db: FORMAT.open(path.as_ref())?,
+        })
     }
 
     /// Open the store for reading. It never writes and never creates the file.
@@ -517,34 +488,6 @@ impl IdentityStore {
         Ok(Self {
             db: FORMAT.open_read_only(path.as_ref())?,
         })
-    }
-}
-
-/// Bind a store to a root set, or refuse a store that holds another one.
-fn guard_root_set(tx: &Transaction<'_>, key: &str, replace: bool) -> Result<(), StoreError> {
-    let stored: Option<String> = tx
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            [META_ROOT_KEY],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(storage)?;
-    match stored {
-        Some(stored) if stored == key => Ok(()),
-        Some(stored) if !replace => Err(StoreError::RootSetMismatch {
-            stored,
-            requested: key.into(),
-        }),
-        _ => {
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![META_ROOT_KEY, key],
-            )
-            .map_err(storage)?;
-            Ok(())
-        }
     }
 }
 
@@ -758,31 +701,9 @@ impl IdentityStore {
                 "a matched entity has no outcome row".into(),
             ));
         }
-        let candidates = if row.candidates.is_empty() {
-            None
-        } else {
-            Some(
-                serde_json::to_string(&row.candidates)
-                    .map_err(|e| StoreError::Storage(e.to_string()))?,
-            )
-        };
-        self.db
-            .execute(
-                "INSERT INTO outcome (entity_id, outcome, tier, candidates, since_digest)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(entity_id) DO UPDATE SET outcome = excluded.outcome,
-                   tier = excluded.tier, candidates = excluded.candidates,
-                   since_digest = excluded.since_digest",
-                params![
-                    row.entity_id,
-                    row.outcome.as_str(),
-                    row.tier.map(Tier::as_str),
-                    candidates,
-                    row.since_digest
-                ],
-            )
-            .map_err(storage)?;
-        Ok(())
+        let tx = self.db.transaction().map_err(storage)?;
+        rebind::apply::write_outcome(&tx, row)?;
+        tx.commit().map_err(storage)
     }
 
     /// Remove the outcome row of an entity: the entity is `matched` again.
@@ -817,27 +738,7 @@ impl IdentityStore {
         let Some((entity_id, outcome, tier, candidates, since_digest)) = row else {
             return Ok(None);
         };
-        let outcome = BindOutcome::parse(&outcome)
-            .ok_or_else(|| StoreError::Storage(format!("unknown outcome {outcome:?}")))?;
-        let tier = match tier {
-            Some(text) => Some(
-                Tier::parse(&text)
-                    .ok_or_else(|| StoreError::Storage(format!("unknown tier {text:?}")))?,
-            ),
-            None => None,
-        };
-        let candidates = match candidates {
-            Some(text) => serde_json::from_str(&text)
-                .map_err(|e| StoreError::Storage(format!("bad candidates: {e}")))?,
-            None => Vec::new(),
-        };
-        Ok(Some(OutcomeRow {
-            entity_id,
-            outcome,
-            tier,
-            candidates,
-            since_digest,
-        }))
+        rebind::apply::parse_outcome(entity_id, outcome, tier, candidates, since_digest).map(Some)
     }
 
     /// Forbid a binding of an entity to a key. Repeating a veto does nothing.

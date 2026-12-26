@@ -10,18 +10,18 @@
 //!
 //! Both families bind in one transaction.
 
-mod apply;
+pub(super) mod apply;
 mod input;
 mod tiers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
-use rusqlite::TransactionBehavior;
+use rusqlite::{Transaction, TransactionBehavior};
 use scippy_model::Snapshot;
 
 use self::input::Input;
-use super::{EntityKind, Family, IdSource, IdentityStore, META_BOUND_INPUT_DIGEST};
+use super::{EntityKind, Family, IdSource, IdentityStore, META_BOUND_INPUT_DIGEST, META_ROOT_KEY};
 use crate::StoreError;
 use crate::schema::storage;
 
@@ -36,11 +36,20 @@ pub(crate) const ORPHAN_GC_PUBLISHES: usize = 100;
 const META_RECENT_DIGESTS: &str = "recent_digests";
 
 /// The `meta` key of the items digest of a family.
-pub(super) fn items_meta_key(family: Family) -> &'static str {
+fn items_meta_key(family: Family) -> &'static str {
     match family {
         Family::Code => "bound_items_digest",
         Family::Note => "bound_items_digest_note",
     }
+}
+
+/// Make the next bind run, also when no declaration changes: a review changed what can bind.
+pub(super) fn bind_again(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    for family in [Family::Code, Family::Note] {
+        tx.execute("DELETE FROM meta WHERE key = ?1", [items_meta_key(family)])
+            .map_err(storage)?;
+    }
+    Ok(())
 }
 
 /// The separator of the parts of a compound key in memory.
@@ -149,6 +158,11 @@ pub struct BindOptions {
     pub previous: Option<PreviousFiles>,
     /// The smallest body that a body digest can bind.
     pub min_body_tokens: i64,
+    /// The key of the project root. The store belongs to the first one, and a run of another
+    /// root is refused. `None` skips the test.
+    pub root_key: Option<String>,
+    /// Give the store to `root_key` when it belongs to another root. The data stays.
+    pub replace_root_set: bool,
 }
 
 impl BindOptions {
@@ -158,6 +172,8 @@ impl BindOptions {
             input_digest: input_digest.into(),
             previous: None,
             min_body_tokens: MIN_BODY_TOKENS,
+            root_key: None,
+            replace_root_set: false,
         }
     }
 }
@@ -207,6 +223,18 @@ impl BindReport {
 
 // ---- The entry point ----
 
+/// Bind a store to a root set, or refuse a store that holds another one.
+fn guard_root_set(tx: &Transaction<'_>, key: &str, replace: bool) -> Result<(), StoreError> {
+    match apply::meta(tx, META_ROOT_KEY)? {
+        Some(stored) if stored == key => Ok(()),
+        Some(stored) if !replace => Err(StoreError::RootSetMismatch {
+            stored,
+            requested: key.into(),
+        }),
+        _ => apply::set_meta(tx, META_ROOT_KEY, key),
+    }
+}
+
 impl IdentityStore {
     /// Bind the declarations of `snapshot` to durable entity ids, in one transaction. A stop at
     /// any point leaves the store as it was.
@@ -227,6 +255,9 @@ impl IdentityStore {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
+        if let Some(key) = &options.root_key {
+            guard_root_set(&tx, key, options.replace_root_set)?;
+        }
         // The input digest does not cover the package version, which is in each symbol. The
         // items digests do, so a version-only bump rebinds.
         let digest = options.input_digest.as_str();
@@ -244,8 +275,6 @@ impl IdentityStore {
                     == Some(input.items_digest().as_str());
         }
         let report = if same {
-            apply::orphan_children(&tx, Family::Code, digest)?;
-            apply::orphan_children(&tx, Family::Note, digest)?;
             BindReport {
                 skipped: true,
                 ..BindReport::default()

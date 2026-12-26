@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use scippy_model::sha256_hex;
 use scippy_store::{
-    BindOptions, BindReport, FactsStore, IdSource, IdentityOptions, IdentityStore, PublishOptions,
-    SystemIds, default_identity_path,
+    BindOptions, BindReport, FactsStore, IdSource, IdentityStore, PublishOptions, SystemIds,
+    default_identity_path,
 };
 
 use crate::{Error, Indexed};
@@ -76,12 +76,11 @@ impl Indexed {
             let Some(path) = &databases.identity else {
                 return Ok(None);
             };
-            let mut options =
-                IdentityOptions::with_root_key(sha256_hex(snapshot.run.project_root.as_bytes()));
-            options.replace_root_set = databases.replace_root_set;
-            let mut identity = IdentityStore::open(path, &options)?;
             let mut options = BindOptions::new(digest);
             options.previous = previous;
+            options.root_key = Some(sha256_hex(snapshot.run.project_root.as_bytes()));
+            options.replace_root_set = databases.replace_root_set;
+            let mut identity = IdentityStore::open(path)?;
             identity.bind(snapshot, &options, ids).map(Some)
         })?;
         Ok(Published {

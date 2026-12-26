@@ -8,9 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use scippy::{Databases, Error, Published, Scippy};
-use scippy_store::{
-    AnnotationFilter, BindOutcome, FixedIds, IdentityOptions, IdentityStore, StoreError,
-};
+use scippy_store::{AnnotationFilter, BindOutcome, FixedIds, IdentityStore, StoreError};
 
 /// One project folder with its databases.
 struct Project {
@@ -73,7 +71,7 @@ impl Project {
     }
 
     fn store(&self) -> IdentityStore {
-        IdentityStore::open(self.identity(), &IdentityOptions::default()).unwrap()
+        IdentityStore::open(self.identity()).unwrap()
     }
 
     /// Annotate the entity at `locator`. The text of the annotation is the locator.
@@ -336,6 +334,37 @@ fn a_rejected_move_does_not_return() {
         p.publish();
         assert_eq!(p.place("a.py::alpha"), "orphaned a.py alpha", "run {n}");
     }
+}
+
+/// The declaration that a rejected entity leaves gets an entity of its own, also when no file
+/// changes.
+#[test]
+fn a_rejected_declaration_can_be_annotated_after_the_next_publish() {
+    let p = Project::annotated(&[("a.py", &function("alpha"))], &["a.py::alpha"]);
+    p.write("a.py", &function("beta"));
+    p.publish();
+    p.store().reject("a.py::beta").unwrap();
+    p.publish();
+    p.annotate("a.py::beta");
+    assert_eq!(p.place("a.py::beta"), "matched a.py beta");
+    assert_eq!(p.place("a.py::alpha"), "orphaned a.py alpha");
+}
+
+/// Two lost entities can have the key of the candidate. Only the declaration of today counts.
+#[test]
+fn a_lost_entity_with_the_same_key_does_not_block_an_accept() {
+    let p = Project::annotated(&[("a.py", &function("alpha"))], &["a.py::alpha"]);
+    let another = "def alpha(q, r):\n    while q < r:\n        q = q * 3 - r + len(str(q))\n    return [q, r]\n";
+    for text in ["z = 1\n", &other_alpha(), "z = 2\n", another] {
+        p.write("a.py", text);
+        p.publish();
+    }
+    let id = entity_of(&p.store(), "a.py::alpha");
+    let key = p.candidates("a.py::alpha").remove(0);
+    p.store().accept(&id, Some(&key)).unwrap();
+    assert_eq!(p.place("a.py::alpha"), "matched a.py alpha");
+    p.publish();
+    assert_eq!(p.place("a.py::alpha"), "matched a.py alpha");
 }
 
 #[test]
@@ -752,6 +781,29 @@ fn equal_headings_follow_their_sections_and_wait_for_review_when_both_change() {
     ] {
         assert_eq!(after_change(after), states(expected), "{after:?}");
     }
+}
+
+/// The section of an equal heading goes to a heading of another text. The annotation goes with it,
+/// also when the other equal heading did not change.
+#[test]
+fn an_equal_heading_that_changes_places_with_another_one_keeps_its_annotation() {
+    let long = |word: &str| format!("{word} ").repeat(12);
+    let text = |second: &str, other: &str| {
+        let (first, second, other) = (long("first"), long(second), long(other));
+        format!("# Notes\n\n## Item\n\n{first}\n\n## Item\n\n{second}\n\n## Other\n\n{other}\n")
+    };
+    let p = Project::new(&[("a.md", &text("second", "other"))]);
+    p.publish();
+    let id = ordinal_entity(&p, "Item", 1);
+    p.store().add(&p.ids, &id, "second", None, None).unwrap();
+    // An edit in place stays.
+    p.write("a.md", &text("edited", "other"));
+    p.publish();
+    assert_eq!(p.place("second"), "matched a.md Notes/Item");
+    assert_eq!(ordinal(&p, "second"), "1");
+    p.write("a.md", &text("other", "edited"));
+    p.publish();
+    assert_eq!(p.place("second"), "moved:M5 a.md Notes/Other");
 }
 
 // ---- A name is no evidence ----
@@ -1188,4 +1240,22 @@ fn a_stop_around_the_two_commits_loses_nothing() {
         "{again:?}"
     );
     assert_eq!(p.rows(), rows);
+}
+
+#[test]
+fn a_stop_while_the_root_is_replaced_leaves_the_store_with_its_root() {
+    let p = Project::annotated(&[("a.py", &function("alpha"))], &["a.py::alpha"]);
+    let rows = p.rows();
+    let second = p.scratch.path().join("second");
+    fs::create_dir(&second).unwrap();
+    fs::write(second.join("a.py"), function("gamma")).unwrap();
+    let mut databases = p.databases.clone();
+    databases.replace_root_set = true;
+    trap(p.identity(), "locator", "1");
+    let indexed = Scippy::open(&second).index().unwrap();
+    assert!(indexed.publish_with_ids(&databases, &p.ids).is_err());
+    release(p.identity());
+    assert_eq!(p.rows(), rows);
+    p.publish();
+    assert_eq!(p.place("a.py::alpha"), "matched a.py alpha");
 }

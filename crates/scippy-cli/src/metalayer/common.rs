@@ -8,7 +8,7 @@ use clap::Args;
 use scippy::model::sha256_hex;
 use scippy::store::{
     FACTS_VERSION, Facts, FactsStore, FixedIds, IDENTITY_VERSION, IdSource, IdentityError,
-    IdentityOptions, IdentityStore, StoreError, Symbol, SystemIds, default_identity_path,
+    IdentityStore, StoreError, Symbol, SystemIds, default_identity_path,
 };
 use scippy_core::ScippyError;
 use serde_json::{Value, json};
@@ -387,7 +387,7 @@ fn read_identity(
     }
     let mut store = match access {
         Access::Read => IdentityStore::open_read_only(&path),
-        Access::Write => IdentityStore::open(&path, &IdentityOptions::default()),
+        Access::Write => IdentityStore::open(&path),
     }
     .map_err(|error| match error {
         StoreError::Format(message) => CliError::new("identity-schema-mismatch", message),

@@ -9,7 +9,7 @@ use crate::identity::{BindOutcome, Locator, OutcomeRow, Tier, push_locator_in};
 
 // ---- Loading ----
 
-fn parse_outcome(
+pub(in crate::identity) fn parse_outcome(
     entity_id: String,
     outcome: String,
     tier: Option<String>,
@@ -240,7 +240,10 @@ fn differs(a: &Locator, b: &Locator) -> bool {
         || a.body_tokens != b.body_tokens
 }
 
-fn write_outcome(tx: &Transaction<'_>, row: &OutcomeRow) -> Result<(), StoreError> {
+pub(in crate::identity) fn write_outcome(
+    tx: &Transaction<'_>,
+    row: &OutcomeRow,
+) -> Result<(), StoreError> {
     let candidates = if row.candidates.is_empty() {
         None
     } else {
@@ -697,9 +700,8 @@ fn collect_orphans(
     Ok(dead.len())
 }
 
-/// Orphan each child whose parent is orphaned. A parent that `reject` orphaned leaves its
-/// parameters `matched` in the store, and no rebinding runs when the input stays the same.
-pub(super) fn orphan_children(
+/// Orphan each child whose parent is orphaned. `reject` orphans the parent only.
+fn orphan_children(
     tx: &Transaction<'_>,
     family: Family,
     digest: &str,

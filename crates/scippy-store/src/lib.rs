@@ -22,8 +22,7 @@ pub use facts::{
 pub use identity::{
     AcceptAction, AcceptResult, Annotation, AnnotationEntry, AnnotationFilter, BindOptions,
     BindOutcome, BindReport, Entity, EntityDetail, EntityKind, Family, FixedIds, IDENTITY_VERSION,
-    IdSource, IdentityError, IdentityOptions, IdentityStore, Locator, LocatorMatch,
-    MIN_BODY_TOKENS, OutcomeRow, PreviousFiles, StatusEntry, SystemIds, Tier,
-    default_identity_path,
+    IdSource, IdentityError, IdentityStore, Locator, LocatorMatch, MIN_BODY_TOKENS, OutcomeRow,
+    PreviousFiles, StatusEntry, SystemIds, Tier, default_identity_path,
 };
 pub use query::{Counts, EdgeQuery, Facts, Relation, RelationQuery, Symbol};

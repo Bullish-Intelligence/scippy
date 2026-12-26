@@ -103,7 +103,7 @@ fn same_body(min: i64, o: &Old, i: &Item) -> bool {
 }
 
 /// The content does not speak against the pair: it is equal, or the item has no digest. An entity can
-/// lack the digest that its item has, because an older version wrote it. Nobody can compare them then.
+/// lack the digest that its item has, because its pack gave none then. Nobody can compare them then.
 fn agrees(o: &Old, i: &Item) -> bool {
     i.body_digest.is_none() || o.cur.body_digest == i.body_digest
 }
@@ -308,18 +308,16 @@ impl<'a> Pool<'a> {
         out
     }
 
-    /// T1: the same address. An edit in place changes the content, and the entity stays. It does not
-    /// stay in two cases, and the later tiers look for it. The content at the address is the one that
-    /// another declaration had: the two changed places, or one took the name of the other. Or the
-    /// entity was lost before, and other content is now at its address.
-    fn run_address_tier(&mut self, same_file: bool) {
+    /// Whether the content at the address of an old entity is the one that another declaration had:
+    /// the two changed places, or one took the name of the other. An edit in place is not that.
+    fn foreign(&self) -> impl Fn(&Old, &Item) -> bool + use<> {
         let displaced = self.displaced();
         let present: HashSet<Content> = self
             .items
             .iter()
             .filter_map(|i| content(i.kind, &i.body_digest))
             .collect();
-        let foreign = |o: &Old, i: &Item| {
+        move |o, i| {
             let from = content(i.kind, &i.body_digest).and_then(|c| displaced.get(&c));
             let own = content(o.kind, &o.cur.body_digest);
             // An edit can make a declaration equal to one of another file that goes. A whole note
@@ -330,7 +328,15 @@ impl<'a> Pool<'a> {
                     || own.as_ref().is_some_and(|c| present.contains(c))
             };
             o.cur.body_digest != i.body_digest && from.is_some_and(certain)
-        };
+        }
+    }
+
+    /// T1: the same address. An edit in place changes the content, and the entity stays. It does not
+    /// stay in two cases, and the later tiers look for it. The content at the address is
+    /// [`foreign`](Self::foreign). Or the entity was lost before, and other content is now at its
+    /// address.
+    fn run_address_tier(&mut self, same_file: bool) {
+        let foreign = self.foreign();
         // A symbol can go to another file: `a/__init__.py` takes the module name of `a.py`.
         let elsewhere = |o: &Old, i: &Item| same_file && o.cur.path != i.path && !agrees(o, i);
         for lost in [false, true] {
@@ -571,7 +577,7 @@ impl<'a> Pool<'a> {
     ///
     /// In a note that did not change, bind the members by ordinal. Else bind them by the digest of
     /// their sections. When one member remains on each side of a group of equal size, at one address,
-    /// bind it: it was edited. Leave the rest, because two headings can have changed places: an old
+    /// bind it: it was edited, unless its content is the one of another heading. Leave the rest, because two headings can have changed places: an old
     /// member that remains is `ambiguous`, and a new member that remains gets a new id. The tiers
     /// below skip every member of the group, so no other tier binds one by chance.
     fn bind_heading_groups(&mut self) {
@@ -648,6 +654,7 @@ impl<'a> Pool<'a> {
                 one(old) && one(new) || old == new
             })
         };
+        let foreign = self.foreign();
         for (group, mut olds) in old_groups {
             let Some(mut news) = new_groups.remove(&group) else {
                 continue;
@@ -690,8 +697,11 @@ impl<'a> Pool<'a> {
             let paired_news: HashSet<usize> = pairs.iter().map(|p| p.1).collect();
             olds.retain(|o| !paired_olds.contains(o));
             news.retain(|n| !paired_news.contains(n));
-            let edited = |o: usize, n: usize| self.olds[o].cur.key == self.item(n).key;
-            if unchanged || same_size && olds.len() == 1 && edited(olds[0], news[0]) {
+            let one_place = same_size
+                && olds.len() == 1
+                && self.olds[olds[0]].cur.key == self.item(news[0]).key;
+            let foreign = one_place && foreign(&self.olds[olds[0]], self.item(news[0]));
+            if unchanged || one_place && !foreign {
                 for (&o, &n) in olds.iter().zip(&news) {
                     if !self.vetoed(&self.olds[o], self.item(n)) {
                         pairs.push((o, n));
@@ -720,6 +730,11 @@ impl<'a> Pool<'a> {
             }
             for &n in &all_news {
                 self.new_frozen[n] = true;
+            }
+            // The section went to a heading outside the group, and the tiers below look there.
+            if foreign {
+                self.old_frozen[olds[0]] = false;
+                self.new_frozen[news[0]] = false;
             }
         }
     }

@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use crate::identity::{IdentityOptions, IdentityStore, join_container};
+use crate::identity::{IdentityStore, join_container};
 use crate::*;
 
 fn open(path: &Path) -> IdentityStore {
-    IdentityStore::open(path, &IdentityOptions::default()).unwrap()
+    IdentityStore::open(path).unwrap()
 }
 
 /// Add an entity with one locator. `path`, `container` (display names joined by `.`), and `name`

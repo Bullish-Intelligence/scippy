@@ -585,9 +585,8 @@ impl IdentityStore {
 
     /// Accept the state of one entity.
     ///
-    /// A `moved` entity loses its flag. An `ambiguous` entity with no candidate loses its flag too:
-    /// the identity migration makes such an entity for a key that it could not translate. Any
-    /// other `ambiguous` entity needs `candidate`, one of its candidate keys: it takes the locator
+    /// A `moved` entity loses its flag. An `ambiguous` entity with no candidate loses its flag too.
+    /// Any other `ambiguous` entity needs `candidate`, one of its candidate keys: it takes the locator
     /// of the declaration with that key. The id minted for
     /// that declaration is deleted, with the ids of its children. If one of them has an
     /// annotation, the call fails with [`IdentityError::CandidateAnnotated`] and changes nothing.
@@ -612,7 +611,6 @@ impl IdentityStore {
                 AcceptAction::Cleared
             }
             BindOutcome::Ambiguous if row.candidates.is_empty() => {
-                // The migration flags a key that it could not translate, and names no candidate.
                 // Nothing can bind, so the review ends with the flag.
                 if candidate.is_some() {
                     return Err(bad(format!(
@@ -667,7 +665,10 @@ impl IdentityStore {
     ) -> Result<AcceptAction, IdentityError> {
         let holders = ids_of(
             tx,
+            // A lost entity can have the same key, from the time before it was lost.
             "SELECT entity_id FROM locator WHERE seq = 0 AND key = ?1 AND entity_id != ?2
+             AND entity_id NOT IN
+               (SELECT entity_id FROM outcome WHERE outcome IN ('ambiguous', 'orphaned'))
              ORDER BY entity_id",
             params![candidate, entity_id],
         )?;
@@ -719,14 +720,7 @@ impl IdentityStore {
                 .map_err(storage)?;
         }
         clear_outcome(tx, entity_id)?;
-        // The next publish binds the children, also when no file changes.
-        for family in [Family::Code, Family::Note] {
-            tx.execute(
-                "DELETE FROM meta WHERE key = ?1",
-                [rebind::items_meta_key(family)],
-            )
-            .map_err(storage)?;
-        }
+        rebind::bind_again(tx)?;
         Ok(AcceptAction::Bound {
             candidate: candidate.into(),
             removed_entity: removed,
@@ -764,18 +758,7 @@ impl IdentityStore {
         };
         let vetoed = match row.outcome {
             BindOutcome::Moved => {
-                let locators = {
-                    let mut statement = tx
-                        .prepare(&format!(
-                            "SELECT {LOCATOR_COLUMNS} FROM locator WHERE entity_id = ?1
-                             ORDER BY seq"
-                        ))
-                        .map_err(storage)?;
-                    let rows = statement
-                        .query_map([&entity.id], locator_row)
-                        .map_err(storage)?;
-                    rows.collect::<Result<Vec<_>, _>>().map_err(storage)?
-                };
+                let locators = self.locators(&entity.id)?;
                 let Some(current) = locators.first() else {
                     return Err(bad(format!("{} has no locator", entity.id)));
                 };
@@ -821,6 +804,7 @@ impl IdentityStore {
             [&entity.id],
         )
         .map_err(storage)?;
+        rebind::bind_again(&tx)?;
         tx.commit().map_err(storage)?;
         Ok(vetoed)
     }

@@ -503,10 +503,7 @@ pub fn identity_path(name: &str) -> PathBuf {
 pub fn identity_store(name: &str) -> PathBuf {
     let path = identity_path(name);
     let _ = fs::remove_file(&path);
-    drop(
-        scippy::store::IdentityStore::open(&path, &scippy::store::IdentityOptions::default())
-            .unwrap(),
-    );
+    drop(scippy::store::IdentityStore::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
     let t = "2026-01-01T00:00:00Z";
     let id = seed_id;

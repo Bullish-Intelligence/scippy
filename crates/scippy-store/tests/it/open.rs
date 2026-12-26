@@ -61,7 +61,7 @@ fn published(dir: &Path) -> std::path::PathBuf {
 #[test]
 fn a_new_file_gets_the_application_id_and_version() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("deep/er/facts.sqlite");
+    let path = dir.path().join("facts.sqlite");
     drop(FactsStore::open(&path).unwrap());
     assert_eq!(pragma(&path, "application_id"), APPLICATION_ID);
     assert_eq!(pragma(&path, "user_version"), FACTS_VERSION);
@@ -121,6 +121,33 @@ fn a_foreign_database_with_a_view_only_is_refused() {
     let path = dir.path().join("views.sqlite");
     sql(&path, "CREATE VIEW v AS SELECT 1 AS x;");
     assert_foreign(&path);
+}
+
+/// A writer that stops without a close leaves its last writes in the WAL. They stay there.
+#[test]
+fn a_foreign_database_with_an_open_wal_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live.sqlite");
+    let writer = Connection::open(&live).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+        .unwrap();
+    let wal = |path: &Path| path.with_extension("sqlite-wal");
+    let path = dir.path().join("foreign.sqlite");
+    std::fs::copy(&live, &path).unwrap();
+    std::fs::copy(wal(&live), wal(&path)).unwrap();
+    let bytes = || {
+        (
+            std::fs::read(&path).unwrap(),
+            std::fs::read(wal(&path)).unwrap(),
+        )
+    };
+    let before = bytes();
+    for opened in [FactsStore::open(&path), FactsStore::open_read_only(&path)] {
+        let message = refusal(opened);
+        assert!(message.contains("not a Scippy"), "{message}");
+    }
+    assert_eq!(bytes(), before);
 }
 
 #[test]

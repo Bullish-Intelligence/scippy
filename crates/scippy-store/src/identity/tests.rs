@@ -4,8 +4,7 @@ use crate::StoreError;
 use rusqlite::Connection;
 
 use crate::identity::{
-    FORMAT, IdSource, IdentityOptions, IdentityStore, LOCATOR_HISTORY, format_utc, join_container,
-    split_container,
+    FORMAT, IdSource, IdentityStore, LOCATOR_HISTORY, format_utc, join_container, split_container,
 };
 use crate::*;
 
@@ -37,7 +36,20 @@ fn locator(entity_id: &str, key: &str, input: &str) -> Locator {
 }
 
 fn open(path: &Path) -> IdentityStore {
-    IdentityStore::open(path, &IdentityOptions::default()).unwrap()
+    IdentityStore::open(path).unwrap()
+}
+
+/// Bind an empty run of the project root `key`.
+fn bind_root(
+    store: &mut IdentityStore,
+    key: &str,
+    replace: bool,
+) -> Result<BindReport, StoreError> {
+    let mut options = BindOptions::new("d");
+    options.root_key = Some(key.into());
+    options.replace_root_set = replace;
+    let run = super::bind_test_world::snapshot(Vec::new(), Vec::new(), "");
+    store.bind(&run, &options, &FixedIds::default())
 }
 
 fn error_text(result: Result<IdentityStore, StoreError>) -> String {
@@ -111,10 +123,7 @@ fn open_refuses_a_foreign_file() {
     // A facts store has another application id.
     let facts = dir.path().join("facts.db");
     drop(crate::FactsStore::open(&facts).unwrap());
-    assert!(
-        error_text(IdentityStore::open(&facts, &IdentityOptions::default()))
-            .contains("not a Scippy identity store")
-    );
+    assert!(error_text(IdentityStore::open(&facts)).contains("not a Scippy identity store"));
     assert!(IdentityStore::open_read_only(&facts).is_err());
     // A file with tables and no application id.
     let other = dir.path().join("other.db");
@@ -122,10 +131,7 @@ fn open_refuses_a_foreign_file() {
         .unwrap()
         .execute_batch("CREATE TABLE t (x)")
         .unwrap();
-    assert!(
-        error_text(IdentityStore::open(&other, &IdentityOptions::default()))
-            .contains("not a Scippy")
-    );
+    assert!(error_text(IdentityStore::open(&other)).contains("not a Scippy"));
 }
 
 #[test]
@@ -143,7 +149,7 @@ fn open_refuses_another_version_and_leaves_the_file() {
             .unwrap();
         let before = std::fs::read(&path).unwrap();
         for result in [
-            IdentityStore::open(&path, &IdentityOptions::default()),
+            IdentityStore::open(&path),
             IdentityStore::open_read_only(&path),
         ] {
             let text = error_text(result);
@@ -163,16 +169,15 @@ fn the_root_set_guard_binds_refuses_and_replaces() {
     let ids = FixedIds::default();
     let e = entity(&ids, EntityKind::Module);
     {
-        let mut store =
-            IdentityStore::open(&path, &IdentityOptions::with_root_key("key-a")).unwrap();
+        let mut store = open(&path);
+        bind_root(&mut store, "key-a", false).unwrap();
         assert_eq!(store.root_key().unwrap().as_deref(), Some("key-a"));
         store.insert_entity(&e).unwrap();
     }
-    // The same key opens. No key skips the guard.
-    drop(IdentityStore::open(&path, &IdentityOptions::with_root_key("key-a")).unwrap());
-    drop(open(&path));
+    // The same key binds.
+    bind_root(&mut open(&path), "key-a", false).unwrap();
     // Another key is refused, and the store stays bound to the first key.
-    let result = IdentityStore::open(&path, &IdentityOptions::with_root_key("key-b"));
+    let result = bind_root(&mut open(&path), "key-b", false);
     match result {
         Err(StoreError::RootSetMismatch { stored, requested }) => {
             assert_eq!((stored.as_str(), requested.as_str()), ("key-a", "key-b"));
@@ -181,9 +186,8 @@ fn the_root_set_guard_binds_refuses_and_replaces() {
     }
     assert_eq!(open(&path).root_key().unwrap().as_deref(), Some("key-a"));
     // A replace binds the new key and keeps the data.
-    let mut options = IdentityOptions::with_root_key("key-b");
-    options.replace_root_set = true;
-    let store = IdentityStore::open(&path, &options).unwrap();
+    let mut store = open(&path);
+    bind_root(&mut store, "key-b", true).unwrap();
     assert_eq!(store.root_key().unwrap().as_deref(), Some("key-b"));
     assert_eq!(store.get_entity(&e.id).unwrap(), Some(e));
 }
@@ -525,10 +529,7 @@ fn a_foreign_file_is_refused_before_the_wal_mode_is_set() {
     let before = state(&path);
     // Bytes 18 and 19 of the header are 1 in rollback mode and 2 in WAL mode.
     assert_eq!(before.0[18], 1);
-    assert!(
-        error_text(IdentityStore::open(&path, &IdentityOptions::default()))
-            .contains("not a Scippy")
-    );
+    assert!(error_text(IdentityStore::open(&path)).contains("not a Scippy"));
     assert_eq!(state(&path), before);
     // A file with another application id and no tables.
     let other = dir.path().join("other.db");
@@ -537,10 +538,7 @@ fn a_foreign_file_is_refused_before_the_wal_mode_is_set() {
         .execute_batch("PRAGMA application_id=1234; PRAGMA user_version=3;")
         .unwrap();
     let before = state(&other);
-    assert!(
-        error_text(IdentityStore::open(&other, &IdentityOptions::default()))
-            .contains("not a Scippy")
-    );
+    assert!(error_text(IdentityStore::open(&other)).contains("not a Scippy"));
     assert_eq!(state(&other), before);
 }
 
