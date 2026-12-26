@@ -880,6 +880,7 @@ name = "scippy"
 version = "0.7.0"
 dependencies = [
  "protobuf",
+ "rusqlite",
  "scip",
  "scippy-core",
  "scippy-engine",
@@ -900,6 +901,7 @@ dependencies = [
  "protobuf",
  "rusqlite",
  "scip",
+ "scippy",
  "scippy-core",
  "scippy-metalayer",
  "scippy-notes",
@@ -947,6 +949,7 @@ version = "0.7.0"
 dependencies = [
  "rusqlite",
  "scippy-core",
+ "scippy-store",
  "serde_json",
  "sha2",
  "tempfile",

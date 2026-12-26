@@ -21,3 +21,4 @@ scippy-rust = { path = "../../languages/rust" }
 protobuf.workspace = true
 scip.workspace = true
 tempfile.workspace = true
+rusqlite = "0.28"

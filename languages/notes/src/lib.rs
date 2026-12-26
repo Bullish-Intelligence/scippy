@@ -13,9 +13,14 @@ use scippy_core::{
     ProjectRelativePath, Reach, ReferenceKind, ReferenceRole, RootMode, Scope, SymbolKind,
     VirtualSymbol, WalkRules,
 };
-use scippy_model::SourceAnchor;
+use scippy_model::{SourceAnchor, sha256_hex};
 
-pub struct NotesPack;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NotesPack {
+    /// Give a digest of each section and block. With it, `scippy-store` finds a renamed heading and
+    /// sees that two equal headings changed places. The `metalayer` commands do not have it yet.
+    pub section_digests: bool,
+}
 
 #[derive(Default, Clone)]
 struct Ignores {
@@ -76,7 +81,7 @@ impl LanguagePack for NotesPack {
             }
         }
         Ok(Box::new(Prepared(
-            NotesPack,
+            *self,
             PreparedNotes {
                 root: root.to_path_buf(),
                 ignores: Ignores { patterns },
@@ -195,7 +200,7 @@ impl PreparedPack for Prepared {
         }
     }
     fn analyze(&self, input: &NativeInput) -> NativeOutput {
-        analyze_notes(&self.1, input)
+        analyze_notes(&self.1, input, self.0.section_digests)
     }
 }
 
@@ -701,7 +706,28 @@ fn place_length(rest: &str) -> usize {
     end
 }
 
-fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput {
+/// The digest of the words of some lines, and their number. White space does not count.
+fn words_digest(lines: &[&str]) -> (String, u32) {
+    let words: Vec<&str> = lines.iter().flat_map(|l| l.split_whitespace()).collect();
+    (sha256_hex(words.join(" ").as_bytes()), words.len() as u32)
+}
+
+/// The lines that a block id names: its paragraph, or the one above when the id stands alone.
+fn block_above<'t>(lines: &[&'t str], line: usize, at: usize) -> Vec<&'t str> {
+    let own = &lines[line][..at];
+    let above = lines[..line].iter().rev().copied();
+    let mut block: Vec<&str> = if own.trim().is_empty() {
+        let text = above.skip_while(|l| l.trim().is_empty());
+        text.take_while(|l| !l.trim().is_empty()).collect()
+    } else {
+        let text = above.take_while(|l| !l.trim().is_empty());
+        std::iter::once(own).chain(text).collect()
+    };
+    block.reverse();
+    block
+}
+
+fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput, digests: bool) -> NativeOutput {
     let mut output = NativeOutput::default();
     for source in input.sources {
         let text = source.text.as_ref();
@@ -762,6 +788,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 let at = line_text.find(heading.as_str()).unwrap_or(0) as u32;
                 (line_start + at, line_start + at + heading.len() as u32)
             };
+            let section = digests.then(|| words_digest(&lines[*line + 1..next_line]));
             declarations.push(NativeDeclaration {
                 local: None,
                 span: (name_start, name_end),
@@ -776,8 +803,8 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                     ancestors,
                     text: Some(heading.clone()),
                     ordinal: Some(ordinal),
-                    section_digest: None,
-                    section_tokens: None,
+                    section_digest: section.as_ref().map(|s| s.0.clone()),
+                    section_tokens: section.map(|s| s.1),
                     block_id: None,
                 }),
                 extent: Some((start, end)),
@@ -798,6 +825,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
                 {
                     let line_start = starts[i];
+                    let block = digests.then(|| words_digest(&block_above(&lines, i, at)));
                     let start = line_start + at as u32;
                     let end = start + 1 + id.len() as u32;
                     declarations.push(NativeDeclaration {
@@ -810,6 +838,8 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                         outline: Some(OutlineRecord {
                             kind: OutlineKind::Block,
                             block_id: Some(id.to_owned()),
+                            section_digest: block.as_ref().map(|b| b.0.clone()),
+                            section_tokens: block.map(|b| b.1),
                             ..OutlineRecord::default()
                         }),
                         extent: Some((start, end)),
@@ -1021,7 +1051,9 @@ mod tests {
 
     #[test]
     fn notes_have_a_larger_total_than_code() {
-        let prepared = NotesPack.prepare(Path::new("."), RootMode::All).unwrap();
+        let prepared = NotesPack::default()
+            .prepare(Path::new("."), RootMode::All)
+            .unwrap();
         let limits = prepared.input_limits().unwrap();
         let default = InputLimits::default();
         assert_eq!(limits.max_total_bytes, 8 * default.max_total_bytes);

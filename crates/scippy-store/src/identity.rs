@@ -464,15 +464,15 @@ pub struct Annotation {
     pub snapshot: String,
 }
 
-mod bind;
 mod migrate;
 mod ops;
+mod rebind;
 
-pub use bind::BindSummary;
 pub use ops::{
     AcceptAction, AcceptResult, AnnotationEntry, AnnotationFilter, EntityDetail, IdentityError,
     IdentityProbe, LocatorMatch, StatusEntry,
 };
+pub use rebind::{BindOptions, BindReport, MIN_BODY_TOKENS, PreviousFiles};
 
 // ---- The store ----
 
@@ -800,22 +800,24 @@ fn annotation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Annotation> {
 /// The body of [`IdentityStore::push_locator`], for a caller that holds a transaction.
 pub(crate) fn push_locator_in(tx: &Transaction<'_>, locator: &Locator) -> Result<(), ScippyError> {
     // Two steps keep the primary key free of clashes while the seq numbers move.
-    tx.execute(
+    let run = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
+        tx.prepare_cached(sql)
+            .and_then(|mut st| st.execute(values))
+            .map_err(storage)
+    };
+    run(
         "UPDATE locator SET seq = -(seq + 1) WHERE entity_id = ?1",
-        [&locator.entity_id],
-    )
-    .map_err(storage)?;
-    tx.execute(
+        params![locator.entity_id],
+    )?;
+    run(
         "UPDATE locator SET seq = -seq WHERE entity_id = ?1",
-        [&locator.entity_id],
-    )
-    .map_err(storage)?;
-    tx.execute(
+        params![locator.entity_id],
+    )?;
+    run(
         "DELETE FROM locator WHERE entity_id = ?1 AND seq >= ?2",
         params![locator.entity_id, LOCATOR_HISTORY as i64],
-    )
-    .map_err(storage)?;
-    tx.execute(
+    )?;
+    run(
         &format!(
             "INSERT INTO locator ({LOCATOR_COLUMNS})
              VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
@@ -833,8 +835,7 @@ pub(crate) fn push_locator_in(tx: &Transaction<'_>, locator: &Locator) -> Result
             locator.body_tokens,
             locator.input_digest
         ],
-    )
-    .map_err(storage)?;
+    )?;
     Ok(())
 }
 
@@ -1109,3 +1110,10 @@ impl IdentityStore {
         Ok(n > 0)
     }
 }
+
+#[cfg(test)]
+mod migrate_tests;
+#[cfg(test)]
+mod ops_tests;
+#[cfg(test)]
+mod tests;

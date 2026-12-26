@@ -5,9 +5,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use scippy_model::{Code, EntityId, FileIx, FileStatus, Outcome, RelationEnd, Snapshot};
+use std::io::{BufWriter, Write};
+
 use sha2::{Digest, Sha256};
 
 use crate::error::StoreError;
+use crate::identity::PreviousFiles;
 use crate::schema::{self, open_read_only, storage};
 
 /// What a publish committed.
@@ -17,15 +20,37 @@ pub struct PublishedSnapshot {
     pub skipped: bool,
 }
 
-fn digest(snapshot: &Snapshot) -> String {
-    let text = serde_json::to_vec(snapshot).unwrap_or_default();
-    Sha256::digest(&text)
+/// The digest of a canonical snapshot: the revision that a facts database records for it.
+pub fn snapshot_digest(snapshot: &Snapshot) -> String {
+    let mut hasher = BufWriter::new(HashWriter(Sha256::new()));
+    let written = serde_json::to_writer(&mut hasher, snapshot);
+    debug_assert!(written.is_ok(), "a snapshot always serializes");
+    let hasher = match hasher.into_inner() {
+        Ok(writer) => writer.0,
+        Err(_) => unreachable!("a hasher never fails a write"),
+    };
+    hasher
+        .finalize()
         .iter()
         .fold(String::with_capacity(64), |mut out, b| {
             use std::fmt::Write;
             let _ = write!(out, "{b:02x}");
             out
         })
+}
+
+/// Feed serialized bytes to the hasher without a copy of the whole text.
+struct HashWriter(Sha256);
+
+impl Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The canonical facts database. One database holds one published snapshot.
@@ -51,7 +76,17 @@ impl FactsStore {
     pub fn publish(&mut self, snapshot: &Snapshot) -> Result<PublishedSnapshot, StoreError> {
         let mut snapshot = snapshot.clone();
         snapshot.canonicalize();
-        let revision = digest(&snapshot);
+        let revision = snapshot_digest(&snapshot);
+        self.publish_canonical(&snapshot, revision)
+    }
+
+    /// [`FactsStore::publish`] for a snapshot that is canonical already, with its
+    /// [`snapshot_digest`].
+    pub fn publish_canonical(
+        &mut self,
+        snapshot: &Snapshot,
+        revision: String,
+    ) -> Result<PublishedSnapshot, StoreError> {
         let previous: Option<String> = self
             .db
             .query_row("SELECT value FROM meta WHERE key = 'revision'", [], |r| {
@@ -69,7 +104,7 @@ impl FactsStore {
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(storage)?;
-        write_snapshot(&tx, &snapshot, &revision)?;
+        write_snapshot(&tx, snapshot, &revision)?;
         tx.commit().map_err(storage)?;
         Ok(PublishedSnapshot {
             revision,
@@ -98,6 +133,29 @@ impl FactsStore {
             })
             .optional()
             .map_err(storage)
+    }
+
+    /// The revision of the stored facts and the hash of each indexed file. A rebinding reads
+    /// them to pair a renamed file.
+    pub fn previous_files(&self) -> Result<Option<PreviousFiles>, StoreError> {
+        let Some(input_digest) = self.revision()? else {
+            return Ok(None);
+        };
+        let mut st = self
+            .db
+            .prepare(
+                "SELECT path, sha256 FROM file WHERE status = 'indexed' AND sha256 IS NOT NULL",
+            )
+            .map_err(storage)?;
+        let files = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(storage)?
+            .collect::<Result<_, _>>()
+            .map_err(storage)?;
+        Ok(Some(PreviousFiles {
+            input_digest,
+            files,
+        }))
     }
 
     /// Export the stored snapshot as JSON.
@@ -130,6 +188,10 @@ fn write_snapshot(
     snapshot: &Snapshot,
     revision: &str,
 ) -> Result<(), StoreError> {
+    // An entity can come before its container, as a Rust parameter does before its function.
+    // The commit checks the foreign keys.
+    tx.execute_batch("PRAGMA defer_foreign_keys=ON;")
+        .map_err(storage)?;
     for table in [
         "diagnostic",
         "loss",
@@ -185,8 +247,8 @@ fn write_snapshot(
     }
     for (id, entity) in snapshot.entities.iter().enumerate() {
         tx.execute(
-            "INSERT INTO entity (id, key, kind, name, container, family, digests)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO entity (id, key, kind, name, container, family, digests, symbol,
+             declaration) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 id as i64,
                 serde_json::to_string(&entity.key).unwrap_or_default(),
@@ -196,6 +258,11 @@ fn write_snapshot(
                 entity.family.as_str(),
                 entity
                     .digests
+                    .as_ref()
+                    .map(|d| serde_json::to_string(d).unwrap_or_default()),
+                entity.symbol,
+                entity
+                    .declaration
                     .as_ref()
                     .map(|d| serde_json::to_string(d).unwrap_or_default())
             ],
@@ -380,7 +447,8 @@ fn read_snapshot(db: &Connection, _revision: String) -> Result<Snapshot, StoreEr
     {
         let mut stmt = db
             .prepare(
-                "SELECT id, key, kind, name, container, family, digests FROM entity ORDER BY id",
+                "SELECT id, key, kind, name, container, family, digests, symbol, declaration
+                 FROM entity ORDER BY id",
             )
             .map_err(storage)?;
         let rows = stmt
@@ -393,16 +461,31 @@ fn read_snapshot(db: &Connection, _revision: String) -> Result<Snapshot, StoreEr
                     r.get::<_, Option<i64>>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             })
             .map_err(storage)?;
         let mut slots = std::collections::BTreeMap::new();
         for row in rows {
-            let (id, key, kind, name, container, family, digests) = row.map_err(storage)?;
-            slots.insert(id, (key, kind, name, container, family, digests));
+            let (id, key, kind, name, container, family, digests, symbol, declaration) =
+                row.map_err(storage)?;
+            slots.insert(
+                id,
+                (
+                    key,
+                    kind,
+                    name,
+                    container,
+                    family,
+                    digests,
+                    symbol,
+                    declaration,
+                ),
+            );
         }
         for id in 0..slots.len() as i64 {
-            let (key, kind, name, container, family, digests) = slots
+            let (key, kind, name, container, family, digests, symbol, declaration) = slots
                 .remove(&id)
                 .ok_or_else(|| StoreError::Storage("missing entity row".into()))?;
             entities.push(scippy_model::Entity {
@@ -418,6 +501,12 @@ fn read_snapshot(db: &Connection, _revision: String) -> Result<Snapshot, StoreEr
                     .transpose()
                     .map_err(|e| StoreError::Storage(format!("bad digests: {e}")))?,
                 family: family.into(),
+                symbol,
+                declaration: declaration
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(|e| StoreError::Storage(format!("bad declaration: {e}")))?,
             });
         }
     }

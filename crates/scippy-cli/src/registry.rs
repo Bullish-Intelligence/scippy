@@ -7,5 +7,12 @@ use scippy_rust::RustPack;
 
 /// The built-in packs. Indexing and discovery both use this list.
 pub fn registry() -> [&'static dyn LanguagePack; 3] {
-    [&PythonScippyPack, &NotesPack, &RustPack]
+    [
+        &PythonScippyPack,
+        &NotesPack {
+            // The meaning of the `metalayer` commands stays as it is.
+            section_digests: false,
+        },
+        &RustPack,
+    ]
 }

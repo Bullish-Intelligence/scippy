@@ -198,11 +198,8 @@ impl World {
     fn publish(&mut self, notes: &[Note]) -> RebindReport {
         let snapshot = synthetic(notes.iter().map(document).collect());
         let identity = self.dir.path().join("layer.identity.db");
-        self.layer
-            .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &self.ids)
-            .unwrap()
-            .rebind
-            .expect("a rebind report")
+        let facts = self.dir.path().join("layer.sqlite");
+        crate::differential::publish(&mut self.layer, &snapshot, &facts, &identity, &self.ids)
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -734,9 +731,8 @@ fn code_and_notes_publish_together() {
     let mut w = World::new();
     let snapshot = synthetic(vec![document(&note("a.md", "# A\n"))]);
     let identity = w.dir.path().join("layer.identity.db");
-    w.layer
-        .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &w.ids)
-        .unwrap();
+    let facts = w.dir.path().join("layer.sqlite");
+    crate::differential::publish(&mut w.layer, &snapshot, &facts, &identity, &w.ids);
     let db = Connection::open(identity).unwrap();
     let code: i64 = db
         .query_row(

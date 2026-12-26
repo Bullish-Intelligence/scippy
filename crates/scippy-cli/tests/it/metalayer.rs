@@ -19,7 +19,7 @@ fn write(root: &Path, path: &str, text: &str) {
 fn run(root: &Path) -> AnalysisResult {
     let mut request = IndexRequest::new(root, "");
     request.jobs = 4;
-    PreparedWorkspace::new(&request, &[&PythonScippyPack, &NotesPack])
+    PreparedWorkspace::new(&request, &[&PythonScippyPack, &NotesPack::default()])
         .and_then(|workspace| analyze(&workspace))
         .unwrap()
 }

@@ -16,6 +16,9 @@ use scippy_notes::NotesPack;
 use scippy_python::PythonScippyPack;
 use scippy_rust::RustPack;
 
+mod publish;
+
+pub use publish::{Databases, Published, publish};
 pub use scippy_model as model;
 pub use scippy_store as store;
 
@@ -74,7 +77,13 @@ impl Scippy {
 
     /// The built-in packs. They are data folders plus their glue.
     pub fn packs() -> [&'static dyn LanguagePack; 3] {
-        [&PythonScippyPack, &NotesPack, &RustPack]
+        [
+            &PythonScippyPack,
+            &NotesPack {
+                section_digests: true,
+            },
+            &RustPack,
+        ]
     }
 
     fn request(&self) -> IndexRequest {

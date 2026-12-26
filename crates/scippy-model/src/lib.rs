@@ -20,9 +20,9 @@ mod symbol;
 pub use bound::{Bound, KeptBound, SearchWork};
 pub use candidates::{Candidates, TooFewCandidates};
 pub use canonical::{
-    BaseKind, Code, Digests, Entity, EntityId, EntityKey, EntityOriginKey, FileFacts, FileIx,
-    FileStatus, KeyPart, Kind, Outcome, OutsideEntity, OutsideId, PackageKey, Reference, Relation,
-    RelationEnd, RelationKind, RunInfo, Site, Snapshot, Span as FactSpan, Target, Unit,
+    BaseKind, Code, Declaration, Digests, Entity, EntityId, EntityKey, EntityOriginKey, FileFacts,
+    FileIx, FileStatus, KeyPart, Kind, Outcome, OutsideEntity, OutsideId, PackageKey, Reference,
+    Relation, RelationEnd, RelationKind, RunInfo, Site, Snapshot, Span as FactSpan, Target, Unit,
 };
 pub use diagnostic::{Diagnostic, LostFile, Severity, Stage};
 pub use digest::sha256_hex;

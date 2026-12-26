@@ -3,7 +3,7 @@ use std::path::Path;
 
 use scippy::Scippy;
 use scippy_model::{Outcome, Target};
-use scippy_store::{FixedIds, IdentityOptions, IdentityStore};
+use scippy_store::{BindOptions, FixedIds, IdentityOptions, IdentityStore};
 
 fn fixture() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/notes/fixtures/golden")
@@ -103,7 +103,7 @@ fn annotations_survive_a_markdown_note_rename_with_an_explicit_id() {
         IdentityStore::open(dir.path().join("identity.db"), &IdentityOptions::default()).unwrap();
     let ids = FixedIds::default();
     store
-        .bind_snapshot(one.snapshot(), &ids, "vault-1")
+        .bind(one.snapshot(), &BindOptions::new("vault-1"), &ids)
         .unwrap();
     let note = store.resolve("notes/Old.md").unwrap();
     let annotation = store
@@ -117,7 +117,7 @@ fn annotations_survive_a_markdown_note_rename_with_an_explicit_id() {
     .unwrap();
     let two = Scippy::open(&root).index().expect("second index");
     store
-        .bind_snapshot(two.snapshot(), &ids, "vault-2")
+        .bind(two.snapshot(), &BindOptions::new("vault-2"), &ids)
         .unwrap();
     let after = store.resolve("notes/New.md").unwrap();
     assert_eq!(after.id, note.id);

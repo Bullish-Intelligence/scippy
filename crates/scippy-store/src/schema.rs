@@ -8,7 +8,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use crate::error::StoreError;
 
 pub(crate) const APPLICATION_ID: i32 = 0x5343_5059;
-pub(crate) const FACTS_SCHEMA_VERSION: i32 = 1;
+pub(crate) const FACTS_SCHEMA_VERSION: i32 = 2;
 pub const SCHEMA_VERSION: i32 = FACTS_SCHEMA_VERSION;
 
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -77,8 +77,12 @@ CREATE TABLE entity (
   name TEXT NOT NULL,
   container INTEGER REFERENCES entity(id),
   family TEXT NOT NULL,
-  digests TEXT
+  digests TEXT,
+  symbol TEXT,
+  declaration TEXT
 );
+-- A publish deletes every row, and the check of a foreign key reads the child column.
+CREATE INDEX entity_container ON entity(container);
 CREATE TABLE outside (
   id INTEGER PRIMARY KEY,
   key TEXT NOT NULL,
@@ -94,6 +98,7 @@ CREATE TABLE site (
   body_start INTEGER, body_end INTEGER,
   PRIMARY KEY (file_ix, ordinal)
 ) WITHOUT ROWID;
+CREATE INDEX site_entity ON site(entity);
 CREATE TABLE reference (
   file_ix INTEGER NOT NULL REFERENCES file(ix),
   ordinal INTEGER NOT NULL,
@@ -112,6 +117,7 @@ CREATE TABLE relation (
   start INTEGER, end INTEGER,
   state TEXT
 );
+CREATE INDEX relation_file ON relation(file_ix);
 CREATE TABLE loss (
   ordinal INTEGER PRIMARY KEY,
   scope TEXT NOT NULL,
@@ -156,6 +162,14 @@ pub(crate) fn open_facts(path: &Path) -> Result<Connection, StoreError> {
         return Err(StoreError::Storage(
             "the file is not a Scippy facts store: it has tables and no application id".into(),
         ));
+    }
+    // The metalayer database of the command line has the same application id and a higher
+    // version. Only an older facts database is dropped.
+    if found.version > FACTS_SCHEMA_VERSION {
+        return Err(StoreError::Storage(format!(
+            "the facts database has schema version {}, but this build writes version {FACTS_SCHEMA_VERSION}; use another file",
+            found.version
+        )));
     }
     if found.application_id == 0 || found.version != FACTS_SCHEMA_VERSION {
         tx.execute_batch(

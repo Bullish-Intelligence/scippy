@@ -221,11 +221,8 @@ impl World {
     fn publish(&mut self, files: &[File]) -> RebindReport {
         let snapshot = self.snapshot(files);
         let identity = self.identity_path();
-        self.layer
-            .publish_with_identity_ids(&snapshot, &PublishOptions::default(), &identity, &self.ids)
-            .unwrap()
-            .rebind
-            .expect("a rebind report")
+        let facts = self.dir.path().join("layer.sqlite");
+        crate::differential::publish(&mut self.layer, &snapshot, &facts, &identity, &self.ids)
     }
 
     fn db(&self) -> Connection {

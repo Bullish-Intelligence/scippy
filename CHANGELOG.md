@@ -23,10 +23,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A Rust pack. It follows modules, `use`, paths, patterns and generic parameters, links the crates of a workspace through `Cargo.toml`, and links the parts of a type that code reaches through the type or `self`. It does no type inference. `packs/rust/RESOLUTION.md` lists what it resolves and how it compares with `rust-analyzer`.
 - A Notes pack (every `.md` file). It is early. `docs/plan.md` lists its known defects.
 - For packs: a `[modules]` table turns on lookup in a tree of modules, and `(#adjacent? @a @b)` in a query keeps a match only when nothing but whitespace stands between two captures. `NativeDeclaration::local` and `NativeDocument::named_scopes` are new fields of the native contract.
-- The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. They are not ready for use, and the command line does not use them.
+- The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. The store keeps an annotation on its code or note through edits, moves and renames, and leaves it for review when it is not sure. `Indexed::publish` binds and writes a run. The command line does not use them yet.
 
 ### Fixed
 
+- The crates of the library, which no release has yet: `Indexed::scip_bytes` gives the bytes of the command line, `Snapshot::canonicalize` keeps the relations on their files, and a Rust project can be published.
 - The SCIP index holds the links of notes to notes and to code. An embed has the read-access role.
 - A link that leaves the project has the reason `outside-project`. Before, it could reach a file of the same name in the project. A Markdown link is a path and no longer searches by name.
 - A link to a repeated heading reaches the one that it names, and each heading of a note has its own symbol.

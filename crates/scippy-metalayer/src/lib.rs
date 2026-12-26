@@ -147,6 +147,8 @@ impl Metalayer {
 }
 
 #[cfg(test)]
+mod differential;
+#[cfg(test)]
 mod identity_migrate_tests;
 #[cfg(test)]
 mod identity_ops_tests;

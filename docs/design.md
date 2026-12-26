@@ -337,9 +337,11 @@ pub struct Snapshot {
 pub enum FileStatus { Indexed { repaired: bool, partial: bool }, Lost(LossReason) }
 
 pub struct Entity {
-    pub key: EntityKey,               // stable across runs; identity binds on it
+    pub key: EntityKey,               // the structure of the name, stable across runs
     pub kind: Kind,                   // closed base kind plus an open label
     pub name: String,
+    pub symbol: Option<String>,       // the SCIP symbol; the durable key comes from it
+    pub declaration: Option<Declaration>, // file, container names, parent, outline of a note
     pub container: Option<EntityId>,
     pub digests: Option<Digests>,     // signature, body, body tokens
     pub family: Code,                 // open: "code", "notes"; picks the bind rules
@@ -400,12 +402,20 @@ One crate, two modules, two SQLite files:
 - **Identity**: entities, locators, outcomes of binding, and annotations. It is
   durable and is migrated forward.
 
-Identity binding links entities from the current run to durable IDs. It uses the
-structural key for exact matches and locator evidence for changes such as moves
-or renames. The matching tiers are a table of specifications. A family supplies
-its locator grammar. When exact rules leave several candidates, keep the
-annotation with its durable ID for review. Verify annotation survival across
-code moves, note renames and ambiguous matches before settling the schema.
+Identity binding links entities from the current run to durable IDs. The durable
+key is the SCIP symbol without the package version, and for notes the path or the
+id with the headings. It is the key of the databases that exist, so it stays.
+
+- An exact key binds. The entity stays `matched`.
+- Else the tiers look for a move or a rename, by name and by content. A pair binds
+  only when it is the only one and the content does not speak against it. It is
+  then `moved`, until somebody accepts or rejects it.
+- An equal name with other content, several candidates, and equal files with no
+  content are no proof. The annotation stays on its durable ID for review, with
+  the candidates.
+- A rejected pair never binds again.
+
+The tiers are a table of specifications (`identity/rebind/tiers.rs`).
 
 ### SCIP
 

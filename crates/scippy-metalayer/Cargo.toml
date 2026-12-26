@@ -16,5 +16,6 @@ uuid.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+scippy-store = { path = "../scippy-store" }
 tempfile.workspace = true
 scippy-core = { path = "../scippy-core", features = ["test-support"] }

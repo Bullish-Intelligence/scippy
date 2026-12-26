@@ -1,14 +1,14 @@
 //! The canonical fact set projection of one analysis result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scippy_model::{
-    AmbiguityKind, BaseKind, Code, Digests, Entity, EntityId, EntityKey, EntityOriginKey, FactSpan,
-    FileFacts, FileIx, FileStatus, KeyPart, Kind, Outcome, OutsideEntity, OutsideId, PackageKey,
-    Relation, RelationEnd, RelationKind, Role, RunInfo, Site, Snapshot, SymbolKind, Target, Unit,
+    AmbiguityKind, BaseKind, Code, Declaration, Digests, Entity, EntityId, EntityKey,
+    EntityOriginKey, FactSpan, FileFacts, FileIx, FileStatus, KeyPart, Kind, Outcome,
+    OutsideEntity, OutsideId, PackageKey, Relation, RelationEnd, RelationKind, Role, RunInfo, Site,
+    Snapshot, SymbolKind, Target, Unit,
 };
 
-use crate::language::RootMode;
 use crate::result::AnalysisResult;
 
 fn base_kind(kind: SymbolKind) -> BaseKind {
@@ -173,13 +173,17 @@ impl AnalysisResult {
         let mut outside_by_symbol: BTreeMap<String, OutsideId> = BTreeMap::new();
 
         // Entities and sites of the documents first.
+        let repaired_files: HashSet<&str> = self
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "repaired-syntax")
+            .filter_map(|d| d.file.as_deref())
+            .collect();
         let mut file_index: BTreeMap<String, FileIx> = BTreeMap::new();
         for document in self.documents() {
             let ix = FileIx(snapshot.files.len() as u32);
             file_index.insert(document.path.as_str().to_owned(), ix);
-            let repaired = self.diagnostics().iter().any(|d| {
-                d.file.as_deref() == Some(document.path.as_str()) && d.code == "repaired-syntax"
-            });
+            let repaired = repaired_files.contains(document.path.as_str());
             snapshot.files.push(FileFacts {
                 path: document.path.clone(),
                 pack: document.pack.clone(),
@@ -219,16 +223,24 @@ impl AnalysisResult {
                 );
                 let id = EntityId(snapshot.entities.len() as u32);
                 let digests = symbol.decl.as_ref().and_then(|d| {
-                    d.sig_digest.as_ref().map(|sig| Digests {
-                        signature: sig.clone(),
-                        body: d.body_digest.clone().unwrap_or_default(),
-                        body_tokens: d.body_tokens.unwrap_or(0),
-                    })
+                    (d.sig_digest.is_some() || d.body_digest.is_some() || d.body_tokens.is_some())
+                        .then(|| Digests {
+                            signature: d.sig_digest.clone(),
+                            body: d.body_digest.clone(),
+                            body_tokens: d.body_tokens,
+                        })
                 });
                 snapshot.entities.push(Entity {
                     key,
                     kind: kind_of(symbol.kind),
                     name: symbol.display_name.clone(),
+                    symbol: (!symbol.symbol.is_local()).then(|| symbol.symbol.as_str().to_owned()),
+                    declaration: symbol.decl.as_ref().map(|d| Declaration {
+                        file: ix,
+                        container: d.container.clone(),
+                        parent: d.parent.clone(),
+                        outline: d.outline.clone(),
+                    }),
                     container: None,
                     digests,
                     family: family.clone(),
@@ -346,9 +358,6 @@ impl AnalysisResult {
             if let Some(id) = entity_by_symbol.get(symbol) {
                 return Target::Entity(*id);
             }
-            if let Some(id) = local_entity.values().next() {
-                let _ = id;
-            }
             Target::Outside(outside_for(snapshot, outside_by_symbol, symbol))
         };
         for reference in self.references() {
@@ -451,13 +460,22 @@ impl AnalysisResult {
                         kind: RelationKind::Overrides,
                         from: RelationEnd::Entity(from_id),
                         to,
-                        at: Some((FileIx(0), FactSpan::new(0, 0))),
+                        at: None,
                         state: None,
                     });
                 }
             }
         }
-        // Edges from inheritance, links, and embeds.
+        // Edges from inheritance, links, and embeds. An edge takes the outcome of the first
+        // reference at its span.
+        let mut at_span: HashMap<(FileIx, u32, u32), Outcome> = HashMap::new();
+        for (ix, file) in snapshot.files.iter().enumerate() {
+            for reference in &file.references {
+                at_span
+                    .entry((FileIx(ix as u32), reference.span.start, reference.span.end))
+                    .or_insert_with(|| reference.outcome.clone());
+            }
+        }
         for edge in self.edges() {
             let kind = match edge.kind.as_str() {
                 "inheritance" => RelationKind::Inherits,
@@ -482,16 +500,11 @@ impl AnalysisResult {
                 );
             let to = {
                 let target_span = edge.reference_span.unwrap_or(edge.span);
-                let mut found = None;
-                if let Some(&ix) = file_index.get(&edge.path) {
-                    for reference in &snapshot.files[ix.0 as usize].references {
-                        if (reference.span.start, reference.span.end) == target_span {
-                            found = Some(reference.outcome.clone());
-                            break;
-                        }
-                    }
-                }
-                found.unwrap_or_else(|| Outcome::unresolved("missing-target"))
+                file_index
+                    .get(&edge.path)
+                    .and_then(|&ix| at_span.get(&(ix, target_span.0, target_span.1)))
+                    .cloned()
+                    .unwrap_or_else(|| Outcome::unresolved("missing-target"))
             };
             snapshot.relations.push(Relation {
                 kind,
@@ -503,7 +516,6 @@ impl AnalysisResult {
                 state: edge.state.clone().map(Into::into),
             });
         }
-        let _ = RootMode::All;
         snapshot.canonicalize();
         snapshot
     }
