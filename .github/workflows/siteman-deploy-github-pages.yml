@@ -43,7 +43,9 @@ jobs:
           name: devenv
 
       - name: Install devenv
-        run: nix profile install nixpkgs#devenv
+        # Pinned: devenv 2.4.0 does not build with libgit2 2.0.0 in later nixpkgs (seen on 2026-12-26).
+        # This is a local change to a file that siteman manages.
+        run: nix profile install github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575#devenv
 
       - name: Configure GitHub Pages
         id: pages
