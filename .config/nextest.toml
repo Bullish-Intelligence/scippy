@@ -1,6 +1,5 @@
-# Nextest settings for the Scippy gate.
-# `test:full` runs the `ci` profile. Nextest does not run doctests.
-# The `test:full` task runs `cargo test --workspace --doc` after it.
+# Nextest settings. The task `opt:slow` runs the `ci` profile.
+# The gate (`test:full`) runs `cargo test`, which is faster here.
 
 [profile.ci]
 # A retry hides a race: a flaky test passes on the second run. Never retry.

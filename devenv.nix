@@ -167,13 +167,14 @@ in
       };
 
       # The fast set: every test that has no `#[ignore]`. It is the required gate.
-      # Nextest skips the ignored tests. `opt:slow` runs them.
+      # `cargo test` skips the ignored tests. `opt:slow` runs them.
+      # It runs the tests of one program in one process. Nextest starts a process for each test, and
+      # each process loads the packs again: 451 s of processor time, and 212 s here (2026-12-26).
       "test:full" = {
         exec = ''
           ${cargoEnv}
           ${scipEnv}
-          cargo nextest run --workspace --profile ci
-          cargo test --workspace --doc
+          cargo test --workspace --no-fail-fast
         '';
         input.testee.ignores = unread;
         input.testee.timeout_s = timeoutFull;

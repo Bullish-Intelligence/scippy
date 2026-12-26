@@ -55,7 +55,8 @@ for each reference. Exit code `0` means the run was complete and exact, `3` mean
 lost or inexact input, `1` means it failed, and `2` is a usage error. A Markdown file that is not
 UTF-8 or is a symbolic link gives a warning and keeps the code `0`.
 
-Run the tests with the development environment. The quick edit loop is
+Run the tests with the development environment. After an edit, run the tests of one crate, or of
+one name in it: `devenv shell -- cargo test -p scippy-engine cycles::`. The quick check is
 `devenv shell -- scripts/verify.sh`; the full gate is `devenv shell -- testee verify`.
 
 ## Use the library

@@ -1,0 +1,9 @@
+//! The integration tests of the crate, in one program: a build then links once.
+
+mod annotations;
+mod facade;
+mod mixed;
+mod notes_golden;
+mod rust_links;
+mod rust_pack;
+mod scip;
