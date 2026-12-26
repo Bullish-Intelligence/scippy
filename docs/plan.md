@@ -393,6 +393,9 @@ measurement it prevented.
   recorded as open with the owner. Step 2a copied the fork's typeshed-derived
   `builtins.py` and stub files into `languages/python/pack/data`, now
   `packs/python/data`, with their existing headers; the owner still needs to confirm the copying terms.)
+- Decided by the owner on 2026-12-25: to use notes and code together is a goal of the library. The
+  Python, Rust and Notes packs all stay on by default, and no flag turns them on. The defects of the
+  Notes pack in [step 6 of the review](#step-6) come first in the work that follows.
 - If the examples in step 5 expose a limit in the lookup model, record the
   evidence and choose an adjustment under design section 9 before finishing
   the affected pack.
