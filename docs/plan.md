@@ -500,13 +500,18 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
   parameter, and links and headings in code blocks counted.
 - Fixed: Markdown files used up the input limit of the code, and one that was not UTF-8 changed the exit
   code of a Python project from 0 to 3. `input_complete` stays false for it.
-- **Missing in Notes**: code paths in plain text, inline tags, a configurable id key, reference links and
+- **Missing in Notes**: inline tags, a configurable id key, reference links and
   `%20`. Nested ignore files and `!` lines are not read. A link to a file that no pack indexes, such as
   an image or a folder, counts as missing. A link with the state `missing` and the reason
   `outside-project` leaves the project: the edge has no state of its own for that, because the schema of
   the facts database fixes the states.
-- A Markdown file that is a symbolic link gives `symlink-skipped` and the exit code 3, as a Python file
-  does. Projects often link `CLAUDE.md` to `AGENTS.md`.
+- Fixed: a Markdown file that is a symbolic link gave the exit code 3. Projects often link `CLAUDE.md` to
+  `AGENTS.md`. `input_complete` stays false for it.
+- The stage `identities` of the Notes pack takes 16 s for 4,622 notes, more than any other stage of the
+  pack. The cause is not known.
+- `ast-summary` plans pages for Markdown files too. In a dry run with one Python file and two notes the
+  units go from 2 to 4 and the requests from at most 4 to at most 8. The owner has to decide whether it
+  should leave notes out.
 - `packs/notes/pack.toml` and `tags.scm` have no reader.
 
 ## Shims left behind
@@ -609,3 +614,11 @@ one capture into named spans, extension scopes, and the `Semantics` hooks with p
   `input_digest`. `fixtures/cli/query` has 3 link occurrences more and exits 0. The baseline had a
   fourth, `[[target#Nope]]`: it linked to the note when the heading is missing, and now it is missing.
   The full gate is green (run `20261226T022106Z-a866f3f4a870`); after it only this entry changed.
+- 2026-12-25: paths of source files in plain text, a total of 256 MiB for notes, and the exit code 0 for a
+  note that is a symbolic link. The notes of the owner name source files about 38,000 times, and most of
+  the files are in other projects. So a path counts from the folders above the note, there is no search
+  by name, and a path that leads nowhere is no reference. In the notes 473 paths resolve, and 64 in this
+  repository. All of a sample of 52 lead to the right file. A run on the notes (4,622 notes and 1,445
+  Python files) takes 96 s and 807 MB, of which Python takes 64 s. The SCIP files of `rich`, `scrapy`,
+  `celery` and `mypy` do not change, and the consumer smoke check has no difference.
+  The full gate is green (run `20261226T030546Z-f8ce9e325b73`); after it only this entry changed.

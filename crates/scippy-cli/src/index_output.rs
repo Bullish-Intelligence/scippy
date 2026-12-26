@@ -14,10 +14,10 @@ use crate::metalayer::{CliError, run_envelope};
 pub const EXIT_INCOMPLETE: u8 = 3;
 
 /// The exit code of a run that finished: 0 when the run lost no input and its analysis is
-/// exact, else [`EXIT_INCOMPLETE`]. A lost note that is not UTF-8 keeps the code 0: the run warns
-/// about it, and `input_complete` is false.
+/// exact, else [`EXIT_INCOMPLETE`]. A lost note that is not UTF-8 or is a symbolic link keeps the
+/// code 0: the run warns about it, and `input_complete` is false.
 pub fn exit_code(facts: &SnapshotFacts) -> ExitCode {
-    if !facts.lost_more_than_unreadable_notes && facts.analysis_exact {
+    if !facts.lost_more_than_notes && facts.analysis_exact {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(EXIT_INCOMPLETE)

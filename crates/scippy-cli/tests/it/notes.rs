@@ -136,6 +136,93 @@ fn an_unreadable_note_warns_and_keeps_the_exit_code() {
     assert_eq!(index(&root, &output, &[]).status.code(), Some(3));
 }
 
+/// A heading that is only a link has the span of the link. The link does not lead to it.
+#[test]
+fn a_heading_that_is_a_link_keeps_its_target() {
+    let found = links("# [[Home]]\n## ../pkg/app.py:3\n## gone.py\n");
+    let targets: Vec<&str> = found.values().map(|(symbol, _)| symbol.as_str()).collect();
+    assert_eq!(
+        targets,
+        [
+            "scippy notes workspace . notes/notes/Home/",
+            "scippy python workspace . pkg/app/run()."
+        ]
+    );
+}
+
+/// A path of a source file in plain text or inline code is a reference when the file and the place
+/// exist. Any other path is text: it adds nothing, not even a missing link.
+#[test]
+fn a_path_of_a_source_file_in_the_text_links_to_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    write(
+        &root,
+        "sub/pkg/app.py",
+        "class Box:\n    def run(self, x):\n        return x\n\n\ndef run():\n    return 1\n",
+    );
+    write(&root, "setup.py", "x = 1\n");
+    write(
+        &root,
+        "sub/docs/Note.md",
+        "`pkg/app.py`\nsee pkg/app.py:2.\n`pkg/app.py::Box.run`\n`pkg/app.py::run`\nsetup.py\n\
+         pkg/app.py:99\npkg/app.py::gone\nother/app.py\napp.py\n```\npkg/app.py\n```\n",
+    );
+    let output = dir.path().join("index.scip");
+    let trace = dir.path().join("trace");
+    let run = index(
+        &root,
+        &output,
+        &["--json", "--trace", trace.to_str().unwrap()],
+    );
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(json["value"]["references"]["unresolved"], 0);
+    let index = Index::parse_from_bytes(&fs::read(&output).unwrap()).unwrap();
+    let note = index
+        .documents
+        .iter()
+        .find(|d| d.relative_path == "sub/docs/Note.md")
+        .unwrap();
+    let mut found: Vec<&str> = note
+        .occurrences
+        .iter()
+        .filter(|o| o.symbol_roles & SymbolRole::Definition as i32 == 0)
+        .map(|o| o.symbol.as_str())
+        .collect();
+    found.sort_unstable();
+    let app = "scippy python workspace . sub/pkg/app/";
+    let (method, function) = (format!("{app}Box#run()."), format!("{app}run()."));
+    let mut want = vec![
+        app,
+        &method,
+        &method,
+        &function,
+        "scippy python workspace . setup/",
+    ];
+    want.sort_unstable();
+    assert_eq!(found, want);
+    let lines = fs::read_to_string(&trace).unwrap();
+    assert!(!lines.contains("note-mention"), "{lines}");
+}
+
+/// Projects often link `CLAUDE.md` to `AGENTS.md`. The run says that it skips the link.
+#[test]
+fn a_note_that_is_a_symbolic_link_keeps_the_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    write(&root, "a.py", "x = 1\n");
+    write(&root, "AGENTS.md", "# Agents\n");
+    std::os::unix::fs::symlink("AGENTS.md", root.join("CLAUDE.md")).unwrap();
+    let output = dir.path().join("index.scip");
+    let run = index(&root, &output, &[]);
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("symlink-skipped"));
+    assert_eq!(index(&root, &output, &["--strict"]).status.code(), Some(1));
+    std::os::unix::fs::symlink("a.py", root.join("b.py")).unwrap();
+    assert_eq!(index(&root, &output, &[]).status.code(), Some(3));
+}
+
 /// The summary counts a link by its result, not as the open question that the pack left.
 #[test]
 fn the_summary_counts_the_links_by_their_result() {

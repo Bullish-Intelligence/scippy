@@ -20,7 +20,7 @@ Run `scippy --help` or `scippy COMMAND --help` to see the installed command help
 |---|---|
 |`--output PATH`|Set the SCIP output path. The default is `index.scip`.|
 |`--max-file-bytes N`|Set the largest accepted file. The default is 1 MiB.|
-|`--max-total-bytes N`|Set the total accepted input of each language. The default is 32 MiB.|
+|`--max-total-bytes N`|Set the total accepted input of each language. The default is 32 MiB, and 256 MiB for notes.|
 |`--jobs N`|Set the number of jobs.|
 |`--trace PATH`|Write one line for each reference.|
 |`--metalayer PATH`|Publish the analysis to a SQLite database.|

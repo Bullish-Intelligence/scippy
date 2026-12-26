@@ -35,10 +35,11 @@ pub struct PublishTarget {
 pub struct SnapshotFacts {
     /// The result flag `input_complete`: the run lost no input.
     pub input_complete: bool,
-    /// The run lost input other than notes that are not UTF-8. A note is text for people, often
-    /// from another program, so such a note leaves `input_complete` false and is reported, but
-    /// it does not make a project of code incomplete for the exit code.
-    pub lost_more_than_unreadable_notes: bool,
+    /// The run lost input other than notes that are symbolic links or not UTF-8. Such a note is
+    /// common in a project of code: a `CLAUDE.md` that links to `AGENTS.md`, or a text from
+    /// another program. The run reports it, and `input_complete` is false, but it does not make
+    /// the run incomplete for the exit code.
+    pub lost_more_than_notes: bool,
     /// The result flag `analysis_exact`: no reference search stopped at a limit.
     pub analysis_exact: bool,
     /// Every accepted file that the run did not index, with its status.
@@ -144,7 +145,7 @@ pub fn index_and_publish(
     })?;
     let facts = SnapshotFacts {
         input_complete: result.input_complete(),
-        lost_more_than_unreadable_notes: lost_more_than_unreadable_notes(&result),
+        lost_more_than_notes: lost_more_than_notes(&result),
         analysis_exact: result.analysis_exact(),
         lost_files: result.lost_files().to_vec(),
         root_mode: result.root_mode(),
@@ -157,16 +158,17 @@ pub fn index_and_publish(
     })
 }
 
-/// True when a loss is not a note with bytes that are not UTF-8.
-fn lost_more_than_unreadable_notes(result: &AnalysisResult) -> bool {
-    let unreadable = LossReason::InvalidUtf8;
+/// See [`SnapshotFacts::lost_more_than_notes`].
+fn lost_more_than_notes(result: &AnalysisResult) -> bool {
     result.lost_input().iter().any(|loss| {
-        loss.reason != unreadable
-            || !result.lost_files().iter().any(|file| {
-                Some(file.path.as_str()) == loss.path()
-                    && file.pack.as_deref() == Some(NOTES)
-                    && file.reason == unreadable.code()
-            })
+        !matches!(
+            loss.reason,
+            LossReason::InvalidUtf8 | LossReason::SymlinkSkipped
+        ) || !result.lost_files().iter().any(|file| {
+            Some(file.path.as_str()) == loss.path()
+                && file.pack.as_deref() == Some(NOTES)
+                && file.reason == loss.reason.code()
+        })
     })
 }
 

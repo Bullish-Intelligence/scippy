@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use scippy_core::{
-    DeclKind, Descriptor, Engine, ExternalIdentity, Identity, IdentityFamily, InputLoss,
-    LanguagePack, Manifest, NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput,
-    NativeLink, NativeOutput, NativeReference, NativeSource, OutlineKind, OutlineRecord, Package,
-    PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach, ReferenceKind,
-    ReferenceRole, RootMode, Scope, SymbolKind, VirtualSymbol, WalkRules,
+    DeclKind, Descriptor, Engine, ExternalIdentity, Identity, IdentityFamily, InputLimits,
+    InputLoss, LanguagePack, MENTION_KIND, Manifest, NOTE_LINK, NOTE_MENTION, NativeAnalysis,
+    NativeDeclaration, NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference,
+    NativeSource, OutlineKind, OutlineRecord, Package, PrepareError, PreparedPack, ProjectModel,
+    ProjectRelativePath, Reach, ReferenceKind, ReferenceRole, RootMode, Scope, SymbolKind,
+    VirtualSymbol, WalkRules,
 };
 use scippy_model::SourceAnchor;
 
@@ -179,6 +180,13 @@ impl ProjectModel for NotesModel {
 struct Prepared(NotesPack, PreparedNotes);
 
 impl PreparedPack for Prepared {
+    /// Notes are cheap to read, and a folder of notes is often larger than a project of code.
+    fn input_limits(&self) -> Option<InputLimits> {
+        Some(InputLimits {
+            max_total_bytes: 256 * 1024 * 1024,
+            ..InputLimits::default()
+        })
+    }
     fn walk_rules(&self) -> WalkRules {
         let ignores = self.1.ignores.clone();
         WalkRules {
@@ -612,6 +620,87 @@ fn parse_md_link(text: &str, start: usize, embed: bool) -> Option<(LinkSpan, usi
     ))
 }
 
+/// The extensions of the source files that the other packs read.
+const SOURCE_FILES: [&str; 2] = [".py", ".rs"];
+
+/// The paths of source files in the text, with the place that follows: `a.py:12`, `a.py:12-20`,
+/// `a.py#L12` or `a.py::Class.method`. A path in inline code counts, since that is the usual way
+/// to write one. A path in a code block or in a link does not. The core keeps the ones that
+/// exist.
+fn code_mentions(text: &str, body: usize, code: &Code, links: &[LinkSpan]) -> Vec<(u32, u32)> {
+    let in_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '@');
+    let mut out = Vec::new();
+    let mut at = body;
+    while let Some(found) = text[at..].find(in_path) {
+        let start = at + found;
+        let run = &text[start..];
+        let run = &run[..run.find(|c| !in_path(c)).unwrap_or(run.len())];
+        at = start + run.len();
+        let path = run.trim_end_matches(['.', '-', '/']);
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if !SOURCE_FILES
+            .iter()
+            .any(|e| name.strip_suffix(e).is_some_and(|stem| !stem.is_empty()))
+        {
+            continue;
+        }
+        // A part of a URL, of a pattern such as `test_*.py`, or of a variable such as `$ROOT/a.py`.
+        let before = &text[body..start];
+        let starred = before.trim_end_matches('*');
+        if run.starts_with("//")
+            || before.ends_with(['#', '?', '=', '%', '&', '\\', '$', '}', '>', '~'])
+            || (starred.len() < before.len()
+                && (path.starts_with(['/', '.']) || starred.ends_with(in_path)))
+        {
+            continue;
+        }
+        if code.in_block(start) {
+            continue;
+        }
+        let end = start + path.len();
+        let end = end
+            + if path == run {
+                place_length(&text[end..])
+            } else {
+                0
+            };
+        let next = links.partition_point(|l| l.span.1 as usize <= start);
+        if links.get(next).is_some_and(|l| (l.span.0 as usize) < end) {
+            continue;
+        }
+        at = at.max(end);
+        out.push((start as u32, end as u32));
+    }
+    out
+}
+
+/// The length of the place that follows a path, or 0.
+fn place_length(rest: &str) -> usize {
+    let digits = |t: &str| t.bytes().take_while(u8::is_ascii_digit).count();
+    if let Some(names) = rest.strip_prefix("::") {
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':');
+        let names = &names[..names.find(|c| !word(c)).unwrap_or(names.len())];
+        let names = names.trim_end_matches(['.', ':']);
+        return if names.is_empty() { 0 } else { 2 + names.len() };
+    }
+    let mark = if rest.starts_with("#L") { 2 } else { 1 };
+    if mark == 1 && !rest.starts_with(':') {
+        return 0;
+    }
+    let line = digits(&rest[mark..]);
+    if line == 0 {
+        return 0;
+    }
+    let mut end = mark + line;
+    let more = &rest[end..];
+    let sep = ["-L", "-", ":"].into_iter().find(|s| more.starts_with(s));
+    if let Some(sep) = sep {
+        let n = digits(&more[sep.len()..]);
+        end += if n == 0 { 0 } else { sep.len() + n };
+    }
+    end
+}
+
 fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput {
     let mut output = NativeOutput::default();
     for source in input.sources {
@@ -780,7 +869,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 span: link.span,
                 role,
                 targets: Vec::new(),
-                reason: Some("note-link"),
+                reason: Some(NOTE_LINK),
                 kind: Some(ReferenceKind::Plain),
                 supertype: None,
             });
@@ -803,61 +892,23 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 },
             });
         }
-        // Inline absolute code path+line references not inside a link.
-        let mut scanned = Vec::new();
-        for token_start in text.char_indices().filter_map(|(i, c)| {
-            if c == '/' && (i == 0 || !text.as_bytes()[i - 1].is_ascii_alphanumeric()) {
-                Some(i)
-            } else {
-                None
-            }
-        }) {
-            if code.in_block(token_start) {
-                continue;
-            }
-            let rest = &text[token_start..];
-            let end_rel = rest
-                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"'))
-                .unwrap_or(rest.len());
-            let token = &rest[..end_rel];
-            let has_line = token.contains(":")
-                && token
-                    .rsplit_once(':')
-                    .is_some_and(|(_, n)| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty())
-                || token.contains("#L")
-                    && token.rsplit_once("#L").is_some_and(|(_, n)| {
-                        n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty()
-                    });
-            if !has_line || !(token.contains(".py") || token.contains(".rs")) {
-                continue;
-            }
-            let span = (token_start as u32, (token_start + token.len()) as u32);
-            if links
-                .iter()
-                .any(|l| l.span.0 <= span.0 && span.1 <= l.span.1)
-                || scanned
-                    .iter()
-                    .any(|s: &(u32, u32)| s.0 <= span.0 && span.1 <= s.1)
-            {
-                continue;
-            }
-            scanned.push(span);
+        for span in code_mentions(text, body, &code, &links) {
             references.push(NativeReference {
                 span,
                 role: ReferenceRole::Reference,
                 targets: Vec::new(),
-                reason: Some("note-link"),
+                reason: Some(NOTE_MENTION),
                 kind: Some(ReferenceKind::Plain),
                 supertype: None,
             });
             native_links.push(NativeLink {
                 path: source.path.clone(),
                 embed: false,
-                kind: "code-path".to_owned(),
+                kind: MENTION_KIND.to_owned(),
                 span,
                 reference_span: Some(span),
                 anchor_span: None,
-                label: None,
+                label: Some(text[span.0 as usize..span.1 as usize].to_owned()),
                 state: "missing",
                 anchor_state: "none",
             });
@@ -951,5 +1002,55 @@ mod tests {
         assert_eq!(links("\\`[[b]]`"), ["[[b]]"]);
         assert_eq!(links("[[ -f x ]\n]] [[b]]"), ["[[b]]"]);
         assert_eq!(links("[[b|two\nlines]]"), ["[[b|two\nlines]]"]);
+    }
+
+    fn mentions(text: &str) -> Vec<&str> {
+        let code = code_ranges(text, 0);
+        code_mentions(text, 0, &code, &find_links(text, &code))
+            .iter()
+            .map(|(start, end)| &text[*start as usize..*end as usize])
+            .collect()
+    }
+
+    #[test]
+    fn notes_have_a_larger_total_than_code() {
+        let prepared = NotesPack.prepare(Path::new("."), RootMode::All).unwrap();
+        let limits = prepared.input_limits().unwrap();
+        let default = InputLimits::default();
+        assert_eq!(limits.max_total_bytes, 8 * default.max_total_bytes);
+        assert_eq!(limits.max_file_bytes, default.max_file_bytes);
+    }
+
+    #[test]
+    fn a_path_of_a_source_file_counts_with_its_place() {
+        assert_eq!(
+            mentions("See src/app.py. Then `a/b.rs:12`, (c.py:3-9) and **d.py**: x"),
+            ["src/app.py", "a/b.rs:12", "c.py:3-9", "d.py"]
+        );
+        assert_eq!(
+            mentions("`t.py::A.run`, t.py::run() u.py#L3-L5, v.py:3:7. w.py:x é/z.py"),
+            [
+                "t.py::A.run",
+                "t.py::run",
+                "u.py#L3-L5",
+                "v.py:3:7",
+                "w.py",
+                "é/z.py"
+            ]
+        );
+        assert_eq!(
+            mentions("../a.py /abs/a.py ./a.py"),
+            ["../a.py", "/abs/a.py", "./a.py"]
+        );
+    }
+
+    #[test]
+    fn a_pattern_a_url_a_link_or_a_code_block_is_no_mention() {
+        assert_eq!(
+            mentions("*.py test_*.py **/a.py https://x.org/a.py $R/a.py {r}/a.py ~/a.py .py a.pyc"),
+            [""; 0]
+        );
+        assert_eq!(mentions("[a.py](b.py) [[c.py]] d.py"), ["d.py"]);
+        assert_eq!(mentions("```\na.py\n```\nb.py"), ["b.py"]);
     }
 }

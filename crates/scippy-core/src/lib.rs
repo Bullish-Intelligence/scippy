@@ -46,6 +46,7 @@ pub use scippy_model::{
     TooFewCandidates, Unit, input_complete, lost_inside,
 };
 
+pub use cross_links::{MENTION_KIND, NOTE_LINK, NOTE_MENTION};
 pub use emit::write_scip;
 pub use engine::{EngineLanguage, analyze_with_engine};
 pub use error::{PrepareError, ScippyError};

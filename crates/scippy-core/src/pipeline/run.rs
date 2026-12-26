@@ -9,8 +9,7 @@ use crate::IndexRequest;
 use crate::emit::Document;
 use crate::error::ScippyError;
 use crate::language::{DependencyAlias, Engine, LanguagePack, PreparedPack};
-use crate::project::ExtraFile;
-use crate::project::{self, Discovery, FoundFile, Router};
+use crate::project::{self, Discovery, ExtraFile, FoundFile, InputLimits, Router};
 use crate::report::IndexReport;
 use crate::result::AnalysisResult;
 use crate::snapshot::{Capture, RunContext};
@@ -31,6 +30,8 @@ use std::path::Path;
 /// so a second analysis of the same workspace sees the same input.
 pub struct PreparedWorkspace<'a> {
     request: IndexRequest,
+    /// The input limits of each pack, in the order of `languages`.
+    limits: Vec<InputLimits>,
     /// The packs that are enabled for the project, in the order of the caller.
     languages: Vec<&'a dyn LanguagePack>,
     /// The configuration of each pack, read once before discovery. The order follows
@@ -74,10 +75,7 @@ impl<'a> PreparedWorkspace<'a> {
         let prepared = prepare_packs(&languages, &request.root, mode)?;
         // The packs prepare once. The limits that they suggest apply here, so no caller needs a
         // second preparation to ask for them.
-        let mut resolved = request.clone();
-        resolved.limits = run_limits(request, &prepared);
-        resolved.limit_overrides = None;
-        let request = &resolved;
+        let limits = run_limits(request, &prepared);
         let routes: Vec<PackRoute> = languages
             .iter()
             .zip(&prepared)
@@ -116,7 +114,7 @@ impl<'a> PreparedWorkspace<'a> {
             &request.root,
             &request.output,
             &routers,
-            request.limits,
+            &limits,
             &extra_files,
         )?;
         stages.add("discover", mark);
@@ -141,12 +139,13 @@ impl<'a> PreparedWorkspace<'a> {
         let store = SourceStore::new(
             &found.root,
             &found.files,
-            request.limits.max_file_bytes,
+            &limits,
             request.read_hook.clone(),
         );
         stages.print("prepare");
         Ok(Self {
             request: request.clone(),
+            limits,
             languages,
             prepared,
             found,
@@ -198,6 +197,7 @@ fn collect(workspace: &PreparedWorkspace<'_>) -> Result<Collected, ScippyError> 
     let languages = &workspace.languages[..];
     let prepared: Vec<&dyn PreparedPack> = workspace.prepared.iter().map(|p| &**p).collect();
     let PreparedWorkspace {
+        limits,
         found,
         extra_files,
         extra_diagnostics,
@@ -310,7 +310,11 @@ fn collect(workspace: &PreparedWorkspace<'_>) -> Result<Collected, ScippyError> 
         },
         options: format!(
             "input_limits={:?};package_name={:?};package_version={:?};project_root_only={};roots_links_only={}",
-            request.limits,
+            languages
+                .iter()
+                .map(|p| p.id())
+                .zip(limits)
+                .collect::<Vec<_>>(),
             request.package_name,
             request.package_version,
             mode.is_project_only(),

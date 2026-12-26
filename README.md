@@ -51,7 +51,7 @@ target/release/scippy languages
 `--metalayer PATH` publishes the analysis to a SQLite database; and `--trace PATH` writes one line
 for each reference. Exit code `0` means the run was complete and exact, `3` means it finished with
 lost or inexact input, `1` means it failed, and `2` is a usage error. A Markdown file that is not
-UTF-8 gives a warning and keeps the code `0`.
+UTF-8 or is a symbolic link gives a warning and keeps the code `0`.
 
 Run the tests with the development environment. The quick edit loop is
 `devenv shell -- scripts/verify.sh`; the full gate is `devenv shell -- testee verify`.

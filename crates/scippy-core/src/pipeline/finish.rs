@@ -339,6 +339,11 @@ pub(super) fn count(report: &mut IndexReport, r: &Reconciled) {
     }
 }
 
+/// A path in plain text is no reference yet. See [`NOTE_MENTION`](crate::NOTE_MENTION).
+fn is_mention(r: &Reconciled) -> bool {
+    matches!(&r.resolution.outcome, BindingOutcome::Unresolved(reason) if reason.code() == crate::NOTE_MENTION)
+}
+
 pub(super) fn trace_line(lines: &LineIndex, r: &Reconciled) -> String {
     let at = match lines.range(r.reference.start_byte, r.reference.end_byte) {
         Ok(range) => format!("{}:{}", range.start_line + 1, range.start_character),
@@ -424,8 +429,12 @@ impl<'a> Finisher<'a> {
         }
         if request.trace.is_some() {
             let lines = LineIndex::new(&doc.source);
-            out.trace
-                .extend(reconciled.iter().map(|r| trace_line(&lines, r)));
+            out.trace.extend(
+                reconciled
+                    .iter()
+                    .filter(|r| !is_mention(r))
+                    .map(|r| trace_line(&lines, r)),
+            );
         }
     }
 

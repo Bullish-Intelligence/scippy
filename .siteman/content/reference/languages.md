@@ -26,7 +26,12 @@ name and the aliases of a note. `Note.md#setup-1` names the second heading `Setu
 `[[Note#Parent#Setup]]` the one below `Parent`. `app.py#L3` names the declaration at that line. A link
 in a code block does not count. A link out of the project has the reason `outside-project`.
 
-Not read yet: code paths in plain text, tags in the text, reference links and `%20` in a path.
+The path of a `.py` or `.rs` file in the text or in inline code is a reference too: `src/app.py`,
+`src/app.py:12`, `src/app.py:12-20`, `src/app.py#L12` or `src/app.py::Class.method`. The path counts from
+the folder of the note, and then from each folder above it up to the project root. A path that names no
+file or no declaration of the project is only text, and the result does not list it.
+
+Not read yet: tags in the text, reference links and `%20` in a path.
 
 ## Check packs
 

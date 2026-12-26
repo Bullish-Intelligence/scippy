@@ -34,7 +34,7 @@ enum Command {
     ///
     /// Exit codes: 0 when the run is complete; 3 when it finished with lost input or an inexact
     /// analysis; 1 when it failed, also for `--strict` with lost input; 2 for a usage error. A note
-    /// that is not UTF-8 gives a warning and keeps the code 0.
+    /// that is not UTF-8 or is a symbolic link gives a warning and keeps the code 0.
     Index(Box<IndexArgs>),
     /// List the built-in language packs.
     Languages,
@@ -54,7 +54,7 @@ struct IndexArgs {
     #[arg(long)]
     max_file_bytes: Option<u64>,
     /// Stop to accept files of a language when its accepted files would exceed this many bytes.
-    /// Each language pack has its own total. The default is 32 MiB.
+    /// Each language pack has its own total. The default is 32 MiB, and 256 MiB for notes.
     #[arg(long)]
     max_total_bytes: Option<u64>,
     /// The package name of the symbols. Each language pack has a default.

@@ -27,7 +27,8 @@ pub struct Config {
     pub root_mode: RootMode,
     pub package_name: Option<String>,
     pub package_version: Option<String>,
-    pub limits: scippy_core::InputLimits,
+    /// The input limits that the caller fixes. Each pack has a default for the others.
+    pub limits: scippy_core::LimitOverrides,
     pub jobs: usize,
     pub symbol_table: SymbolTable,
 }
@@ -43,7 +44,7 @@ impl Config {
             root_mode: RootMode::All,
             package_name: None,
             package_version: None,
-            limits: scippy_core::InputLimits::default(),
+            limits: scippy_core::LimitOverrides::default(),
             jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
             symbol_table: SymbolTable::default(),
         }
@@ -93,7 +94,7 @@ impl Scippy {
     fn request(&self) -> IndexRequest {
         let mut request = IndexRequest::new(self.config.root.clone(), self.config.output.clone());
         request.root_mode = self.config.root_mode;
-        request.limits = self.config.limits;
+        request.limit_overrides = Some(self.config.limits);
         request.package_name = self.config.package_name.clone();
         request.package_version = self.config.package_version.clone();
         request.jobs = self.config.jobs;

@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use crate::project::FoundFile;
+use crate::project::{FoundFile, InputLimits};
 use scippy_model::{LossReason, sha256_hex};
 
 /// A function that the run calls with the path of a project file after it reads the file.
@@ -40,6 +40,8 @@ pub(crate) type ReadFailure = (LossReason, String);
 
 struct Entry {
     disk: PathBuf,
+    /// The file limit of the pack that reads the file.
+    max_bytes: u64,
     read: OnceLock<Result<Stored, ReadFailure>>,
 }
 
@@ -49,13 +51,18 @@ struct Entry {
 /// file later gets the same text, even if the file changed on disk in between. Workers share
 /// the store. `OnceLock` makes sure that only one worker reads a file.
 pub(crate) struct SourceStore {
-    max_bytes: u64,
     hook: Option<ReadHook>,
     entries: HashMap<String, Entry>,
 }
 
 impl SourceStore {
-    pub fn new(root: &Path, files: &[FoundFile], max_bytes: u64, hook: Option<ReadHook>) -> Self {
+    /// `limits` holds the limits of each pack.
+    pub fn new(
+        root: &Path,
+        files: &[FoundFile],
+        limits: &[InputLimits],
+        hook: Option<ReadHook>,
+    ) -> Self {
         let entries = files
             .iter()
             .map(|f| {
@@ -63,16 +70,13 @@ impl SourceStore {
                     f.path.as_str().to_owned(),
                     Entry {
                         disk: f.disk_path(root),
+                        max_bytes: limits[f.pack].max_file_bytes,
                         read: OnceLock::new(),
                     },
                 )
             })
             .collect();
-        Self {
-            max_bytes,
-            hook,
-            entries,
-        }
+        Self { hook, entries }
     }
 
     /// The content of a file. The first call reads the file. Later calls, from any worker,
@@ -83,7 +87,7 @@ impl SourceStore {
             .get(file.path.as_str())
             .expect("the store holds every accepted file");
         entry.read.get_or_init(|| {
-            let result = read_source(&entry.disk, self.max_bytes);
+            let result = read_source(&entry.disk, entry.max_bytes);
             if let Some(hook) = &self.hook {
                 (hook.0)(&entry.disk);
             }
@@ -103,7 +107,7 @@ impl SourceStore {
                 let Some(Ok(stored)) = entry.read.get() else {
                     return false;
                 };
-                disk_hash(&entry.disk, self.max_bytes).as_deref() != Some(stored.sha256.as_str())
+                disk_hash(&entry.disk, entry.max_bytes).as_deref() != Some(stored.sha256.as_str())
             })
             .map(str::to_owned)
             .collect();

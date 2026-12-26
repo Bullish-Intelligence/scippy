@@ -262,8 +262,9 @@ pub trait PreparedPack: Send + Sync {
     fn support_inputs(&self) -> Vec<PathBuf> {
         Vec::new()
     }
-    /// The input limits that suit this project, when the pack knows them. The command-line
-    /// tool uses them for a limit that the user did not set. The default is none.
+    /// The input limits that suit the files of this pack. The command-line tool uses them for a
+    /// limit that the user did not set. They do not change the limits of another pack. The
+    /// default is none.
     /// With [`RootMode::ProjectOnly`], the limits do not depend on an extra root.
     fn input_limits(&self) -> Option<InputLimits> {
         None

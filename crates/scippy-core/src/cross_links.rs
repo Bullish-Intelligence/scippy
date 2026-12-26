@@ -9,21 +9,30 @@
 //! A Markdown link names a path: next to its note, or else from the project root. Only a
 //! wikilink also searches by name. A path that leaves the project has the reason
 //! [`OUTSIDE_PROJECT`]. It never falls back to a file of the same name in the project.
+//!
+//! A path in plain text counts from the folder of the note, and then from each folder above it.
+//! No name search: notes often name files of other projects.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path};
 
 use scippy_model::{
-    AnalysisSite, Candidates, DeclKind, LineIndex, OutlineRecord, ReferenceOutcome, Role, SymbolId,
-    SymbolKind,
+    AnalysisReference, AnalysisSite, Candidates, DeclKind, LineIndex, OutlineRecord,
+    ReferenceOutcome, Role, SymbolId, SymbolKind,
 };
 
 use crate::emit::Occurrence;
 use crate::report::IndexReport;
 use crate::snapshot::Capture;
 
-/// The reason of a reference that the pack leaves to this pass.
-const PENDING: &str = "note-link";
+/// The reason that a pack gives a link that it leaves to this pass.
+pub const NOTE_LINK: &str = "note-link";
+/// The reason that a pack gives a path of a source file in plain text. It is a guess, not a
+/// link: this pass keeps it only when it finds the file and the place in it. Else the path is
+/// text, and the result holds no reference for it.
+pub const NOTE_MENTION: &str = "note-mention";
+/// The kind of link of a path in plain text.
+pub const MENTION_KIND: &str = "code-path";
 const INVALID: &str = "note-link-invalid";
 const MISSING: &str = "missing-target";
 /// The link names a file outside the project root.
@@ -112,21 +121,15 @@ fn parse_link(text: &str) -> Option<ParsedLink> {
     let mut line = None;
     if let Some((t, a)) = dest.split_once('#') {
         target = t.to_owned();
-        if let Some(n) = a.strip_prefix('L') {
-            if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
-                line = n.parse().ok();
-            } else {
-                anchor = Some(a.to_owned());
-            }
-        } else {
+        line = a.strip_prefix('L').and_then(first_line);
+        if line.is_none() {
             anchor = Some(a.to_owned());
         }
-    } else if let Some((t, n)) = dest.rsplit_once(':')
-        && !n.is_empty()
-        && n.chars().all(|c| c.is_ascii_digit())
+    } else if let Some((t, n)) = dest.split_once(':')
+        && let Some(n) = first_line(n)
     {
         target = t.to_owned();
-        line = n.parse().ok();
+        line = Some(n);
     }
     Some(ParsedLink {
         wiki: false,
@@ -134,6 +137,63 @@ fn parse_link(text: &str) -> Option<ParsedLink> {
         anchor,
         line,
     })
+}
+
+/// The first line of `12`, `12-20`, `12-L20`, or `12:5` (a line and a column).
+fn first_line(text: &str) -> Option<u32> {
+    let number = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let (line, rest) = match text.split_once(['-', ':']) {
+        Some((line, rest)) => (line, rest.strip_prefix('L').unwrap_or(rest)),
+        None => (text, "0"),
+    };
+    (number(line) && number(rest)).then(|| line.parse().ok())?
+}
+
+/// The place in a file that a path in plain text names.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    File,
+    Line(u32),
+    /// `Class.method` or `Class::method`, from the outside.
+    Name(Vec<String>),
+}
+
+fn parse_mention(text: &str) -> (&str, Place) {
+    if let Some((path, line)) = text.split_once("#L")
+        && let Some(line) = first_line(line)
+    {
+        return (path, Place::Line(line));
+    }
+    if let Some((path, name)) = text.split_once("::") {
+        let names = name.split(['.', ':']).filter(|n| !n.is_empty());
+        return (path, Place::Name(names.map(str::to_owned).collect()));
+    }
+    match text.split_once(':') {
+        Some((path, line)) => (path, first_line(line).map_or(Place::File, Place::Line)),
+        None => (text, Place::File),
+    }
+}
+
+/// The declaration that `names` gives from the outside to the inside. The outermost one wins:
+/// `run` is the function before a method `run`.
+fn name_target(doc: &DocInfo<'_>, names: &[String]) -> Option<SymbolId> {
+    let (last, outer) = names.split_last()?;
+    let holder = |site: &AnalysisSite| doc.sites.get(site.container? as usize);
+    doc.named_sites()
+        .into_iter()
+        .filter(|site| site.name == *last)
+        .filter(|site| {
+            let mut holders = std::iter::successors(holder(site), |s| holder(s));
+            outer
+                .iter()
+                .rev()
+                .all(|want| holders.any(|s| s.name == *want))
+        })
+        .min_by_key(|site| {
+            let depth = std::iter::successors(holder(site), |s| holder(s)).count();
+            (depth, site.anchor)
+        })
+        .map(|site| site.symbol.clone())
 }
 
 fn normalize(path: &Path) -> String {
@@ -411,6 +471,17 @@ impl Directory {
         rest.strip_prefix('/').map(str::to_owned)
     }
 
+    /// The file that a path in plain text names. The nearest folder wins.
+    fn mentioned(&self, from: &str, path: &str) -> Option<usize> {
+        if path.starts_with(['/', '.']) {
+            return self.by_path.get(&self.inside(from, path)?).copied();
+        }
+        Path::new(from)
+            .ancestors()
+            .skip(1)
+            .find_map(|folder| self.by_path.get(&normalize(&folder.join(path))).copied())
+    }
+
     fn find(&self, from: &str, link: &ParsedLink) -> Found {
         let one = |i: usize| Found::Documents(vec![i]);
         let target = link.target.replace('\\', "/");
@@ -493,8 +564,9 @@ pub(crate) fn resolve(
     report: &mut IndexReport,
     root: &Path,
 ) -> BTreeMap<String, Vec<Occurrence>> {
+    own_no_target(capture, report);
     let mut occurrences: BTreeMap<String, Vec<Occurrence>> = BTreeMap::new();
-    let pending = |outcome: &ReferenceOutcome| matches!(outcome, ReferenceOutcome::Unresolved { reason } if reason == PENDING);
+    let pending = |outcome: &ReferenceOutcome| matches!(outcome, ReferenceOutcome::Unresolved { reason } if reason == NOTE_LINK || reason == NOTE_MENTION);
     if !capture.references.iter().any(|r| pending(&r.outcome)) {
         return occurrences;
     }
@@ -523,10 +595,12 @@ pub(crate) fn resolve(
         .collect();
     type LinkState = (&'static str, &'static str);
     let mut link_states: BTreeMap<(String, (u32, u32)), LinkState> = BTreeMap::new();
+    let mut dropped: BTreeSet<(String, (u32, u32))> = BTreeSet::new();
     for reference in &mut capture.references {
         if !pending(&reference.outcome) {
             continue;
         }
+        let mention = matches!(&reference.outcome, ReferenceOutcome::Unresolved { reason } if reason == NOTE_MENTION);
         let Some(doc) = directory.by_path.get(&reference.path).map(|i| &infos[*i]) else {
             continue;
         };
@@ -539,12 +613,42 @@ pub(crate) fn resolve(
         let unresolved = |reason: &'static str| ReferenceOutcome::Unresolved {
             reason: reason.into(),
         };
+        let key = (reference.path.clone(), (reference.start, reference.end));
+        if mention {
+            let (path, place) = parse_mention(slice);
+            let target = directory
+                .mentioned(&reference.path, path)
+                .map(|i| &infos[i])
+                .and_then(|target| match &place {
+                    Place::File => module_symbol(target),
+                    Place::Line(line) => target_at_line(target, *line),
+                    Place::Name(names) => name_target(target, names),
+                });
+            settle(report, NOTE_MENTION);
+            let Some(symbol) = target else {
+                dropped.insert(key);
+                continue;
+            };
+            let anchor = if place == Place::File {
+                "none"
+            } else {
+                "resolved"
+            };
+            link_states.insert(key, ("resolved", anchor));
+            reference.outcome = add(
+                report,
+                &mut occurrences,
+                reference,
+                &symbol,
+                Role::Reference,
+            );
+            continue;
+        }
         let Some(parsed) = parse_link(slice) else {
             count(report, INVALID);
             reference.outcome = unresolved(INVALID);
             continue;
         };
-        let key = (reference.path.clone(), (reference.start, reference.end));
         let outcome = match directory.find(&reference.path, &parsed) {
             Found::Outside => {
                 count(report, OUTSIDE_PROJECT);
@@ -576,7 +680,7 @@ pub(crate) fn resolve(
                         unresolved(MISSING)
                     }
                     (Some(_), Ok(candidates)) => {
-                        settle(report);
+                        settle(report, NOTE_LINK);
                         report.references_ambiguous += 1;
                         ReferenceOutcome::Ambiguous {
                             candidates,
@@ -585,26 +689,13 @@ pub(crate) fn resolve(
                         }
                     }
                     (Some(symbol), Err(_)) => {
-                        settle(report);
-                        report.references_resolved += 1;
-                        report.occurrences += 1;
-                        occurrences
-                            .entry(reference.path.clone())
-                            .or_default()
-                            .push(Occurrence {
-                                start_byte: reference.start,
-                                end_byte: reference.end,
-                                symbol: symbol.clone(),
-                                role: if embeds.contains(&key) {
-                                    Role::ReadAccess
-                                } else {
-                                    Role::Reference
-                                },
-                            });
-                        ReferenceOutcome::Resolved {
-                            target: symbol.as_str().to_owned(),
-                            limit: None,
-                        }
+                        settle(report, NOTE_LINK);
+                        let role = if embeds.contains(&key) {
+                            Role::ReadAccess
+                        } else {
+                            Role::Reference
+                        };
+                        add(report, &mut occurrences, reference, symbol, role)
                     }
                 }
             }
@@ -622,6 +713,14 @@ pub(crate) fn resolve(
         link_states.insert(key, (state, anchor_state));
         reference.outcome = outcome;
     }
+    if !dropped.is_empty() {
+        capture
+            .references
+            .retain(|r| !dropped.contains(&(r.path.clone(), (r.start, r.end))));
+        capture
+            .edges
+            .retain(|e| !dropped.contains(&(e.path.clone(), e.span)));
+    }
     for edge in &mut capture.edges {
         for span in [edge.span, edge.reference_span.unwrap_or(edge.span)] {
             if let Some((state, anchor)) = link_states.get(&(edge.path.clone(), span)) {
@@ -634,20 +733,77 @@ pub(crate) fn resolve(
     occurrences
 }
 
+/// Add the occurrence of a link with one target, and count it.
+fn add(
+    report: &mut IndexReport,
+    occurrences: &mut BTreeMap<String, Vec<Occurrence>>,
+    reference: &AnalysisReference,
+    symbol: &SymbolId,
+    role: Role,
+) -> ReferenceOutcome {
+    report.references_resolved += 1;
+    report.occurrences += 1;
+    occurrences
+        .entry(reference.path.clone())
+        .or_default()
+        .push(Occurrence {
+            start_byte: reference.start,
+            end_byte: reference.end,
+            symbol: symbol.clone(),
+            role,
+        });
+    ReferenceOutcome::Resolved {
+        target: symbol.as_str().to_owned(),
+        limit: None,
+    }
+}
+
+/// A heading can be nothing but a link, as in `# [[Home]]`. Then the link and the heading have one
+/// span, and the core joined the link to the heading. Make it a pending link again.
+fn own_no_target(capture: &mut Capture, report: &mut IndexReport) {
+    let links: HashMap<(&str, (u32, u32)), &'static str> = capture
+        .edges
+        .iter()
+        .filter(|e| e.link_kind.is_some())
+        .map(|e| {
+            let mention = e.link_kind.as_deref() == Some(MENTION_KIND);
+            let reason = if mention { NOTE_MENTION } else { NOTE_LINK };
+            (
+                (e.path.as_str(), e.reference_span.unwrap_or(e.span)),
+                reason,
+            )
+        })
+        .collect();
+    for reference in &mut capture.references {
+        if !matches!(reference.outcome, ReferenceOutcome::Resolved { .. }) {
+            continue;
+        }
+        let key = (reference.path.as_str(), (reference.start, reference.end));
+        if let Some(reason) = links.get(&key) {
+            report.references_resolved -= 1;
+            report.references_unresolved += 1;
+            *report.unresolved_reasons.entry(reason).or_default() += 1;
+            reference.outcome = ReferenceOutcome::Unresolved {
+                reason: (*reason).into(),
+            };
+        }
+    }
+}
+
 /// Take a pending link out of the unresolved references of the report.
-fn settle(report: &mut IndexReport) {
+fn settle(report: &mut IndexReport, pending: &str) {
     report.references_unresolved = report.references_unresolved.saturating_sub(1);
-    if let Some(n) = report.unresolved_reasons.get_mut(PENDING) {
+    if let Some(n) = report.unresolved_reasons.get_mut(pending) {
         *n -= 1;
         if *n == 0 {
-            report.unresolved_reasons.remove(PENDING);
+            report.unresolved_reasons.remove(pending);
         }
     }
 }
 
 /// Count a pending link as unresolved for `reason`.
 fn count(report: &mut IndexReport, reason: &'static str) {
-    settle(report);
+    settle(report, NOTE_LINK);
     report.references_unresolved += 1;
     *report.unresolved_reasons.entry(reason).or_default() += 1;
 }
@@ -722,5 +878,46 @@ mod tests {
         assert_eq!(find("Home.md", "[[old/b/Note.md]]"), ["b/Note.md"]);
         assert_eq!(find("Home.md", "[[old/Note]]"), [""; 0]);
         assert_eq!(find("Home.md", "[[old/Start]]"), ["a/Note.md"]);
+    }
+
+    #[test]
+    fn a_path_in_plain_text_counts_from_the_folders_above_the_note() {
+        let paths = [
+            "src/app.py",
+            "sub/src/app.py",
+            "sub/docs/x.md",
+            "other/tool.py",
+        ];
+        let directory = Directory::new(
+            Path::new("/work/vault"),
+            paths.iter().map(|p| (*p, &[][..])),
+        );
+        let find = |from: &str, path: &str| directory.mentioned(from, path).map(|i| paths[i]);
+        assert_eq!(find("sub/docs/x.md", "src/app.py"), Some("sub/src/app.py"));
+        assert_eq!(find("sub/docs/x.md", "app.py"), None);
+        assert_eq!(find("x.md", "src/app.py"), Some("src/app.py"));
+        assert_eq!(
+            find("sub/docs/x.md", "../src/app.py"),
+            Some("sub/src/app.py")
+        );
+        assert_eq!(find("sub/x.md", "./src/app.py"), Some("sub/src/app.py"));
+        assert_eq!(find("x.md", "/work/vault/src/app.py"), Some("src/app.py"));
+        assert_eq!(find("x.md", "/src/app.py"), None);
+        // A name alone reaches no file of another folder.
+        assert_eq!(find("sub/docs/x.md", "tool.py"), None);
+    }
+
+    #[test]
+    fn a_mention_names_a_file_a_line_or_a_declaration() {
+        let name = |n: &[&str]| Place::Name(n.iter().map(|s| (*s).to_owned()).collect());
+        assert_eq!(parse_mention("a/b.py"), ("a/b.py", Place::File));
+        assert_eq!(parse_mention("b.py:12"), ("b.py", Place::Line(12)));
+        assert_eq!(parse_mention("b.py:12-20"), ("b.py", Place::Line(12)));
+        assert_eq!(parse_mention("b.py:12:5"), ("b.py", Place::Line(12)));
+        assert_eq!(parse_mention("b.py#L12-L20"), ("b.py", Place::Line(12)));
+        assert_eq!(parse_mention("b.py::A.run"), ("b.py", name(&["A", "run"])));
+        assert_eq!(parse_mention("b.rs::A::run"), ("b.rs", name(&["A", "run"])));
+        let link = parse_link("[x](b.py#L3-L9)").unwrap();
+        assert_eq!((link.target.as_str(), link.line), ("b.py", Some(3)));
     }
 }
