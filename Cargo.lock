@@ -887,7 +887,6 @@ dependencies = [
  "scippy-notes",
  "scippy-python",
  "scippy-rust",
- "scippy-scip",
  "scippy-store",
  "tempfile",
 ]

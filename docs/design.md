@@ -409,7 +409,8 @@ code moves, note renames and ambiguous matches before settling the schema.
 
 ### SCIP
 
-SCIP is an export at the edge, in its own optional crate. The symbol string is
+SCIP is an export at the edge, in its own optional crate. There is one encoder. Until
+the command line reads the fact set too, it encodes the analysis result. The symbol string is
 derived there from the entity key and the pack's `[symbols]` table. No other
 crate sees SCIP text or depends on protobuf.
 

@@ -40,7 +40,7 @@ fn the_facade_indexes_a_fresh_project_and_returns_the_canonical_fact_set() {
             .any(|r| matches!(r.outcome, Outcome::Resolved(Target::Entity(_)))),
         "a cross-file reference is typed in the canonical fact set"
     );
-    assert!(!indexed.scip_bytes().is_empty());
+    assert!(!indexed.scip_bytes().unwrap().is_empty());
     let mut store = scippy_store::FactsStore::open(dir.path().join("facts.db")).unwrap();
     let published = store.publish(snapshot).unwrap();
     assert!(!published.skipped);

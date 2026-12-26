@@ -478,9 +478,10 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
 - Two equal candidates orphan the annotation. It should stay available for review.
 - `Snapshot::canonicalize` sorts files and outside entities and does not change the indexes that name
   them. Relations then point to a wrong file.
-- The SCIP output of the facade makes one global symbol of the local names of different files (`scip
-  lint`: 5,208 errors on rich, 1 for the command line). It has no external references and no
-  relationships, and local definitions are missing. `[symbols]` is never read.
+- Fixed: the SCIP output of the facade made one global symbol of the local names of different files (`scip
+  lint`: 5,208 errors on rich). The second encoder is gone. The facade gives the same bytes as the command
+  line. `scip lint` finds no error in them, apart from one that comes and goes between runs on one file.
+- Open: nothing reads `[symbols]` of a pack.
 - Encoding and binding take quadratic time.
 
 ### Step 5
@@ -536,8 +537,6 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
 - Open: a member of more than four types, or of related classes that each set the attribute, stays `competing`
   with no occurrence (159 and 45 references in the six corpora, nearly all in `pydantic-ai`). The limits come
   from the time when a union was a guess. The engine knows it now, so they could go.
-- Open: the SCIP encoder of the facade (`crates/scippy-scip/src/canonical.rs`) writes an occurrence for each
-  candidate of every ambiguous reference. The one of the command line does so for a union only.
 - Open: an edit of an ignore file does not make the index stale for `metalayer check`.
 - `search_work`, `multi_target` and the other counts of the old engine in the `--json` output of `index` are
   always 0.
@@ -553,9 +552,8 @@ Old and new paths that exist side by side:
 - `crates/scippy-metalayer` is the whole store and query path of the command line: `index --metalayer`
   and every `metalayer` command, and with them `ast-summary`. `crates/scippy-store` has its own copy of
   the identity code and no user outside the facade and tests.
-- There are two SCIP encoders: `crates/scippy-core/src/result.rs` for the command line and
-  `crates/scippy-scip/src/canonical.rs` for the facade. `scippy-core/src/{emit,identity}.rs` only pass
-  on to `scippy-scip`.
+- One SCIP encoder is left: `AnalysisResult::scip_bytes()`, for the command line and the facade. It reads
+  the legacy result and not the `Snapshot`. `scippy-core/src/{emit,identity}.rs` only pass on to `scippy-scip`.
 - `crates/scippy-core/src/canonical_result.rs` builds the `Snapshot` out of the legacy
   `AnalysisResult` and its symbol strings. The kernel should give typed targets instead.
 - `crates/scippy-core/src/engine.rs` turns targets into spans, and `pipeline/native.rs` joins them again
