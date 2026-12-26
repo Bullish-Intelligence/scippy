@@ -509,7 +509,7 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
   `AGENTS.md`. `input_complete` stays false for it.
 - The stage `identities` of the Notes pack takes 16 s for 4,622 notes, more than any other stage of the
   pack. The cause is not known.
-- Fixed in the source of `ast-summary` (local commit `bdf443d` on 0.5.0, not released or installed): it leaves
+- Fixed in the source of `ast-summary` (commit `9609568` on 0.5.0, pushed, not released or installed): it leaves
   Markdown files out, unless `--notes` is given. Before, a dry run with one Python file and two notes went
   from 2 to 4 units and from at most 4 to at most 8 requests with the new Scippy. Now it stays at 2 and 4. The
   installed 0.5.0 still plans pages for notes, so install the new `ast-summary` before the new Scippy.
