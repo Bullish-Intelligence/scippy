@@ -4,7 +4,7 @@ use std::fs;
 
 use protobuf::Message;
 use scippy::Scippy;
-use scippy_model::Snapshot;
+use scippy_model::{AmbiguityKind, Outcome, Snapshot};
 
 /// A small workspace: the crate `app` uses the crate `core-lib` through the workspace table, and
 /// a crate from outside the project that has the name of a file of `app`.
@@ -405,6 +405,21 @@ fn the_text_of_a_macro_call_is_read_with_care() {
 }
 
 /// The symbols of a crate: one for each thing, also for a name that a later `let` hides.
+#[test]
+fn two_traits_that_give_one_name_compete_and_are_no_union() {
+    let index = single(
+        "struct A;\ntrait T {\n    fn go();\n}\ntrait U {\n    fn go();\n}\nimpl T for A {\n    fn go() {}\n}\nimpl U for A {\n    fn go() {}\n}\nfn f() {\n    A::go();\n}\n",
+    );
+    let references = index.snapshot.files.iter().flat_map(|f| &f.references);
+    let kinds: Vec<AmbiguityKind> = references
+        .filter_map(|r| match &r.outcome {
+            Outcome::Ambiguous { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, [AmbiguityKind::Competing]);
+}
+
 #[test]
 fn each_declaration_has_its_own_symbol() {
     let index = Index::of(&[

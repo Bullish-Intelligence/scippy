@@ -30,10 +30,10 @@
 //! 5. A definition in a project file wins over a definition in an external asset, such as the
 //!    builtins. A project definition shadows the builtin of the same name.
 //! 6. The ends that join to declarations give the symbols. One distinct symbol means Resolved.
-//!    Two or more distinct symbols mean Ambiguous. No symbol means Unresolved. The finishing stage
-//!    later resolves an attribute override chain to one candidate (`Inheritance::pick_attribute`).
-//!    It marks any other Ambiguous outcome as a union when its candidates are members of distinct
-//!    classes (`Inheritance::is_union`): the index then has one occurrence for each candidate.
+//!    Two or more distinct symbols mean Ambiguous. No symbol means Unresolved. When
+//!    the pack says that the object has several types, and the candidates are members of distinct
+//!    classes (`Inheritance::is_union`), the outcome is a union: the index then has one occurrence
+//!    for each candidate.
 //! 7. A reference never takes a document-local symbol of another document.
 //!    A path that passes the definition node at the span of the reference itself is a value-flow
 //!    path too. The assignment `x.a = x.b` defines the name `a`, and the value of `b` flows into
@@ -279,9 +279,11 @@ pub(crate) struct Resolution {
     /// The bound that stopped the search of a resolved reference. The nearest-binding rule kept
     /// the result, but the search did not find every end. It is `None` for any other outcome.
     pub limited: Option<KeptBound>,
-    /// True when the outcome is `Ambiguous` and the candidates are a true union: members of
-    /// classes with no inheritance relation. The finishing stage sets it, after it has read the
-    /// classes of every document. The index then holds one occurrence for each candidate.
+    /// True when the outcome is `Ambiguous` and the candidates are a true union: the object has
+    /// several types, and each candidate is the member of one of them. The pack says so. The
+    /// finishing stage then keeps the mark only for a set that `Inheritance::is_union` accepts,
+    /// after it has read the classes of every document. The index holds one occurrence for each
+    /// candidate.
     pub union: bool,
     /// True when the outcome is `Ambiguous` because the order of a class decides it and the class
     /// has no order (`HierarchyFailure::Unordered`). The finishing stage sets it. Such a

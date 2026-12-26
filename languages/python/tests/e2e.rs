@@ -2134,6 +2134,88 @@ fn the_occurrences_of_a_union_are_the_same_in_every_run() {
     assert_eq!(symbols, sorted);
 }
 
+#[test]
+fn a_union_of_unrelated_classes_gets_one_occurrence_for_each_member() {
+    let indexed = index("unions");
+    // `e: ListExpr | TupleExpr` then `e.items`: two classes with no relation.
+    let items = [
+        global("shapes/ListExpr#items."),
+        global("shapes/TupleExpr#items."),
+    ];
+    assert_eq!(
+        indexed.symbols_of("shapes.py", "return e.items", "items"),
+        items
+    );
+    // A guard with a tuple of classes gives the same union.
+    assert_eq!(
+        indexed.symbols_of("shapes.py", "return x.items", "items"),
+        items
+    );
+    // A method is a member too.
+    assert_eq!(
+        indexed.symbols_of("shapes.py", "return u.render()", "render"),
+        [
+            global("shapes/ListExpr#render()."),
+            global("shapes/TupleExpr#render().")
+        ]
+    );
+    // The occurrences share one range and one role, and none is a definition.
+    let occurrences = indexed.find("shapes.py", "return e.items", "items");
+    assert_eq!(occurrences.len(), 2);
+    assert_eq!(occurrences[0].range, occurrences[1].range);
+    assert_eq!(occurrences[0].symbol_roles, occurrences[1].symbol_roles);
+    assert!(occurrences.iter().all(|o| !is_definition(o)));
+    // The report counts them as ambiguous references that became unions.
+    assert_eq!(indexed.report.references_union, 6);
+    assert_eq!(indexed.report.references_ambiguous, 8);
+}
+
+#[test]
+fn related_owners_are_an_override_chain_with_one_occurrence_for_each_override() {
+    let indexed = index("unions");
+    // `Child` inherits `Base`: an override chain. The receiver can be either class, so the
+    // index names the base declaration and the override.
+    let base_and_child = [
+        global("shapes/Base#render()."),
+        global("shapes/Child#render()."),
+    ];
+    assert_eq!(
+        indexed.symbols_of("shapes.py", "return r.render()", "render"),
+        base_and_child
+    );
+    assert_eq!(
+        indexed.symbols_of("shapes.py", "return g.render()", "render"),
+        base_and_child
+    );
+    // An unrelated class joins the chain: no owner is a base of all the others, so the
+    // reference stays ambiguous.
+    assert!(
+        indexed
+            .symbols_of("shapes.py", "return m.render()", "render")
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_set_above_the_cap_stays_ambiguous() {
+    let indexed = index("unions");
+    // Four classes are a union. Five are ambiguous, as before.
+    assert_eq!(
+        indexed.symbols_of("shapes.py", "return f.size()", "size"),
+        [
+            global("shapes/Four#size()."),
+            global("shapes/One#size()."),
+            global("shapes/Three#size()."),
+            global("shapes/Two#size().")
+        ]
+    );
+    assert!(
+        indexed
+            .symbols_of("shapes.py", "return v.size()", "size")
+            .is_empty()
+    );
+}
+
 /// What the engine does not do yet, or does wrong. Each test states the wanted answer and fails
 /// today, so no task runs this module. `docs/plan.md` lists the gaps ("Review", step 6).
 /// To see them, run `cargo nextest run -p scippy-python --run-ignored only -E 'test(/^open::/)'`.
@@ -2356,70 +2438,6 @@ mod open {
     }
 
     #[test]
-    #[ignore = "open: no union"]
-    fn a_union_of_unrelated_classes_gets_one_occurrence_for_each_member() {
-        let indexed = index("unions");
-        // `e: ListExpr | TupleExpr` then `e.items`: two classes with no relation.
-        let items = [
-            global("shapes/ListExpr#items."),
-            global("shapes/TupleExpr#items."),
-        ];
-        assert_eq!(
-            indexed.symbols_of("shapes.py", "return e.items", "items"),
-            items
-        );
-        // A guard with a tuple of classes gives the same union.
-        assert_eq!(
-            indexed.symbols_of("shapes.py", "return x.items", "items"),
-            items
-        );
-        // A method is a member too.
-        assert_eq!(
-            indexed.symbols_of("shapes.py", "return u.render()", "render"),
-            [
-                global("shapes/ListExpr#render()."),
-                global("shapes/TupleExpr#render().")
-            ]
-        );
-        // The occurrences share one range and one role, and none is a definition.
-        let occurrences = indexed.find("shapes.py", "return e.items", "items");
-        assert_eq!(occurrences.len(), 2);
-        assert_eq!(occurrences[0].range, occurrences[1].range);
-        assert_eq!(occurrences[0].symbol_roles, occurrences[1].symbol_roles);
-        assert!(occurrences.iter().all(|o| !is_definition(o)));
-        // The report counts them as ambiguous references that became unions.
-        assert_eq!(indexed.report.references_union, 6);
-        assert_eq!(indexed.report.references_ambiguous, 8);
-    }
-
-    #[test]
-    #[ignore = "open: no union"]
-    fn related_owners_are_an_override_chain_with_one_occurrence_for_each_override() {
-        let indexed = index("unions");
-        // `Child` inherits `Base`: an override chain. The receiver can be either class, so the
-        // index names the base declaration and the override.
-        let base_and_child = [
-            global("shapes/Base#render()."),
-            global("shapes/Child#render()."),
-        ];
-        assert_eq!(
-            indexed.symbols_of("shapes.py", "return r.render()", "render"),
-            base_and_child
-        );
-        assert_eq!(
-            indexed.symbols_of("shapes.py", "return g.render()", "render"),
-            base_and_child
-        );
-        // An unrelated class joins the chain: no owner is a base of all the others, so the
-        // reference stays ambiguous.
-        assert!(
-            indexed
-                .symbols_of("shapes.py", "return m.render()", "render")
-                .is_empty()
-        );
-    }
-
-    #[test]
     #[ignore = "open: `super()` in a static method reaches a base class"]
     fn super_in_a_static_method_is_not_the_receiver() {
         let indexed = index("receivers");
@@ -2427,27 +2445,6 @@ mod open {
         // The member has no receiver, so the order of the class does not choose `Right#x`. The two
         // unrelated owners stay a union.
         assert_eq!(found, [global("a/Left#x."), global("a/Right#x.")]);
-    }
-
-    #[test]
-    #[ignore = "open: no union"]
-    fn a_set_above_the_cap_stays_ambiguous() {
-        let indexed = index("unions");
-        // Four classes are a union. Five are ambiguous, as before.
-        assert_eq!(
-            indexed.symbols_of("shapes.py", "return f.size()", "size"),
-            [
-                global("shapes/Four#size()."),
-                global("shapes/One#size()."),
-                global("shapes/Three#size()."),
-                global("shapes/Two#size().")
-            ]
-        );
-        assert!(
-            indexed
-                .symbols_of("shapes.py", "return v.size()", "size")
-                .is_empty()
-        );
     }
 
     #[test]

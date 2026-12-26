@@ -128,7 +128,12 @@ impl Resolver<'_> {
                 | Atom::OutsideModule(_) => {}
             }
         }
-        self.answer_of(groups, Reason::MemberNotFound, Route::Typed)
+        // Each class of the object gives one entity at most, so several come from several classes.
+        let mut answer = self.answer_of(groups, Reason::MemberNotFound, Route::Typed);
+        if matches!(answer.outcome, Outcome::Ambiguous(_)) {
+            answer.route = Some(Route::Union);
+        }
+        answer
     }
 
     /// The member of a module that lies outside the project, read from the module itself: a name

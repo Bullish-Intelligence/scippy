@@ -1025,6 +1025,22 @@ mod types {
         let r = run(&[("m.py", code)]);
         assert_eq!(r.at("m.py", "go", 1), "ambiguous [m.py:go@3 | m.py:go@5]");
         assert_eq!(r.at("m.py", "go", 2), "m.py:go@3");
+        // The route says that the object has several types, and not that the candidates compete.
+        assert_eq!(r.route("m.py", "go", 1), "union");
+        assert_eq!(r.route("m.py", "go", 2), "typed");
+    }
+
+    #[test]
+    fn a_name_that_two_branches_declare_is_no_union() {
+        let code =
+            "import sys\nif sys.argv:\n    from a import f\nelse:\n    from b import f\nf()\n";
+        let r = run(&[
+            ("a.py", "def f(): ...\n"),
+            ("b.py", "def f(): ...\n"),
+            ("m.py", code),
+        ]);
+        assert_eq!(r.at("m.py", "f", 3), "ambiguous [a.py:f@1 | b.py:f@1]");
+        assert_eq!(r.route("m.py", "f", 3), "import");
     }
 
     #[test]

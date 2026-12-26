@@ -859,6 +859,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                     reason: None,
                     kind: Some(ReferenceKind::Plain),
                     supertype: None,
+                    union: false,
                 });
             }
         }
@@ -875,6 +876,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 reason: Some(NOTE_LINK),
                 kind: Some(ReferenceKind::Plain),
                 supertype: None,
+                union: false,
             });
             let label = text
                 .get(link.span.0 as usize..link.span.1 as usize)
@@ -903,6 +905,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 reason: Some(NOTE_MENTION),
                 kind: Some(ReferenceKind::Plain),
                 supertype: None,
+                union: false,
             });
             native_links.push(NativeLink {
                 path: source.path.clone(),

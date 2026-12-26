@@ -241,6 +241,9 @@ pub enum Route {
     Module,
     /// A member that the written type of the object gives.
     Typed,
+    /// A member that several written types of the object give. The object has one of the types when
+    /// the code runs, so each candidate is a target.
+    Union,
     /// The name of a keyword argument.
     Keyword,
     /// A name that a star import brings.
@@ -259,6 +262,7 @@ impl Route {
             Self::Import => "import",
             Self::Module => "module",
             Self::Typed => "typed",
+            Self::Union => "union",
             Self::Keyword => "keyword",
             Self::Glob => "glob",
             Self::Segment => "segment",

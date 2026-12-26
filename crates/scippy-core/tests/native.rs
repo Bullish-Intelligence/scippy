@@ -118,6 +118,7 @@ impl PreparedPack for FakePrepared {
                         reason: None,
                         kind: None,
                         supertype: None,
+                        union: false,
                     }),
                     // `skip <name>`: the pack skipped the target file. It gives no target.
                     (Some("skip"), Some(_)) => references.push(NativeReference {
@@ -127,6 +128,7 @@ impl PreparedPack for FakePrepared {
                         reason: Some("target-skipped"),
                         kind: None,
                         supertype: None,
+                        union: false,
                     }),
                     // `lost <name>`: a target span that no declaration claims.
                     (Some("lost"), Some(_)) => references.push(NativeReference {
@@ -136,6 +138,7 @@ impl PreparedPack for FakePrepared {
                         reason: None,
                         kind: None,
                         supertype: None,
+                        union: false,
                     }),
                     // `both <name>`: two targets, a declaration and a file.
                     (Some("both"), Some(name)) => references.push(NativeReference {
@@ -152,6 +155,7 @@ impl PreparedPack for FakePrepared {
                         reason: None,
                         kind: None,
                         supertype: None,
+                        union: false,
                     }),
                     // `deny <name>`: a reference to the declaration `secret` of `b.txt`, which the pack refuses.
                     (Some("deny"), Some(_)) => references.push(NativeReference {
@@ -164,6 +168,7 @@ impl PreparedPack for FakePrepared {
                         reason: None,
                         kind: None,
                         supertype: None,
+                        union: false,
                     }),
                     (Some("decl"), Some(name)) => declarations.push(NativeDeclaration {
                         local: None,
@@ -201,6 +206,7 @@ impl PreparedPack for FakePrepared {
                             reason: None,
                             kind: None,
                             supertype: None,
+                            union: false,
                         });
                     }
                     (Some("tag"), Some(name)) => {
@@ -224,6 +230,7 @@ impl PreparedPack for FakePrepared {
                             reason: None,
                             kind: None,
                             supertype: None,
+                            union: false,
                         });
                     }
                     _ => {}

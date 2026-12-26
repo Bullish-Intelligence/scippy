@@ -503,6 +503,9 @@ pub struct NativeReference {
     pub kind: Option<ReferenceKind>,
     /// The reference names a supertype in the header of a class.
     pub supertype: Option<NativeSupertype>,
+    /// The object before the name has several types, and each target is the member of one of them.
+    /// `false`: several targets compete, and the pack does not say which one is right.
+    pub union: bool,
 }
 
 /// A supertype in the header of a class, for [`NativeReference::supertype`].

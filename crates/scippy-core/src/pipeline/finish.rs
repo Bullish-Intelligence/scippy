@@ -203,19 +203,14 @@ pub(super) fn record_inheritance(
     }
 }
 
-/// Resolve each ambiguous reference that is an attribute override chain, and mark each other
-/// ambiguous reference whose candidates are a union. Call it after the classes
-/// of every document are in `inheritance`: a candidate can belong to a class of another document.
-#[allow(dead_code)]
+/// Keep the mark of a union only where each candidate is the member of a class of its own. The pack
+/// says that the object has several types, and `Inheritance::is_union` limits the set. Call it after
+/// the classes of every document are in `inheritance`: a candidate can belong to a class of another
+/// document.
 pub(super) fn mark_unions(reconciled: &mut [Reconciled], inheritance: &Inheritance) {
     for r in reconciled {
         if let BindingOutcome::Ambiguous(candidates) = &r.resolution.outcome {
-            if let Some(pick) = inheritance.pick_attribute(candidates) {
-                r.resolution.outcome = BindingOutcome::Resolved(pick);
-                continue;
-            }
-            // A reference that needs the order of a failed class is competing, never a union.
-            r.resolution.union = !r.resolution.unordered && inheritance.is_union(candidates);
+            r.resolution.union = r.resolution.union && inheritance.is_union(candidates);
         }
     }
 }

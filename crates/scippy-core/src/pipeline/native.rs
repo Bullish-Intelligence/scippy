@@ -1,7 +1,8 @@
 //! The native pack path: the pack declares and resolves, the core finishes.
 
 use super::finish::{
-    Finisher, Hierarchy, is_method, link_overrides, record_inheritance, report_unordered,
+    Finisher, Hierarchy, is_method, link_overrides, mark_unions, record_inheritance,
+    report_unordered,
 };
 use super::identities::{assign_identities, containers, identity_builder};
 use super::inputs::{ManifestTexts, read_claimed, read_manifests};
@@ -211,8 +212,10 @@ pub(super) fn index_native_pack(
     // span of each class.
     let mut method_documents: BTreeMap<SymbolId, usize> = BTreeMap::new();
     let mut class_sites: BTreeMap<SymbolId, (String, (u32, u32))> = BTreeMap::new();
-    let mut out = Vec::new();
-    let mut stubs = Vec::new();
+    // The classes of every document come before the outcomes: a candidate of a union can belong to
+    // a class of a later document.
+    let mut decided: Vec<(Doc, bool, Vec<Reconciled>)> = Vec::with_capacity(docs.len());
+    let mut documents = 0;
     for (doc, native_doc) in docs {
         let targeting = Targeting::new(&*model, containers(&doc.facts));
         let reconciled = reconcile_native(&index, &virtual_anchors, native_doc, &targeting);
@@ -225,7 +228,7 @@ pub(super) fn index_native_pack(
         );
         if !native_doc.stub {
             for d in doc.declared.iter().filter(|d| is_method(d)) {
-                method_documents.insert(d.symbol.clone(), out.len());
+                method_documents.insert(d.symbol.clone(), documents);
             }
             for d in doc.declared.iter().filter(|d| d.fact.kind.is_class_like()) {
                 class_sites.entry(d.symbol.clone()).or_insert_with(|| {
@@ -235,10 +238,17 @@ pub(super) fn index_native_pack(
                     )
                 });
             }
+            documents += 1;
         }
+        decided.push((doc, native_doc.stub, reconciled));
+    }
+    let mut out = Vec::with_capacity(documents);
+    let mut stubs = Vec::new();
+    for (doc, stub, mut reconciled) in decided {
+        mark_unions(&mut reconciled, &inheritance);
         finisher.account(request, &mut pack_out, &doc, &reconciled);
-        let built = finisher.build(doc, &reconciled, native_doc.stub);
-        if native_doc.stub {
+        let built = finisher.build(doc, &reconciled, stub);
+        if stub {
             stubs.push(built);
         } else {
             out.push(built);
@@ -401,6 +411,8 @@ struct Merged {
     places: BTreeSet<Place>,
     reason: Option<&'static str>,
     kind: Option<ReferenceKind>,
+    /// A reference at the span names targets that compete.
+    competing: bool,
 }
 
 /// Decide the outcome of each reference of a native document. The targets of the pack are the
@@ -426,7 +438,9 @@ fn reconcile_native(
             places,
             reason,
             kind,
+            competing,
         } = merged.entry(reference).or_default();
+        *competing |= !r.union;
         *reason = reason.or(r.reason);
         *kind = kind.or(r.kind);
         places.extend(r.targets.iter().filter_map(|target| match target {
@@ -453,6 +467,7 @@ fn reconcile_native(
                     places,
                     reason,
                     kind,
+                    competing,
                 },
             )| {
                 // The policy of the model reads a kind. A pack that says none names its target
@@ -484,6 +499,8 @@ fn reconcile_native(
                 {
                     resolution.outcome = BindingOutcome::Unresolved(UnresolvedReason::Pack(code));
                 }
+                resolution.union =
+                    !competing && matches!(resolution.outcome, BindingOutcome::Ambiguous(_));
                 Reconciled {
                     reference,
                     kind,

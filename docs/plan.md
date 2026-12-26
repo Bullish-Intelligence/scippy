@@ -406,8 +406,7 @@ Implementation baseline is `d0cd21f`. Steps 1, 2 and 7 are done (2026-12-25). St
 built in part: a review on 2026-12-25 found that they do not meet their "Done when" yet. Start
 with [the review](#review-of-steps-1-to-6), which lists the defects and the missing parts.
 
-All of this work is on the local `main`, on top of `d0cd21f`, recorded with `projectman snapshot`. It
-is not pushed: `main` on the remote is still `d0cd21f`. "Working tree uncommitted" below is the state while each step
+All of this work is on `main`, on top of `d0cd21f`, and pushed. "Working tree uncommitted" below is the state while each step
 was in progress.
 
 | Step | Status | Commit or lane | Verification and artifact locations |
@@ -516,8 +515,6 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
 - **Open: the Python engine gives less than the Stack Graphs engine in these cases.** The old binary with
   `--engine scippy` gives the same answers, so they came with the switch of the engine. Each has a test in
   the module `open` of `languages/python/tests/e2e.rs`, which no task runs:
-  - A member of a value with the type `A | B` is ambiguous with the kind `competing`, not `union`, and the
-    SCIP file has no occurrence for the candidates. `mark_unions` has no caller.
   - A name that both branches of an `if` with `else` bind still sees the binding before the `if`.
   - A class with two declarations (`class A(A)`, or one in each branch) gives no inherited member.
   - `:=` in a comprehension does not bind in the function around it.
@@ -526,6 +523,15 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
   - A module of the project with the name of a standard module, as in `typing.py`, loses to the stub.
   - A reference that needs the order of a class without one is not marked `unordered`.
   - `super()` in a static method reaches one base class. The wanted answer names both.
+- Fixed: a member of a value with the type `A | B` was ambiguous with the kind `competing`, not `union`, and
+  the SCIP file had no occurrence for the candidates. The engine now says that the object has several types
+  (`Route::Union`). Before the refactor, the core guessed it from the owners of the candidates, which is wrong
+  for Rust, where two traits can give one type the same name.
+- Open: a member of more than four types, or of related classes that each set the attribute, stays `competing`
+  with no occurrence (159 and 45 references in the six corpora, nearly all in `pydantic-ai`). The limits come
+  from the time when a union was a guess. The engine knows it now, so they could go.
+- Open: the SCIP encoder of the facade (`crates/scippy-scip/src/canonical.rs`) writes an occurrence for each
+  candidate of every ambiguous reference. The one of the command line does so for a union only.
 - Open: an edit of an ignore file does not make the index stale for `metalayer check`.
 - `search_work`, `multi_target` and the other counts of the old engine in the `--json` output of `index` are
   always 0.
@@ -558,9 +564,9 @@ Old and new paths that exist side by side:
 
 Left over from the deleted path:
 
-- `mark_unions` and `order_by_mro` in `pipeline/finish.rs`, `Selection` in `inherit.rs`, and `reconcile`
+- `order_by_mro` in `pipeline/finish.rs`, `Selection` in `inherit.rs`, and `reconcile`
   and `group_ends` in `reconcile.rs` have no caller in the native path.
-- `report.rs` and `result.rs` keep the fields of the graph cache, root reuse, bounds and unions, empty,
+- `report.rs` and `result.rs` keep the fields of the graph cache, root reuse and bounds, empty,
   so that the report keeps its shape.
 - `Engine` has one variant, and `ExtraFiles`, `--project-root-only` and `--roots-links-only` have no pack
   that uses them.
@@ -659,5 +665,10 @@ one capture into named spans, extension scopes, and the `Semantics` hooks with p
   a removed dependency had turned `preserve_order` of `serde_json` on; the workspace now sets it. And the
   names of a module whose file starts with blank lines could not be reached from outside, in Python and in
   Rust, because the root node of the tree starts after them. The output for `rich`, `scrapy`, `celery`, `mypy`
-  and the four Rust projects does not change, and the consumer smoke check has no difference. Next: the open
-  union case, then the annotation store ([step 4](#step-4)).
+  and the four Rust projects does not change, and the consumer smoke check has no difference.
+- 2026-12-26: union links are back. In `rich`, `scrapy`, `celery`, `mypy`, `pydantic-ai` and the standard
+  library, 431 references went from `competing` to `union`, and nothing else changed: no occurrence is gone.
+  Against `scip-python`, 379 of the sets hold its target. In 32 it names only the class of one of our
+  candidates, in 18 it takes an attribute called `type` for the builtin, and in 2 it names the annotation in a
+  base class where we name the assignment in the subclass. The Rust links do not change, and the consumer smoke
+  check has no difference. Next: the annotation store ([step 4](#step-4)).

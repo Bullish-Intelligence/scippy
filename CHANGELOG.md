@@ -39,6 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A method that clears its receiver, as in `self = None`, declares the same fields in every run.
 - Programs that open a new or an older metalayer database or identity store at the same moment now take turns. Before, one of them could fail at once with "database is locked" or "not a Scippy metalayer database".
 - A module whose file starts with blank lines keeps its names. Before, `module.name` and an import of the name had no target.
+- A member of a value with several types, as in `value: A | B`, has the ambiguity `union` again, and the SCIP index has one occurrence for each candidate, up to four. Before, it had none.
 
 ### Removed
 

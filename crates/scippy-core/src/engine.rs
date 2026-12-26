@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scippy_engine::{
-    DefId, FileId, Inventory, LinkedFacts, Origin, Outcome, Outside, Pack, RawFile, Span, Target,
+    DefId, FileId, Inventory, LinkedFacts, Origin, Outcome, Outside, Pack, RawFile, Route, Span,
+    Target,
 };
 use scippy_model::{
     DeclKind, Diagnostic, InputProblem, LossReason, LossScope, Role, Severity, Stage,
@@ -183,6 +184,7 @@ fn translate(
                     supertype: site.base.map(|b| NativeSupertype {
                         has_arguments: b.arguments,
                     }),
+                    union: one.route() == Some(Route::Union),
                 }
             })
             .collect();
