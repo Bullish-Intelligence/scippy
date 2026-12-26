@@ -406,12 +406,12 @@ impl Evaluator<QueryKey, QueryValue> for Resolver<'_> {
     }
 
     /// The type of a member of a cycle only grows. Other answers follow what they read.
-    fn join(&self, _: &QueryKey, held: &QueryValue, new: QueryValue) -> QueryValue {
+    fn join(&self, _: &QueryKey, held: &QueryValue, new: QueryValue) -> Option<QueryValue> {
         match (held, new) {
             (QueryValue::Type(held), QueryValue::Type(new)) => {
-                QueryValue::Type(crate::typing::grown(held, new))
+                crate::typing::grown(held, new).map(QueryValue::Type)
             }
-            (_, new) => new,
+            (_, new) => Some(new),
         }
     }
 
@@ -423,12 +423,9 @@ impl Evaluator<QueryKey, QueryValue> for Resolver<'_> {
         }
     }
 
-    /// A type only grows, and slowly. The other answers can go back and forth for ever.
-    fn unstable(&self, key: &QueryKey) -> (usize, Option<QueryValue>) {
-        match key {
-            QueryKey::Type(_) => (1000, None),
-            _ => (32, Some(self.bottom(key))),
-        }
+    /// A type only grows, up to a limit. The other answers can go back and forth for ever.
+    fn unstable(&self, key: &QueryKey) -> Option<(usize, QueryValue)> {
+        (!matches!(key, QueryKey::Type(_))).then(|| (32, self.bottom(key)))
     }
 }
 

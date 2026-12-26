@@ -537,6 +537,26 @@ fn digest_walk(tree: &tree_sitter::Tree, text: &str, spans: &[DigestSpans]) -> V
         .collect();
     let bytes = text.as_bytes();
     let mut token = Vec::new();
+    // Hash the bytes from `start` to `end` as one token of every active declaration.
+    let mut add =
+        |states: &mut [DigestState], active: &[usize], kind: &str, start: u32, end: u32| {
+            token.clear();
+            token.extend_from_slice(kind.as_bytes());
+            token.push(0);
+            token.extend_from_slice(&(end - start).to_le_bytes());
+            token.extend_from_slice(&bytes[start as usize..end as usize]);
+            for &i in active {
+                let (name, body) = (spans[i].name, spans[i].body);
+                if name.start <= start && end <= name.end {
+                    continue;
+                }
+                if body.start <= start && end <= body.end {
+                    states[i].body.update(&token);
+                } else {
+                    states[i].sig.update(&token);
+                }
+            }
+        };
     // The declarations that hold the current node, from the outermost to the innermost.
     let mut active: Vec<usize> = Vec::new();
     let mut next = 0;
@@ -569,22 +589,21 @@ fn digest_walk(tree: &tree_sitter::Tree, text: &str, spans: &[DigestSpans]) -> V
             if node.child_count() == 0 {
                 descend = false;
                 if end > start {
-                    token.clear();
-                    token.extend_from_slice(node.kind().as_bytes());
-                    token.push(0);
-                    token.extend_from_slice(&(end - start).to_le_bytes());
-                    token.extend_from_slice(&bytes[start as usize..end as usize]);
-                    for &i in &active {
-                        let (name, body) = (spans[i].name, spans[i].body);
-                        if name.start <= start && end <= name.end {
-                            continue;
-                        }
-                        if body.start <= start && end <= body.end {
-                            states[i].body.update(&token);
-                        } else {
-                            states[i].sig.update(&token);
-                        }
+                    add(&mut states, &active, node.kind(), start, end);
+                }
+            } else {
+                // Text that no child holds, such as the text around an escape in a string.
+                let mut at = start;
+                let mut children = node.walk();
+                let ends = node
+                    .children(&mut children)
+                    .map(|c| (c.start_byte(), c.end_byte()));
+                for (from, to) in ends.chain([(end as usize, end as usize)]) {
+                    let gap = at as usize..from;
+                    if text.get(gap).is_some_and(|t| !t.trim().is_empty()) {
+                        add(&mut states, &active, node.kind(), at, from as u32);
                     }
+                    at = to as u32;
                 }
             }
         }

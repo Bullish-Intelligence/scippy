@@ -531,14 +531,18 @@ fn atom_fits(atom: &Atom, room: &mut usize) -> bool {
 /// at each round, so a cycle through it would grow without end. A deeper argument is unknown.
 const MAX_CYCLE_NESTING: usize = 6;
 
-/// The type that a member of a cycle holds, with the atoms that a new round gave.
-pub(crate) fn grown(held: &Ty, new: Ty) -> Ty {
+/// How many atoms the type of a member of a cycle can hold. Arguments that nest can give a cycle
+/// more of them than a computer can hold.
+const MAX_CYCLE_ATOMS: usize = 64;
+
+/// The type that a member of a cycle holds, with the atoms that a new round gave. `None` when they are too many.
+pub(crate) fn grown(held: &Ty, new: Ty) -> Option<Ty> {
     let mut out = held.clone();
     extend_unique(
         &mut out,
         new.into_iter().map(|a| flat(a, MAX_CYCLE_NESTING)),
     );
-    out
+    (out.len() <= MAX_CYCLE_ATOMS).then_some(out)
 }
 
 /// The atom with at most `levels` levels of arguments.

@@ -219,3 +219,55 @@ fn a_ring_of_100_modules_finds_its_one_declaration() {
         );
     }
 }
+
+fn answers_of(code: &str) -> Vec<String> {
+    let inventory = inventory(&vec![("src/lib.rs".to_owned(), code.to_owned())]);
+    let order: Vec<FileId> = inventory.ids().collect();
+    rows(&inventory, &order, false)
+}
+
+/// The head of an extension names its type. `Self` in it has no meaning.
+#[test]
+fn an_extension_of_self_ends() {
+    for code in [
+        "impl Self {}\n",
+        "impl Self::Cz {}\n",
+        "struct A;\nimpl A { fn f() { impl Self::Q {} } }\n",
+    ] {
+        let rows = answers_of(code);
+        assert!(!rows.iter().any(|r| r.contains("module")), "{rows:#?}");
+    }
+}
+
+#[test]
+fn an_alias_of_itself_ends_in_time() {
+    let mut code = "pub type A = A;\npub type B = C;\npub type C = B;\n".to_owned();
+    for i in 0..400 {
+        code.push_str(&format!("fn f{i}() {{ A::x; B::x; }}\n"));
+    }
+    let start = Instant::now();
+    let rows = answers_of(&code);
+    let parts: Vec<_> = rows.iter().filter(|r| r.contains(" x -> ")).collect();
+    assert_eq!(parts.len(), 800);
+    assert!(parts.iter().all(|r| r.ends_with("too-deep")), "{parts:#?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// A chain of aliases of any length leads to its type.
+#[test]
+fn a_long_chain_of_aliases_leads_to_its_type() {
+    let mut code = "pub struct T0;\nimpl T0 { pub fn go() {} }\n".to_owned();
+    for i in 1..40 {
+        code.push_str(&format!("pub type T{i} = T{};\n", i - 1));
+    }
+    code.push_str("fn f() { T39::go(); }\n");
+    let rows = answers_of(&code);
+    assert!(
+        rows.iter().any(|r| r.ends_with(" go -> go@src/lib.rs:2")),
+        "{rows:#?}"
+    );
+}

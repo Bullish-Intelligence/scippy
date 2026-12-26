@@ -376,6 +376,20 @@ fn a_type_that_grows_has_one_answer_in_every_order() {
     assert!(differs.is_none(), "{differs:#?}");
 }
 
+/// Each round gives an `N` with other arguments. The types are too many to hold.
+#[test]
+fn a_type_that_grows_in_several_ways_ends_in_time() {
+    let code = "class N:\n    def m0(self) -> \"N[Self, A]\": ...\n    def m1(self) -> \"N[Self, B]\": ...\n    def m2(self) -> \"N[Self, C]\": ...\nv = N()\nfor _ in []:\n    v = v.m0()\n    v = v.m1()\n    v = v.m2()\nv.m0\n";
+    let start = Instant::now();
+    let rows = run(&project(&[("m.py", code)]));
+    assert_eq!(answer(&rows, "m.py:10 m0"), "too-deep");
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 // 5. What small import cycles give. An import inside the cycle adds nothing. The answer is what the
 // cycle finds outside it, or `cyclic`.
 

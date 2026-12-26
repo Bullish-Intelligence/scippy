@@ -65,13 +65,13 @@ pub(crate) trait Evaluator<K, V> {
     /// only that the member found nothing yet has to read as the bottom answer. Else a failure on the
     /// way could go around the cycle and keep itself alive.
     fn shown(&self, key: &K, held: V) -> V;
-    /// The answer of a member of a cycle after it ran again.
-    fn join(&self, key: &K, held: &V, new: V) -> V;
+    /// The answer of a member of a cycle after it ran again. `None` reports a limit.
+    fn join(&self, key: &K, held: &V, new: V) -> Option<V>;
     /// The final answer of a member of a cycle.
     fn settled(&self, key: &K, held: V) -> V;
     /// How often the answer of a member may change, and the answer of a member that changes more
-    /// often. `None` reports a limit.
-    fn unstable(&self, key: &K) -> (usize, Option<V>);
+    /// often. `None` when the answers always come to an end.
+    fn unstable(&self, key: &K) -> Option<(usize, V)>;
 }
 
 /// An answer that every question can use.
@@ -566,15 +566,17 @@ impl<K: Clone + Eq + Hash + Ord, V: Clone + PartialEq> QueryStore<K, V> {
             row.round += 1;
             row.reads = run.reads;
             let mut new = match (held, new) {
-                (Some(held), Some(new)) => Some(eval.join(key, &held, new)),
+                (Some(held), Some(new)) => eval.join(key, &held, new),
                 _ => None,
             };
             if new == row.last().1 {
                 continue;
             }
-            let (most, last) = eval.unstable(key);
-            if row.steps.len() > most {
-                new = last;
+            if let Some((_, last)) = eval
+                .unstable(key)
+                .filter(|(most, _)| row.steps.len() > *most)
+            {
+                new = Some(last);
                 row.fixed = true;
             }
             row.fixed |= new.is_none();

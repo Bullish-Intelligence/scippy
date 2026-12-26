@@ -710,10 +710,12 @@ impl Resolver<'_> {
         }
         let first = entity.sites()[0];
         if self.def(first).kind() == Some(DeclKind::TypeAlias) {
-            let written = self.def(first).written().and_then(|w| w.ty);
-            return written.map_or(Outcome::no(Reason::MemberNotFound), |ty| {
-                self.part_of(&self.place_at(first.file, ty), name, namespace, from)
-            });
+            return match self.behind_alias(Place::Type(entity.clone())) {
+                Place::Type(same) if same.sites()[0] == first => {
+                    Outcome::no(Reason::MemberNotFound)
+                }
+                place => self.part_of(&place, name, namespace, from),
+            };
         }
         let mut interfaces: Vec<(FileId, Span)> = Vec::new();
         for id in entity.sites() {
@@ -791,19 +793,21 @@ impl Resolver<'_> {
         let _ = self.tree().blocks.set(found);
     }
 
-    /// The type that an alias stands for.
+    /// The type that an alias stands for. An alias that leads to itself stands for none.
     fn behind_alias(&self, mut place: Place) -> Place {
-        for _ in 0..16 {
-            let Place::Type(entity) = &place else {
-                break;
-            };
+        let mut seen = HashSet::new();
+        while let Place::Type(entity) = &place {
             let id = entity.sites()[0];
             let def = self.def(id);
+            if def.kind() != Some(DeclKind::TypeAlias) {
+                break;
+            }
+            if !seen.insert(id) || self.limit_hit() {
+                return Place::No(Reason::TooDeep);
+            }
             match def.written().and_then(|w| w.ty) {
-                Some(ty) if def.kind() == Some(DeclKind::TypeAlias) => {
-                    place = self.place_at(id.file, ty);
-                }
-                _ => break,
+                Some(ty) => place = self.place_at(id.file, ty),
+                None => break,
             }
         }
         place
@@ -815,6 +819,10 @@ impl Resolver<'_> {
         for scope in facts.scope_chain(facts.scopes.span_at(at)) {
             if let Some(i) = facts.index.extension_of.get(&scope) {
                 let extension = &facts.extensions[*i];
+                // The head of an extension names the type: it cannot stand for it.
+                if extension.ty.holds(at) {
+                    continue;
+                }
                 return match self.behind_alias(self.place_at(file, extension.ty)) {
                     found @ Place::Type(_) => found,
                     _ => facts
