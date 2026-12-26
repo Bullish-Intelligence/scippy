@@ -34,17 +34,17 @@
         "shadowed": 0,
         "skipped": 1
       },
-      "symbols": 27,
+      "symbols": 29,
       "references": {
         "ambiguous": 2,
         "bounded": 0,
-        "resolved": 18,
-        "unresolved": 5
+        "resolved": 20,
+        "unresolved": 3
       },
       "edges": {
         "alias": 0,
         "embed": 1,
-        "import": 12,
+        "import": 13,
         "inheritance": 1,
         "link": 5,
         "override": 0

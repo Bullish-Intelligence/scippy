@@ -37,17 +37,17 @@
         "target_path": null,
         "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[dup]]",
         "state": "ambiguous",
         "anchor_state": "none",
         "candidates": [
           {
-            "symbol": "scippy loci project . notes/a/`dup.md`/",
+            "symbol": "scippy notes workspace . notes/notes/a/dup/",
             "file": null,
             "path": "notes/a/dup.md"
           },
           {
-            "symbol": "scippy loci project . notes/b/`dup.md`/",
+            "symbol": "scippy notes workspace . notes/notes/b/dup/",
             "file": null,
             "path": "notes/b/dup.md"
           }

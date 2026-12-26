@@ -29,7 +29,7 @@
         "path": "notes/note.md",
         "root": "",
         "real_path": null,
-        "pack": "loci",
+        "pack": "notes",
         "language": "Markdown",
         "status": "indexed",
         "sha256": "33afe0b1612855f5c3fb96fa28ee9fa394f446b8b2b06a55d15c6391561bc610",
@@ -73,10 +73,10 @@
     "sites": [
       {
         "id": 1,
-        "symbol": "scippy loci project . notes/`note.md`/",
+        "symbol": "scippy notes workspace . notes/notes/note/",
         "kind": "module",
-        "symbol_kind": "File",
-        "name": "note.md",
+        "symbol_kind": "Module",
+        "name": "notes/note.md",
         "file": "notes/note.md",
         "extent": [
           0,
@@ -87,7 +87,7 @@
       },
       {
         "id": 2,
-        "symbol": "scippy loci project . notes/`note.md`/`Überblick`.",
+        "symbol": "scippy notes workspace . notes/notes/note/`Überblick`/",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Überblick",
@@ -97,17 +97,17 @@
           152
         ],
         "body": [
-          38,
+          37,
           152
         ],
         "container": 1
       },
       {
         "id": 3,
-        "symbol": "scippy loci project . notes/`note.md`/`^intro`.",
+        "symbol": "scippy notes workspace . notes/notes/note/`block:intro`.",
         "kind": "anchor",
-        "symbol_kind": "Key",
-        "name": "^intro",
+        "symbol_kind": "Variable",
+        "name": "block:intro",
         "file": "notes/note.md",
         "extent": [
           58,
@@ -118,7 +118,7 @@
       },
       {
         "id": 4,
-        "symbol": "scippy loci project . notes/`note.md`/Details.",
+        "symbol": "scippy notes workspace . notes/notes/note/Details/",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Details",
@@ -128,14 +128,14 @@
           127
         ],
         "body": [
-          77,
+          76,
           127
         ],
         "container": 2
       },
       {
         "id": 5,
-        "symbol": "scippy loci project . notes/`note.md`/Deep.",
+        "symbol": "scippy notes workspace . notes/notes/note/Deep/",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Deep",
@@ -145,17 +145,17 @@
           127
         ],
         "body": [
-          102,
+          101,
           127
         ],
         "container": 4
       },
       {
         "id": 6,
-        "symbol": "scippy loci project . notes/`note.md`/`^deep-block`.",
+        "symbol": "scippy notes workspace . notes/notes/note/`block:deep-block`.",
         "kind": "anchor",
-        "symbol_kind": "Key",
-        "name": "^deep-block",
+        "symbol_kind": "Variable",
+        "name": "block:deep-block",
         "file": "notes/note.md",
         "extent": [
           114,
@@ -166,7 +166,7 @@
       },
       {
         "id": 7,
-        "symbol": "scippy loci project . notes/`note.md`/Second.",
+        "symbol": "scippy notes workspace . notes/notes/note/Second/",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Second",
@@ -176,14 +176,14 @@
           152
         ],
         "body": [
-          137,
+          136,
           152
         ],
         "container": 2
       },
       {
         "id": 8,
-        "symbol": "scippy loci project . notes/`note.md`/Closing.",
+        "symbol": "scippy notes workspace . notes/notes/note/Closing/",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Closing",
@@ -193,7 +193,7 @@
           172
         ],
         "body": [
-          162,
+          161,
           172
         ],
         "container": 1
@@ -643,12 +643,12 @@
           108
         ],
         "kind": "plain",
-        "outcome": "unresolved",
-        "target": null,
+        "outcome": "resolved",
+        "target": "scippy python python-stdlib typeshed-4ffed0c5d617 dataclasses/",
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "no-path",
+        "reason": null,
         "limited": null
       },
       {
@@ -658,12 +658,12 @@
           123
         ],
         "kind": "plain",
-        "outcome": "unresolved",
-        "target": null,
+        "outcome": "resolved",
+        "target": "scippy python python-stdlib typeshed-4ffed0c5d617 dataclasses/",
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "no-declaration",
+        "reason": null,
         "limited": null
       },
       {
@@ -673,12 +673,12 @@
           133
         ],
         "kind": "member",
-        "outcome": "unresolved",
-        "target": null,
+        "outcome": "resolved",
+        "target": "scippy python python-stdlib typeshed-4ffed0c5d617 dataclasses/dataclass.",
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "no-path",
+        "reason": null,
         "limited": null
       },
       {
@@ -693,7 +693,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "no-path",
+        "reason": "callee-unknown",
         "limited": null
       },
       {
@@ -828,7 +828,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "no-path",
+        "reason": "receiver-unknown",
         "limited": null
       },
       {
@@ -879,42 +879,12 @@
       {
         "file": "pkg/sample.py",
         "span": [
-          48,
-          53
-        ],
-        "kind": "member",
-        "outcome": "resolved",
-        "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().",
-        "candidates": [],
-        "ambiguity": null,
-        "unordered": null,
-        "reason": null,
-        "limited": null
-      },
-      {
-        "file": "pkg/sample.py",
-        "span": [
           66,
           70
         ],
         "kind": "plain",
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#__init__().(self)",
-        "candidates": [],
-        "ambiguity": null,
-        "unordered": null,
-        "reason": null,
-        "limited": null
-      },
-      {
-        "file": "pkg/sample.py",
-        "span": [
-          71,
-          76
-        ],
-        "kind": "member",
-        "outcome": "resolved",
-        "target": "scippy python export-demo 0.0.0 pkg/sample/Box#label.",
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
@@ -993,7 +963,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "no-path",
+        "reason": "member-not-found",
         "limited": null
       },
       {
@@ -1005,21 +975,6 @@
         "kind": "plain",
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#value().(self)",
-        "candidates": [],
-        "ambiguity": null,
-        "unordered": null,
-        "reason": null,
-        "limited": null
-      },
-      {
-        "file": "pkg/sample.py",
-        "span": [
-          208,
-          214
-        ],
-        "kind": "member",
-        "outcome": "resolved",
-        "target": "scippy python export-demo 0.0.0 pkg/sample/Box#_value.",
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
@@ -1050,21 +1005,6 @@
         "kind": "plain",
         "outcome": "resolved",
         "target": "scippy python export-demo 0.0.0 pkg/sample/Box#reset().(self)",
-        "candidates": [],
-        "ambiguity": null,
-        "unordered": null,
-        "reason": null,
-        "limited": null
-      },
-      {
-        "file": "pkg/sample.py",
-        "span": [
-          258,
-          263
-        ],
-        "kind": "member",
-        "outcome": "resolved",
-        "target": "scippy python export-demo 0.0.0 pkg/sample/Box#label.",
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
@@ -1132,6 +1072,27 @@
         "limited": null
       }
     ],
-    "edges": []
+    "edges": [
+      {
+        "kind": "import",
+        "path": "pkg/extras.py",
+        "span": [
+          97,
+          108
+        ],
+        "source": null,
+        "target": {
+          "symbol": "scippy python python-stdlib typeshed-4ffed0c5d617 dataclasses/",
+          "file": null
+        },
+        "target_path": null,
+        "anchor": null,
+        "link_kind": null,
+        "label": null,
+        "state": null,
+        "anchor_state": null,
+        "candidates": []
+      }
+    ]
   }
 }

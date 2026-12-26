@@ -419,19 +419,22 @@ impl Query {
         mut each: impl FnMut(Match),
     ) {
         let mut cursor = tree_sitter::QueryCursor::new();
-        let mut matches = cursor.matches(&self.inner, tree.0.root_node(), text.as_bytes());
+        let root = tree.0.root_node();
+        let mut matches = cursor.matches(&self.inner, root, text.as_bytes());
         while let Some(found) = matches.next() {
             let captures: Vec<(Slot, Span)> = found
                 .captures()
                 .iter()
                 .map(|c| {
-                    (
-                        Slot(c.index as usize),
-                        Span::new(
-                            c.node.start_byte() + offset as usize,
-                            c.node.end_byte() + offset as usize,
-                        ),
-                    )
+                    // The root node starts after the blank lines at the top of the text. What a
+                    // query says about the root holds for the whole text.
+                    let (start, end) = if c.node == root {
+                        (0, text.len())
+                    } else {
+                        (c.node.start_byte(), c.node.end_byte())
+                    };
+                    let span = Span::new(start + offset as usize, end + offset as usize);
+                    (Slot(c.index as usize), span)
                 })
                 .collect();
             let found = Match {

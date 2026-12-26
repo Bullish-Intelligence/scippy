@@ -13,18 +13,18 @@
       "scip": "<tmp>/scratch/index-published.scip"
     },
     "files": {
-      "discovered": 13,
+      "discovered": 14,
       "indexed": 11,
       "skipped": 1,
       "shadowed": 0,
       "discovery_skipped": 0
     },
     "declarations": 27,
-    "occurrences": 45,
+    "occurrences": 47,
     "references": {
-      "resolved": 18,
-      "external": 0,
-      "unresolved": 5,
+      "resolved": 20,
+      "external": 3,
+      "unresolved": 3,
       "ambiguous": 2,
       "union": 0,
       "bounded": 0,
@@ -35,28 +35,26 @@
         "failed": 0
       },
       "search_work": {
-        "searches": 19,
-        "work_total": 2585,
-        "work_max": 540,
-        "queue_length_max": 5,
-        "arena_cells_max": 1683
+        "searches": 0,
+        "work_total": 0,
+        "work_max": 0,
+        "queue_length_max": 0,
+        "arena_cells_max": 0
       },
       "unresolved_reasons": {
-        "no-declaration": 1,
-        "no-path": 4
+        "missing-target": 2,
+        "no-binding": 1
       },
-      "unjoined_end_kinds": {
-        "-": 5
-      },
+      "unjoined_end_kinds": {},
       "multi_target": {
-        "raw": 3,
+        "raw": 0,
         "shadow_filtered": 0,
         "pack_refused": 0,
         "nearest_binding": 0,
-        "alias_collapsed": 2,
+        "alias_collapsed": 0,
         "builtin_shadow": 0,
         "same_symbol": 0,
-        "ambiguous": 1,
+        "ambiguous": 0,
         "unresolved": 0,
         "bounded": 0
       }
@@ -72,7 +70,7 @@
         "path": "notes/latin1.md",
         "status": "skipped",
         "reason": "invalid-utf8",
-        "pack": "loci",
+        "pack": "notes",
         "real_path": null,
         "sha256": null
       }

@@ -34,13 +34,13 @@
         ],
         "source": null,
         "target": {
-          "symbol": "scippy loci project . notes/`target.md`/",
+          "symbol": "scippy notes workspace . notes/notes/target/",
           "file": null
         },
         "target_path": "notes/target.md",
         "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[target]]",
         "state": "resolved",
         "anchor_state": "none",
         "candidates": []
@@ -53,15 +53,12 @@
           102
         ],
         "source": null,
-        "target": {
-          "symbol": "scippy loci project . notes/`target.md`/",
-          "file": null
-        },
-        "target_path": "notes/target.md",
+        "target": null,
+        "target_path": null,
         "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
-        "state": "resolved",
+        "label": "[[target#Nope]]",
+        "state": "missing",
         "anchor_state": "missing",
         "candidates": []
       },
@@ -77,17 +74,17 @@
         "target_path": null,
         "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[dup]]",
         "state": "ambiguous",
         "anchor_state": "none",
         "candidates": [
           {
-            "symbol": "scippy loci project . notes/a/`dup.md`/",
+            "symbol": "scippy notes workspace . notes/notes/a/dup/",
             "file": null,
             "path": "notes/a/dup.md"
           },
           {
-            "symbol": "scippy loci project . notes/b/`dup.md`/",
+            "symbol": "scippy notes workspace . notes/notes/b/dup/",
             "file": null,
             "path": "notes/b/dup.md"
           }
@@ -105,7 +102,7 @@
         "target_path": null,
         "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[nowhere]]",
         "state": "missing",
         "anchor_state": "none",
         "candidates": []
@@ -119,13 +116,13 @@
         ],
         "source": null,
         "target": {
-          "symbol": "scippy loci project . notes/`Überblick.md`/",
+          "symbol": "scippy notes workspace . notes/notes/`Überblick`/",
           "file": null
         },
         "target_path": "notes/Überblick.md",
         "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[Überblick]]",
         "state": "resolved",
         "anchor_state": "none",
         "candidates": []

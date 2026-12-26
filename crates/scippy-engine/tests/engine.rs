@@ -1608,6 +1608,15 @@ mod class_heads {
 mod order_in_text {
     use super::*;
 
+    /// The root node of the tree starts after the blank lines.
+    #[test]
+    fn blank_lines_at_the_top_do_not_hide_the_names_of_a_module() {
+        let user = "\n\nimport m\nfrom m import x\ny = m.x\n";
+        let r = run(&[("m.py", "\n\n\nx = 1\n"), ("use.py", user)]);
+        assert_eq!(r.at("use.py", "x", 1), "m.py:x@4");
+        assert_eq!(r.at("use.py", "x", 2), "m.py:x@4");
+    }
+
     #[test]
     fn a_class_body_that_reads_its_own_name_before_binding_it_reads_the_scope_outside() {
         let code = "class ClientError: ...\nclass Factory:\n    ClientError = ClientError\n    again = ClientError\n";

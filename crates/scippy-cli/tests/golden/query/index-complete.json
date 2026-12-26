@@ -35,11 +35,11 @@
         "failed": 0
       },
       "search_work": {
-        "searches": 1,
-        "work_total": 172,
-        "work_max": 172,
-        "queue_length_max": 2,
-        "arena_cells_max": 679
+        "searches": 0,
+        "work_total": 0,
+        "work_max": 0,
+        "queue_length_max": 0,
+        "arena_cells_max": 0
       },
       "unresolved_reasons": {},
       "unjoined_end_kinds": {},

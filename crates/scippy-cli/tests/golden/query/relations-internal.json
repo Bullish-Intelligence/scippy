@@ -28,10 +28,24 @@
       {
         "path": "notes/index.md",
         "target": {
-          "symbol": "scippy loci project . notes/`target.md`/",
+          "symbol": "scippy notes workspace . notes/notes/`Überblick`/",
           "file": null,
-          "kind": "File",
-          "display_name": "target.md",
+          "kind": "Module",
+          "display_name": "notes/Überblick.md",
+          "external": false,
+          "defined_in": "notes/Überblick.md"
+        },
+        "kind": "link",
+        "supports": 1,
+        "limited": 0
+      },
+      {
+        "path": "notes/index.md",
+        "target": {
+          "symbol": "scippy notes workspace . notes/notes/target/",
+          "file": null,
+          "kind": "Module",
+          "display_name": "notes/target.md",
           "external": false,
           "defined_in": "notes/target.md"
         },
@@ -42,26 +56,12 @@
       {
         "path": "notes/index.md",
         "target": {
-          "symbol": "scippy loci project . notes/`target.md`/",
+          "symbol": "scippy notes workspace . notes/notes/target/",
           "file": null,
-          "kind": "File",
-          "display_name": "target.md",
+          "kind": "Module",
+          "display_name": "notes/target.md",
           "external": false,
           "defined_in": "notes/target.md"
-        },
-        "kind": "link",
-        "supports": 2,
-        "limited": 0
-      },
-      {
-        "path": "notes/index.md",
-        "target": {
-          "symbol": "scippy loci project . notes/`Überblick.md`/",
-          "file": null,
-          "kind": "File",
-          "display_name": "Überblick.md",
-          "external": false,
-          "defined_in": "notes/Überblick.md"
         },
         "kind": "link",
         "supports": 1,

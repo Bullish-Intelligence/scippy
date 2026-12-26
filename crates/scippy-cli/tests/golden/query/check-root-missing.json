@@ -28,14 +28,13 @@
     "counts": {
       "ok": 0,
       "changed": 0,
-      "missing": 13,
+      "missing": 12,
       "stale": 0,
       "new": 0,
       "unchecked": 1
     },
     "changed": [],
     "missing": [
-      ".loci/vault.toml",
       "notes/a/dup.md",
       "notes/b/dup.md",
       "notes/index.md",

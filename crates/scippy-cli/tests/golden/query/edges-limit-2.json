@@ -34,13 +34,13 @@
         ],
         "source": null,
         "target": {
-          "symbol": "scippy loci project . notes/`target.md`/",
+          "symbol": "scippy notes workspace . notes/notes/target/",
           "file": null
         },
         "target_path": "notes/target.md",
         "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[target]]",
         "state": "resolved",
         "anchor_state": "none",
         "candidates": []
@@ -54,19 +54,19 @@
         ],
         "source": null,
         "target": {
-          "symbol": "scippy loci project . notes/`target.md`/",
+          "symbol": "scippy notes workspace . notes/notes/target/",
           "file": null
         },
         "target_path": "notes/target.md",
         "anchor": null,
-        "link_kind": "embed",
-        "label": null,
+        "link_kind": "wikilink",
+        "label": "![[target]]",
         "state": "resolved",
         "anchor_state": "none",
         "candidates": []
       }
     ],
-    "total": 19,
+    "total": 20,
     "truncated": true
   }
 }

@@ -1,0 +1,365 @@
+//! Publish full Scippy runs into a metalayer database, one after another.
+
+use crate::common;
+
+use std::fs;
+use std::path::Path;
+
+use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, ReferenceOutcome, analyze};
+use scippy_metalayer::{Metalayer, PublishOptions, RelationQuery};
+use scippy_notes::NotesPack;
+use scippy_python::PythonScippyPack;
+
+fn write(root: &Path, path: &str, text: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn run(root: &Path) -> AnalysisResult {
+    let mut request = IndexRequest::new(root, "");
+    request.jobs = 4;
+    PreparedWorkspace::new(&request, &[&PythonScippyPack, &NotesPack])
+        .and_then(|workspace| analyze(&workspace))
+        .unwrap()
+}
+
+#[test]
+fn cli_publishes_each_run_and_a_parse_failure_gives_a_failed_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("project");
+    fs::create_dir(&root).unwrap();
+    write(&root, "module.py", "def f():\n    return 1\n\nf()\n");
+    let database = scratch.path().join("layer.sqlite");
+    let output = scratch.path().join("index.scip");
+    let run = || {
+        common::scippy()
+            .args([
+                "index",
+                root.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+                "--metalayer",
+                database.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(String::from_utf8_lossy(&first.stdout).contains("metalayer revision: 1"));
+    let second = run();
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    // Nothing changed, so the run keeps revision 1.
+    assert!(
+        String::from_utf8_lossy(&second.stdout)
+            .contains("metalayer revision: 1 (kept: nothing changed, publish skipped)")
+    );
+    write(&root, "module.py", "def broken(:\n");
+    // A syntax error loses one file. The run publishes it with the status `failed`.
+    let failed = run();
+    assert_eq!(
+        failed.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("syntax-error"));
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("metalayer revision: 2\n"));
+    let mut layer = Metalayer::open(database).unwrap();
+    let view = layer.view().unwrap().unwrap();
+    assert_eq!(view.revision().id, 2);
+    assert!(!view.revision().input_complete);
+    assert_eq!(view.files(None).unwrap()[0].path, "module.py");
+}
+
+fn revision_of(database: &Path) -> i64 {
+    Metalayer::open(database)
+        .unwrap()
+        .view()
+        .unwrap()
+        .unwrap()
+        .revision()
+        .id
+}
+
+/// The count of supports that `path` has for a target that contains `part`.
+fn supports(layer: &mut Metalayer, path: &str, part: &str) -> Option<u32> {
+    let view = layer.view().unwrap().unwrap();
+    let query = RelationQuery {
+        path: Some(path.to_owned()),
+        ..Default::default()
+    };
+    view.relations(query)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.target.symbol.symbol.contains(part))
+        .map(|r| r.supports)
+}
+
+fn publish(layer: &mut Metalayer, snapshot: &AnalysisResult) -> i64 {
+    layer
+        .publish(snapshot, &PublishOptions::default())
+        .unwrap()
+        .revision
+}
+
+fn outcome<'a>(
+    snapshot: &'a AnalysisResult,
+    file: &str,
+    text: &str,
+    token: &str,
+) -> &'a ReferenceOutcome {
+    let source = &snapshot
+        .documents()
+        .iter()
+        .find(|d| d.path == file)
+        .unwrap()
+        .source;
+    let start = source.find(text).unwrap() + text.rfind(token).unwrap();
+    &snapshot
+        .references()
+        .iter()
+        .find(|r| {
+            r.path == file && r.start == start as u32 && r.end == (start + token.len()) as u32
+        })
+        .unwrap()
+        .outcome
+}
+
+#[test]
+fn published_relations_follow_the_edits() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let database = scratch.path().join("metalayer.sqlite");
+    let mut layer = Metalayer::open(&database).unwrap();
+    write(
+        &root,
+        "lib.py",
+        "class A:\n    value = 1\n\nclass B:\n    value = 2\n\ndef make() -> A:\n    return A()\n",
+    );
+    write(
+        &root,
+        "use.py",
+        "from lib import make, missing\nitem = make()\nprint(item.value)\nprint(item.value)\nmissing()\n",
+    );
+    write(&root, "a.py", "def f():\n    return 1\n");
+    write(&root, "b.py", "def f():\n    return 2\n");
+    write(
+        &root,
+        "ambiguous.py",
+        "import sys\nif sys.argv:\n    from a import f\nelse:\n    from b import f\nvalue = f()\n",
+    );
+    write(&root, "note.md", "# Note\n\n[[target#Section]]\n");
+    write(&root, "target.md", "# Section\n");
+
+    let initial = run(&root);
+    assert!(matches!(
+        outcome(&initial, "use.py", "missing()", "missing"),
+        ReferenceOutcome::Unresolved { .. }
+    ));
+    assert!(matches!(
+        outcome(&initial, "ambiguous.py", "value = f()", "f"),
+        ReferenceOutcome::Ambiguous { .. }
+    ));
+    assert!(
+        matches!(outcome(&initial, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved { target: s, .. } if s.contains("A#value"))
+    );
+    assert_eq!(publish(&mut layer, &initial), 1);
+    assert_eq!(supports(&mut layer, "use.py", "A#value"), Some(2));
+
+    // A second run gives the same facts, and the publication keeps the revision.
+    let unchanged = run(&root);
+    assert_eq!(unchanged, initial);
+    assert_eq!(publish(&mut layer, &unchanged), 1);
+    {
+        let view = layer.view().unwrap().unwrap();
+        assert_eq!(view.revision().id, 1);
+        // The facts of the published revision equal the facts of the second run.
+        assert_eq!(view.files(None).unwrap().len(), unchanged.documents().len());
+        assert_eq!(
+            view.references(Default::default()).unwrap().len(),
+            unchanged.references().len()
+        );
+    }
+
+    write(
+        &root,
+        "lib.py",
+        "class A:\n    value = 1\n\nclass B:\n    value = 2\n\ndef make() -> B:\n    return B()\n\ndef missing():\n    pass\n",
+    );
+    let next = run(&root);
+    assert!(
+        matches!(outcome(&next, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved { target: s, .. } if s.contains("B#value"))
+    );
+    assert!(matches!(
+        outcome(&next, "use.py", "missing()", "missing"),
+        ReferenceOutcome::Resolved { .. }
+    ));
+    assert_eq!(publish(&mut layer, &next), 2);
+    assert_eq!(supports(&mut layer, "use.py", "A#value"), None);
+
+    write(
+        &root,
+        "use.py",
+        "from lib import make, missing\nitem = make()\nprint(item.value)\nmissing()\n",
+    );
+    let one = run(&root);
+    publish(&mut layer, &one);
+    assert_eq!(supports(&mut layer, "use.py", "B#value"), Some(1));
+
+    write(
+        &root,
+        "use.py",
+        "from lib import make, missing\nitem = make()\nmissing()\n",
+    );
+    write(&root, "target.md", "# Renamed\n");
+    fs::remove_file(root.join("b.py")).unwrap();
+    let removed = run(&root);
+    publish(&mut layer, &removed);
+    assert_eq!(supports(&mut layer, "use.py", "B#value"), None);
+    assert_eq!(layer.view().unwrap().unwrap().revision().id, 4);
+    drop(layer);
+    assert_eq!(revision_of(&database), 4);
+    let db = rusqlite::Connection::open(&database).unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+    assert_eq!(
+        count("SELECT count(*) FROM file"),
+        removed.documents().len() as i64
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM reference"),
+        removed.references().len() as i64
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM occurrence"),
+        removed
+            .documents()
+            .iter()
+            .map(|d| d.occurrences.len())
+            .sum::<usize>() as i64
+    );
+}
+
+#[test]
+fn another_project_root_is_refused_until_the_flag_replaces_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let first = scratch.path().join("first");
+    let second = scratch.path().join("second");
+    write(&first, "a.py", "x = 1\n");
+    write(&second, "b.py", "y = 2\n");
+    let database = scratch.path().join("layer.sqlite");
+    let output = scratch.path().join("index.scip");
+    let index = |root: &Path, replace: bool| {
+        let mut command = common::scippy();
+        command
+            .arg("index")
+            .arg(root)
+            .arg("-o")
+            .arg(&output)
+            .arg("--metalayer")
+            .arg(&database);
+        if replace {
+            command.arg("--replace-root-set");
+        }
+        command.output().unwrap()
+    };
+    assert!(index(&first, false).status.success());
+    let scip = fs::read(&output).unwrap();
+    let refused = index(&second, false);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("root set"));
+    assert_eq!(revision_of(&database), 1);
+    assert_eq!(fs::read(&output).unwrap(), scip);
+    let replaced = index(&second, true);
+    assert!(
+        replaced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replaced.stderr)
+    );
+    assert_eq!(revision_of(&database), 2);
+}
+
+fn scippy_index(root: &Path, flags: &[(&str, &Path)]) -> std::process::Output {
+    let mut command = common::scippy();
+    command.arg("index").arg(root);
+    for (flag, path) in flags {
+        command.arg(flag).arg(path);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn output_and_metalayer_on_one_path_fail_and_keep_the_database() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("project");
+    write(&root, "module.py", "x = 1\n");
+    let database = scratch.path().join("layer.sqlite");
+    let first = scippy_index(
+        &root,
+        &[
+            ("-o", &scratch.path().join("a.scip")),
+            ("--metalayer", &database),
+        ],
+    );
+    assert!(first.status.success());
+    let before = fs::read(&database).unwrap();
+    let clash = scippy_index(&root, &[("-o", &database), ("--metalayer", &database)]);
+    assert!(!clash.status.success());
+    assert!(String::from_utf8_lossy(&clash.stderr).contains("name the same file"));
+    assert_eq!(fs::read(&database).unwrap(), before);
+}
+
+#[test]
+fn a_path_that_reaches_the_same_file_through_dots_fails() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("project");
+    write(&root, "module.py", "x = 1\n");
+    fs::create_dir(scratch.path().join("sub")).unwrap();
+    let plain = scratch.path().join("layer.sqlite");
+    let dotted = scratch.path().join("sub/../layer.sqlite");
+    let clash = scippy_index(&root, &[("-o", &dotted), ("--metalayer", &plain)]);
+    assert!(!clash.status.success());
+}
+
+#[test]
+fn a_trace_on_a_sqlite_sidecar_path_fails() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("project");
+    write(&root, "module.py", "x = 1\n");
+    let database = scratch.path().join("layer.sqlite");
+    let wal = scratch.path().join("layer.sqlite-wal");
+    let clash = scippy_index(
+        &root,
+        &[
+            ("-o", &scratch.path().join("a.scip")),
+            ("--metalayer", &database),
+            ("--trace", &wal),
+        ],
+    );
+    assert!(!clash.status.success());
+    assert!(String::from_utf8_lossy(&clash.stderr).contains("SQLite"));
+}
+
+#[test]
+fn a_failed_publish_keeps_the_old_output_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("project");
+    write(&root, "module.py", "x = 1\n");
+    let output = scratch.path().join("index.scip");
+    fs::write(&output, b"old index").unwrap();
+    let missing = scratch.path().join("missing/layer.sqlite");
+    let failed = scippy_index(&root, &[("-o", &output), ("--metalayer", &missing)]);
+    assert!(!failed.status.success());
+    assert_eq!(fs::read(&output).unwrap(), b"old index");
+}

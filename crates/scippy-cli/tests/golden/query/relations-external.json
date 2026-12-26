@@ -24,8 +24,51 @@
   "position_encoding": "utf8-byte",
   "schema_version": 0,
   "value": {
-    "items": [],
-    "total": 0,
+    "items": [
+      {
+        "path": "pkg/child.py",
+        "target": {
+          "symbol": "scippy python python-stdlib typeshed-4ffed0c5d617 sys/",
+          "file": null,
+          "kind": "Module",
+          "display_name": "sys",
+          "external": true,
+          "defined_in": null
+        },
+        "kind": "import",
+        "supports": 1,
+        "limited": 0
+      },
+      {
+        "path": "pkg/child.py",
+        "target": {
+          "symbol": "scippy python python-stdlib typeshed-4ffed0c5d617 sys/",
+          "file": null,
+          "kind": "Module",
+          "display_name": "sys",
+          "external": true,
+          "defined_in": null
+        },
+        "kind": "use",
+        "supports": 1,
+        "limited": 0
+      },
+      {
+        "path": "pkg/child.py",
+        "target": {
+          "symbol": "scippy python python-stdlib typeshed-4ffed0c5d617 sys/argv.",
+          "file": null,
+          "kind": "Unspecified",
+          "display_name": "argv",
+          "external": true,
+          "defined_in": null
+        },
+        "kind": "use",
+        "supports": 1,
+        "limited": 0
+      }
+    ],
+    "total": 3,
     "truncated": false
   }
 }

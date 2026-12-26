@@ -429,12 +429,12 @@ that day, with a regression test unless the entry says otherwise. All other entr
 
 - Fixed: the Nix package named the removed fork and had no `packs` folder. Checked by evaluation;
   it has no test, because the gate does not build it.
-- Tests of functions that still ship were deleted: the `metalayer` commands (`show`, `entity`,
-  `edges`, `explain`, `relations`, `check`, `annotate`) with their JSON schemas, the flags
-  `--strict-scope`, `--project-root-only`, `--roots-links-only` and `--replace-root-set`, path clashes,
-  names that are not UTF-8, and the rule that the core names no language. Of the 80 checks in the
-  deleted `languages/python/tests/e2e.rs`, 43 pass on the current binary and can return. The files in
-  `crates/scippy-cli/tests/golden/query/` and `crates/scippy-cli/schema/` have no reader now.
+- Fixed: tests of functions that still ship were deleted. The tests of the `metalayer` commands with their
+  JSON schemas and golden files are back, and so are those of `--strict`, `--strict-scope`,
+  `--replace-root-set`, path clashes and names that are not UTF-8, the Python end-to-end tests and the
+  digest tests. Tests of features that are gone did not return: the graph cache, reuse of roots, search
+  limits, vaults with extra roots, and TypeScript. `--project-root-only` and `--roots-links-only` have one
+  test: a run records them. They change nothing else, because no pack has extra roots.
 - `scripts/reference_set.py capture` finds 21 of the 48 cases without a word, because the Python
   fixtures were deleted. `compare` still works: it uses the saved inputs of step 1. It passes over a
   missing report, does not read stderr, and shows only the first difference of a JSON file.
@@ -513,6 +513,22 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
   Markdown files out, unless `--notes` is given. Before, a dry run with one Python file and two notes went
   from 2 to 4 units and from at most 4 to at most 8 requests with the new Scippy. Now it stays at 2 and 4. The
   installed 0.5.0 still plans pages for notes, so install the new `ast-summary` before the new Scippy.
+- **Open: the Python engine gives less than the Stack Graphs engine in these cases.** The old binary with
+  `--engine scippy` gives the same answers, so they came with the switch of the engine. Each has a test in
+  the module `open` of `languages/python/tests/e2e.rs`, which no task runs:
+  - A member of a value with the type `A | B` is ambiguous with the kind `competing`, not `union`, and the
+    SCIP file has no occurrence for the candidates. `mark_unions` has no caller.
+  - A name that both branches of an `if` with `else` bind still sees the binding before the `if`.
+  - A class with two declarations (`class A(A)`, or one in each branch) gives no inherited member.
+  - `:=` in a comprehension does not bind in the function around it.
+  - A keyword argument of a model class or a `TypedDict` has no target.
+  - A member of a builtin class, as in `str.join`, has no target.
+  - A module of the project with the name of a standard module, as in `typing.py`, loses to the stub.
+  - A reference that needs the order of a class without one is not marked `unordered`.
+  - `super()` in a static method reaches one base class. The wanted answer names both.
+- Open: an edit of an ignore file does not make the index stale for `metalayer check`.
+- `search_work`, `multi_target` and the other counts of the old engine in the `--json` output of `index` are
+  always 0.
 - The inventory test of `ast-summary` (`tests/test_fixture.py`, only with `AST_SUMMARY_SCIPPY`) fails with the
   new Scippy. `pong.pong(n - 1)` and `ping.ping(n)` now resolve to the functions. Both links are right, and
   the inventory has to change when the new Scippy is installed.
@@ -637,3 +653,11 @@ one capture into named spans, extension scopes, and the `Semantics` hooks with p
   This repository takes 7 s (4.3 s before). The SCIP files of `rich`, `scrapy`, `celery` and `mypy` do not
   change. Tools and results: `~/.local/state/scippy/rust-links/`. Next: the deleted tests of the `metalayer`
   commands, then the annotation store ([step 4](#step-4)).
+- 2026-12-26: the tests of the shipping commands are back (see [steps 1 and 2](#steps-1-and-2)): 177 tests of
+  the command line and 80 of the Python pack. 13 more state what the engine does not do yet. They found two
+  defects, both fixed. The keys of all `--json` output were in alphabetical order since the refactor, because
+  a removed dependency had turned `preserve_order` of `serde_json` on; the workspace now sets it. And the
+  names of a module whose file starts with blank lines could not be reached from outside, in Python and in
+  Rust, because the root node of the tree starts after them. The output for `rich`, `scrapy`, `celery`, `mypy`
+  and the four Rust projects does not change, and the consumer smoke check has no difference. Next: the open
+  union case, then the annotation store ([step 4](#step-4)).

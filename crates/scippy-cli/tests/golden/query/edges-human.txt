@@ -1,9 +1,10 @@
-notes/index.md  19..29  link  resolved  scippy loci project . notes/`target.md`/
-notes/index.md  46..57  embed  resolved  scippy loci project . notes/`target.md`/
-notes/index.md  87..102  link  resolved  scippy loci project . notes/`target.md`/
+notes/index.md  19..29  link  resolved  scippy notes workspace . notes/notes/target/
+notes/index.md  46..57  embed  resolved  scippy notes workspace . notes/notes/target/
+notes/index.md  87..102  link  missing  -
 notes/index.md  123..130  link  ambiguous  -
 notes/index.md  147..158  link  missing  -
-notes/index.md  188..202  link  resolved  scippy loci project . notes/`Überblick.md`/
+notes/index.md  188..202  link  resolved  scippy notes workspace . notes/notes/`Überblick`/
+pkg/child.py  7..10  import  -  scippy python python-stdlib typeshed-4ffed0c5d617 sys/
 pkg/child.py  17..20  import  -  scippy python demo . pkg/
 pkg/child.py  21..25  import  -  scippy python demo . pkg/base/
 pkg/child.py  33..37  import  -  scippy python demo . pkg/base/Base#

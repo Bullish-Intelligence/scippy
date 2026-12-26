@@ -38,6 +38,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A method that returns its class with arguments that name the class, as in `A[Self, Self]`, no longer makes types that grow without end.
 - A method that clears its receiver, as in `self = None`, declares the same fields in every run.
 - Programs that open a new or an older metalayer database or identity store at the same moment now take turns. Before, one of them could fail at once with "database is locked" or "not a Scippy metalayer database".
+- A module whose file starts with blank lines keeps its names. Before, `module.name` and an import of the name had no target.
 
 ### Removed
 

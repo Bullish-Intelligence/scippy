@@ -143,6 +143,16 @@ fn check(index: &Index, path: &str, cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn blank_lines_at_the_top_do_not_hide_the_names_of_a_module() {
+    let index = Index::of(&[
+        ("src/lib.rs", "\n\nmod a;\nfn f() {\n    a::g();\n}\n"),
+        ("src/a.rs", "\n\npub fn g() {\n    super::f();\n}\n"),
+    ]);
+    check(&index, "src/lib.rs", &[("a::<<g>>()", "src/a.rs:3")]);
+    check(&index, "src/a.rs", &[("super::<<f>>()", "src/lib.rs:4")]);
+}
+
+#[test]
 fn a_crate_links_to_another_crate_of_the_workspace() {
     let mut files = WORKSPACE.to_vec();
     files.extend([

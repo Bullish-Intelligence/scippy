@@ -29,6 +29,23 @@
         "kind": "link",
         "path": "notes/index.md",
         "span": [
+          87,
+          102
+        ],
+        "source": null,
+        "target": null,
+        "target_path": null,
+        "anchor": null,
+        "link_kind": "wikilink",
+        "label": "[[target#Nope]]",
+        "state": "missing",
+        "anchor_state": "missing",
+        "candidates": []
+      },
+      {
+        "kind": "link",
+        "path": "notes/index.md",
+        "span": [
           147,
           158
         ],
@@ -37,13 +54,13 @@
         "target_path": null,
         "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[nowhere]]",
         "state": "missing",
         "anchor_state": "none",
         "candidates": []
       }
     ],
-    "total": 1,
+    "total": 2,
     "truncated": false
   }
 }

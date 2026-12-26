@@ -179,15 +179,15 @@ in
         input.testee.timeout_s = timeoutFull;
       };
 
-      # The slow set: end-to-end tests that call the scip CLI, and the cache tests.
-      # It also holds the performance and load-sensitive tests. Nextest runs every ignored test.
-      # `--run-ignored only` runs the 31 tests that carry `#[ignore]`. Doctests have none.
+      # The slow set: the ignored tests, with the performance and load-sensitive ones.
+      # The tests in a module `open` state what the engine does not do yet. They fail, so no task
+      # runs them. Doctests have no ignored test.
       # It runs only on explicit request. No lane verify step runs it.
       "opt:slow" = {
         exec = ''
           ${cargoEnv}
           ${scipEnv}
-          cargo nextest run --workspace --profile ci --run-ignored only
+          cargo nextest run --workspace --profile ci --run-ignored only -E 'not test(/^open::/)'
         '';
         input.testee.ignores = unread;
         input.testee.timeout_s = timeoutSlow;

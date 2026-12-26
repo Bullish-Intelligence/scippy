@@ -34,18 +34,13 @@
         ],
         "source": null,
         "target": {
-          "symbol": "scippy loci edges-anchors-vault . notes/`t.md`/",
+          "symbol": "scippy notes workspace . notes/notes/t/Sub/",
           "file": null
         },
         "target_path": "notes/t.md",
-        "anchor": {
-          "symbol": "scippy loci edges-anchors-vault . notes/`t.md`/Sub.",
-          "file": null,
-          "kind": "Namespace",
-          "display_name": "Sub"
-        },
+        "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[t#Sub]]",
         "state": "resolved",
         "anchor_state": "resolved",
         "candidates": []
@@ -59,18 +54,13 @@
         ],
         "source": null,
         "target": {
-          "symbol": "scippy loci edges-anchors-vault . notes/`t.md`/",
+          "symbol": "scippy notes workspace . notes/notes/t/`block:blk`.",
           "file": null
         },
         "target_path": "notes/t.md",
-        "anchor": {
-          "symbol": "scippy loci edges-anchors-vault . notes/`t.md`/`^blk`.",
-          "file": null,
-          "kind": "Key",
-          "display_name": "^blk"
-        },
+        "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[t#^blk]]",
         "state": "resolved",
         "anchor_state": "resolved",
         "candidates": []
@@ -83,16 +73,14 @@
           56
         ],
         "source": null,
-        "target": null,
-        "target_path": null,
-        "anchor": {
-          "symbol": "scippy loci edges-anchors-vault . notes/`a.md`/Own.",
-          "file": null,
-          "kind": "Namespace",
-          "display_name": "Own"
+        "target": {
+          "symbol": "scippy notes workspace . notes/notes/a/Own/",
+          "file": null
         },
+        "target_path": "notes/a.md",
+        "anchor": null,
         "link_kind": "wikilink",
-        "label": null,
+        "label": "[[#Own]]",
         "state": "resolved",
         "anchor_state": "resolved",
         "candidates": []

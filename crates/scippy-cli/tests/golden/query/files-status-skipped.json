@@ -29,7 +29,7 @@
         "path": "notes/latin1.md",
         "status": "skipped",
         "reason": "invalid-utf8",
-        "pack": "loci",
+        "pack": "notes",
         "language": null,
         "sha256": null,
         "size": null,

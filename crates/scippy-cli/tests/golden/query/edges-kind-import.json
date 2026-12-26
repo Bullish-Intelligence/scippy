@@ -29,6 +29,26 @@
         "kind": "import",
         "path": "pkg/child.py",
         "span": [
+          7,
+          10
+        ],
+        "source": null,
+        "target": {
+          "symbol": "scippy python python-stdlib typeshed-4ffed0c5d617 sys/",
+          "file": null
+        },
+        "target_path": null,
+        "anchor": null,
+        "link_kind": null,
+        "label": null,
+        "state": null,
+        "anchor_state": null,
+        "candidates": []
+      },
+      {
+        "kind": "import",
+        "path": "pkg/child.py",
+        "span": [
           17,
           20
         ],
@@ -266,7 +286,7 @@
         "candidates": []
       }
     ],
-    "total": 12,
+    "total": 13,
     "truncated": false
   }
 }

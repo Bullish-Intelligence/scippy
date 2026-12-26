@@ -28,33 +28,33 @@
       {
         "path": "notes/index.md",
         "target": {
-          "symbol": "scippy loci project . notes/`target.md`/",
+          "symbol": "scippy notes workspace . notes/notes/`Überblick`/",
           "file": null,
-          "kind": "File",
-          "display_name": "target.md",
+          "kind": "Module",
+          "display_name": "notes/Überblick.md",
           "external": false,
-          "defined_in": "notes/target.md"
+          "defined_in": "notes/Überblick.md"
         },
-        "kind": "embed",
+        "kind": "link",
         "supports": 1,
         "limited": 0
       },
       {
         "path": "notes/index.md",
         "target": {
-          "symbol": "scippy loci project . notes/`target.md`/",
+          "symbol": "scippy notes workspace . notes/notes/target/",
           "file": null,
-          "kind": "File",
-          "display_name": "target.md",
+          "kind": "Module",
+          "display_name": "notes/target.md",
           "external": false,
           "defined_in": "notes/target.md"
         },
-        "kind": "link",
-        "supports": 2,
+        "kind": "embed",
+        "supports": 1,
         "limited": 0
       }
     ],
-    "total": 14,
+    "total": 17,
     "truncated": true
   }
 }
