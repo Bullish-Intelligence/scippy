@@ -23,7 +23,7 @@ use rusqlite::TransactionBehavior;
 use scippy_model::Snapshot;
 
 use self::input::Input;
-use super::{EntityKind, Family, IdSource, IdentityStore};
+use super::{EntityKind, Family, IdSource, IdentityStore, META_BOUND_INPUT_DIGEST};
 use crate::StoreError;
 use crate::schema::storage;
 
@@ -36,9 +36,6 @@ pub(crate) const ORPHAN_GC_PUBLISHES: usize = 100;
 
 /// The `meta` key of the digests of the most recent rebindings, one per line.
 const META_RECENT_DIGESTS: &str = "recent_digests";
-
-/// The `meta` key of the facts input of the last rebinding.
-const META_BOUND_INPUT_DIGEST: &str = "bound_input_digest";
 
 /// The `meta` key of the items digest of a family.
 fn items_meta_key(family: Family) -> &'static str {

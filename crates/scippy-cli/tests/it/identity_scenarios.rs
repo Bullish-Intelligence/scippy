@@ -618,17 +618,9 @@ fn same_content_claimed_by_two_old_entities_is_ambiguous(turns: Turns) {
     assert!(after.outcome(&new.id).is_none());
 }
 
-/// The scenarios as tests, once for each order of publishers.
+/// The scenarios as tests, with the publishers that take turns.
 macro_rules! scenarios {
-    ($($name:ident),+ $(,)?) => {
-        scenarios!(@one command_line, [Engine::CommandLine], $($name),+);
-        scenarios!(@one library, [Engine::Library], $($name),+);
-        scenarios!(@one command_line_then_library,
-            [Engine::CommandLine, Engine::Library], $($name),+);
-        scenarios!(@one library_then_command_line,
-            [Engine::Library, Engine::CommandLine], $($name),+);
-    };
-    (@one $module:ident, $turns:expr, $($name:ident),+) => {
+    ($module:ident, $turns:expr, $($name:ident),+ $(,)?) => {
         mod $module {
             use super::Engine;
             $(
@@ -641,25 +633,59 @@ macro_rules! scenarios {
     };
 }
 
-scenarios!(
-    base_holds_the_declarations_of_the_scenarios,
-    no_op_publish_writes_nothing,
-    comment_and_whitespace_edits_match_everything,
-    insert_and_reorder_keep_old_ids_and_mint_new_ones,
-    rename_in_a_file_is_moved_by_t5,
-    move_of_a_declaration_is_moved_by_t3,
-    a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_another_file,
-    a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_the_same_file,
-    a_deleted_top_level_class_does_not_bind_to_a_different_class_of_the_same_name,
-    a_top_level_class_that_moves_with_an_equal_body_is_moved_by_t3,
-    a_renamed_class_with_equal_members_moves_its_methods_by_t2,
-    rename_of_a_file_moves_its_declarations_and_variables,
-    copy_of_a_file_mints_new_ids_and_keeps_the_original,
-    version_bump_matches_everything_by_t1,
-    version_bump_updates_the_symbol_of_the_current_locator,
-    signature_change_keeps_parameters_with_kept_names,
-    renamed_parameter_orphans_the_old_one_and_mints_a_new_one,
-    branch_switch_orphans_and_switching_back_matches_the_same_ids,
-    same_content_in_two_files_one_moves_binds_the_mover_alone,
-    same_content_claimed_by_two_old_entities_is_ambiguous,
+/// Every scenario with one publisher.
+macro_rules! all_scenarios {
+    ($module:ident, $turns:expr) => {
+        scenarios!(
+            $module,
+            $turns,
+            base_holds_the_declarations_of_the_scenarios,
+            no_op_publish_writes_nothing,
+            comment_and_whitespace_edits_match_everything,
+            insert_and_reorder_keep_old_ids_and_mint_new_ones,
+            rename_in_a_file_is_moved_by_t5,
+            move_of_a_declaration_is_moved_by_t3,
+            a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_another_file,
+            a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_the_same_file,
+            a_deleted_top_level_class_does_not_bind_to_a_different_class_of_the_same_name,
+            a_top_level_class_that_moves_with_an_equal_body_is_moved_by_t3,
+            a_renamed_class_with_equal_members_moves_its_methods_by_t2,
+            rename_of_a_file_moves_its_declarations_and_variables,
+            copy_of_a_file_mints_new_ids_and_keeps_the_original,
+            version_bump_matches_everything_by_t1,
+            version_bump_updates_the_symbol_of_the_current_locator,
+            signature_change_keeps_parameters_with_kept_names,
+            renamed_parameter_orphans_the_old_one_and_mints_a_new_one,
+            branch_switch_orphans_and_switching_back_matches_the_same_ids,
+            same_content_in_two_files_one_moves_binds_the_mover_alone,
+            same_content_claimed_by_two_old_entities_is_ambiguous,
+        );
+    };
+}
+
+/// Both publishers on one database. The engines have equal rows
+/// (`crates/scippy-metalayer/src/differential.rs`), so some scenarios are enough.
+macro_rules! shared_scenarios {
+    ($module:ident, $turns:expr) => {
+        scenarios!(
+            $module,
+            $turns,
+            rename_in_a_file_is_moved_by_t5,
+            rename_of_a_file_moves_its_declarations_and_variables,
+            version_bump_updates_the_symbol_of_the_current_locator,
+            branch_switch_orphans_and_switching_back_matches_the_same_ids,
+            same_content_claimed_by_two_old_entities_is_ambiguous,
+        );
+    };
+}
+
+all_scenarios!(command_line, [Engine::CommandLine]);
+all_scenarios!(library, [Engine::Library]);
+shared_scenarios!(
+    command_line_then_library,
+    [Engine::CommandLine, Engine::Library]
+);
+shared_scenarios!(
+    library_then_command_line,
+    [Engine::Library, Engine::CommandLine]
 );

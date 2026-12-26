@@ -68,7 +68,7 @@ The workspace crates are:
 - `crates/scippy-metalayer`: SQLite facts and identity store, queries and annotations.
 - `crates/scippy-cli`: command-line flags, printing and environment handling.
 - `crates/scippy`, `crates/scippy-scip`, `crates/scippy-store`: the new library facade, SCIP encoder
-  and store over the canonical fact set. They are not ready for use, and the CLI does not use them.
+  and store over the canonical fact set. The CLI does not use them yet.
 - `languages/python`, `languages/rust`, `languages/notes`: the code of the packs. Their data is in
   `packs/`.
 

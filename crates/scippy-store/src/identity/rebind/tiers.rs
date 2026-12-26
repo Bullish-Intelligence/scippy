@@ -7,7 +7,7 @@
 
 use super::input::{Input, Item};
 use super::*;
-use crate::identity::{Locator, OutcomeRow, Tier};
+use crate::identity::{BindOutcome, Locator, OutcomeRow, Tier};
 use scippy_model::sha256_hex;
 
 // ---- The pool ----
@@ -36,6 +36,15 @@ impl Old {
 
     pub fn is_child(&self) -> bool {
         self.parent_id.is_some()
+    }
+
+    /// The last run found no declaration for the entity. A declaration at its address is a new one.
+    fn lost(&self) -> bool {
+        let outcome = self.outcome.as_ref().map(|row| row.outcome);
+        matches!(
+            outcome,
+            Some(BindOutcome::Ambiguous | BindOutcome::Orphaned)
+        )
     }
 }
 
@@ -93,10 +102,22 @@ fn same_body(min: i64, o: &Old, i: &Item) -> bool {
         && i.body_tokens.is_some_and(|t| t >= min)
 }
 
-/// The content does not speak against the pair: it is equal, or one side has no digest.
+/// The content does not speak against the pair: it is equal, or the item has no digest. An entity can
+/// lack the digest that its item has, because an older version wrote it. Nobody can compare them then.
 fn agrees(o: &Old, i: &Item) -> bool {
-    o.cur.body_digest.is_none() || i.body_digest.is_none() || o.cur.body_digest == i.body_digest
+    i.body_digest.is_none() || o.cur.body_digest == i.body_digest
 }
+
+/// The content of a declaration that left its address: the kind and the digest.
+type Content = (&'static str, String);
+
+fn content(kind: EntityKind, digest: &Option<String>) -> Option<Content> {
+    let digest = digest.clone().filter(|d| !blank(Some(d)))?;
+    Some((kind.as_str(), digest))
+}
+
+/// The ordinals and the digests of the sections of some headings.
+type Sections = Vec<(u32, Option<String>)>;
 
 /// The item is at an address that the entity had before, with the content that it had there or has
 /// now. Other content at an old address can be another declaration that got the name.
@@ -271,18 +292,72 @@ impl<'a> Pool<'a> {
         }
     }
 
+    /// The contents that are no longer at the address where the last run found them, with the files
+    /// that held them.
+    fn displaced(&self) -> HashMap<Content, HashSet<String>> {
+        let there: HashMap<&str, &Item> = self.items.iter().map(|i| (i.key.as_str(), i)).collect();
+        let mut out: HashMap<Content, HashSet<String>> = HashMap::new();
+        for o in &self.olds {
+            let short = o.cur.body_tokens.is_some_and(|t| t < self.min_tokens);
+            let stays = there.get(o.cur.key.as_str()).is_some_and(|i| agrees(o, i));
+            let counts = o.is_child() == self.children && !o.lost() && !short && !stays;
+            if let Some(content) = content(o.kind, &o.cur.body_digest).filter(|_| counts) {
+                out.entry(content).or_default().insert(o.cur.path.clone());
+            }
+        }
+        out
+    }
+
+    /// T1: the same address. An edit in place changes the content, and the entity stays. It does not
+    /// stay in two cases, and the later tiers look for it. The content at the address is the one that
+    /// another declaration had: the two changed places, or one took the name of the other. Or the
+    /// entity was lost before, and other content is now at its address.
+    fn run_address_tier(&mut self, same_file: bool) {
+        let displaced = self.displaced();
+        let present: HashSet<Content> = self
+            .items
+            .iter()
+            .filter_map(|i| content(i.kind, &i.body_digest))
+            .collect();
+        let foreign = |o: &Old, i: &Item| {
+            let from = content(i.kind, &i.body_digest).and_then(|c| displaced.get(&c));
+            let own = content(o.kind, &o.cur.body_digest);
+            // An edit can make a declaration equal to one of another file that goes. A whole note
+            // does not become another one by an edit.
+            let certain = |from: &HashSet<String>| {
+                i.kind == EntityKind::Note
+                    || from.contains(&i.path)
+                    || own.as_ref().is_some_and(|c| present.contains(c))
+            };
+            o.cur.body_digest != i.body_digest && from.is_some_and(certain)
+        };
+        // A symbol can go to another file: `a/__init__.py` takes the module name of `a.py`.
+        let elsewhere = |o: &Old, i: &Item| same_file && o.cur.path != i.path && !agrees(o, i);
+        for lost in [false, true] {
+            self.run(&Spec {
+                tier: Tier::T1,
+                old_keys: &|o| {
+                    (o.lost() == lost)
+                        .then(|| o.cur.key.clone())
+                        .into_iter()
+                        .collect()
+                },
+                new_key: &|i| Some(i.key.clone()),
+                accept: &|_, _| true,
+                sure: &|o, i| match lost {
+                    true => agrees(o, i),
+                    false => !foreign(o, i) && !elsewhere(o, i),
+                },
+                narrow: false,
+            });
+        }
+    }
+
     /// The code tiers, in order, then the children.
     pub fn run_code_tiers(&mut self) {
         let min = self.min_tokens;
         let tokens = move |t: Option<i64>| t.is_some_and(|t| t >= min);
-        self.run(&Spec {
-            tier: Tier::T1,
-            old_keys: &|o| vec![o.cur.key.clone()],
-            new_key: &|i| Some(i.key.clone()),
-            accept: &|_, _| true,
-            sure: &|_, _| true,
-            narrow: false,
-        });
+        self.run_address_tier(true);
         self.run(&Spec {
             tier: Tier::T1H,
             old_keys: &|o| o.older_keys(),
@@ -325,7 +400,8 @@ impl<'a> Pool<'a> {
             old_keys: &|o| vec![by_place(&o.cur.path, &o.cur.name, &o.cur.kind)],
             new_key: &|i| Some(by_place(&i.path, &i.name, i.kind.as_str())),
             accept: &|o, i| {
-                o.cur.container == i.container || (same_sig(o, i) && same_body(min, o, i))
+                let same_place = o.cur.container == i.container && o.cur.key != i.key;
+                same_place || (same_sig(o, i) && same_body(min, o, i))
             },
             sure: &|_, _| true,
             narrow: true,
@@ -392,14 +468,7 @@ impl<'a> Pool<'a> {
     /// The tiers of the notes: T1, T1h, T2 for a note whose key changed with its path (a
     /// `loci.id` came or went), and M2 (the file moved and has the same hash).
     pub fn run_note_tiers(&mut self) {
-        self.run(&Spec {
-            tier: Tier::T1,
-            old_keys: &|o| vec![o.cur.key.clone()],
-            new_key: &|i| Some(i.key.clone()),
-            accept: &|_, _| true,
-            sure: &|_, _| true,
-            narrow: false,
-        });
+        self.run_address_tier(false);
         self.run(&Spec {
             tier: Tier::T1H,
             old_keys: &|o| o.older_keys(),
@@ -414,7 +483,10 @@ impl<'a> Pool<'a> {
             tier: Tier::T2,
             old_keys: &|o| vec![o.cur.path.clone()],
             new_key: &|i| Some(i.path.clone()),
-            accept: &|o, i| o.cur.key.starts_with("path:") || i.key.starts_with("path:"),
+            accept: &|o, i| {
+                let by_path = |key: &str| key.starts_with("path:");
+                o.cur.key != i.key && (by_path(&o.cur.key) || by_path(&i.key))
+            },
             sure: &|_, _| true,
             narrow: false,
         });
@@ -434,14 +506,7 @@ impl<'a> Pool<'a> {
         let min = self.min_tokens;
         let tokens = move |t: Option<i64>| t.is_some_and(|t| t >= min);
         self.bind_heading_groups();
-        self.run(&Spec {
-            tier: Tier::T1,
-            old_keys: &|o| vec![o.cur.key.clone()],
-            new_key: &|i| Some(i.key.clone()),
-            accept: &|_, _| true,
-            sure: &|_, _| true,
-            narrow: false,
-        });
+        self.run_address_tier(false);
         self.run(&Spec {
             tier: Tier::T1H,
             old_keys: &|o| o.older_keys(),
@@ -505,7 +570,7 @@ impl<'a> Pool<'a> {
     /// parent. The rule applies to a group that has more than one member on either side.
     ///
     /// In a note that did not change, bind the members by ordinal. Else bind them by the digest of
-    /// their sections. When one member remains on each side of a group of equal size,
+    /// their sections. When one member remains on each side of a group of equal size, at one address,
     /// bind it: it was edited. Leave the rest, because two headings can have changed places: an old
     /// member that remains is `ambiguous`, and a new member that remains gets a new id. The tiers
     /// below skip every member of the group, so no other tier binds one by chance.
@@ -549,6 +614,40 @@ impl<'a> Pool<'a> {
             .filter(|(o, i)| i.body_digest.is_some() && o.cur.body_digest == i.body_digest)
             .map(|(o, _)| o.id.clone())
             .collect();
+        // The sections of the headings with one text and one list of ancestors, in their order.
+        let sections = |groups: &BTreeMap<Group, Vec<usize>>, old: bool| {
+            let mut out: HashMap<(String, String), Sections> = HashMap::new();
+            for ((note, container, name), members) in groups {
+                let whole = match container.as_str() {
+                    "" => name.clone(),
+                    _ => format!("{container}{SEP}{name}"),
+                };
+                let mut own: Vec<_> = members
+                    .iter()
+                    .map(|&m| match old {
+                        true => (&self.olds[m].cur.key, &self.olds[m].cur.body_digest),
+                        false => (&self.items[m].key, &self.items[m].body_digest),
+                    })
+                    .map(|(key, digest)| (ordinal(key), digest.clone()))
+                    .collect();
+                own.sort_unstable();
+                out.insert((note.clone(), whole), own);
+            }
+            out
+        };
+        let (old_sections, new_sections) =
+            (sections(&old_groups, true), sections(&new_groups, false));
+        // Every heading above the group is the only one of its text, or it and its equals have
+        // the sections that they had, in the same order.
+        let steady = |note: &str, container: &str| {
+            let ends = container.match_indices(SEP).map(|(at, _)| at);
+            ends.chain([container.len()]).all(|end| {
+                let above = (note.to_owned(), container[..end].to_owned());
+                let (old, new) = (old_sections.get(&above), new_sections.get(&above));
+                let one = |s: Option<&Vec<_>>| s.is_none_or(|s| s.len() < 2);
+                one(old) && one(new) || old == new
+            })
+        };
         for (group, mut olds) in old_groups {
             let Some(mut news) = new_groups.remove(&group) else {
                 continue;
@@ -560,6 +659,7 @@ impl<'a> Pool<'a> {
             news.sort_by_key(|&n| ordinal(self.item(n).child_name.as_deref().unwrap_or("")));
             let same_size = olds.len() == news.len();
             let unchanged = same_size && unchanged.contains(&group.0);
+            let steady = steady(&group.0, &group.1);
             let (all_olds, all_news) = (olds.clone(), news.clone());
             let mut pairs: Vec<(usize, usize)> = Vec::new();
 
@@ -577,7 +677,7 @@ impl<'a> Pool<'a> {
                 }
             }
             for (_, (os, ns)) in by_digest {
-                if unchanged || os.len() != ns.len() {
+                if unchanged || os.len() != ns.len() || os.len() > 1 && !steady {
                     continue;
                 }
                 for (&o, &n) in os.iter().zip(&ns) {
@@ -590,7 +690,8 @@ impl<'a> Pool<'a> {
             let paired_news: HashSet<usize> = pairs.iter().map(|p| p.1).collect();
             olds.retain(|o| !paired_olds.contains(o));
             news.retain(|n| !paired_news.contains(n));
-            if unchanged || same_size && olds.len() == 1 {
+            let edited = |o: usize, n: usize| self.olds[o].cur.key == self.item(n).key;
+            if unchanged || same_size && olds.len() == 1 && edited(olds[0], news[0]) {
                 for (&o, &n) in olds.iter().zip(&news) {
                     if !self.vetoed(&self.olds[o], self.item(n)) {
                         pairs.push((o, n));

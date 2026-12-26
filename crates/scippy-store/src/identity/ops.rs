@@ -7,6 +7,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
+use rusqlite::{Transaction, TransactionBehavior};
+
 use super::BindOutcome;
 use super::*;
 
@@ -276,6 +278,12 @@ fn ids_of(
     rows.collect::<Result<_, _>>().map_err(storage)
 }
 
+fn clear_outcome(db: &Connection, entity_id: &str) -> Result<(), ScippyError> {
+    db.execute("DELETE FROM outcome WHERE entity_id = ?1", [entity_id])
+        .map_err(storage)?;
+    Ok(())
+}
+
 fn annotation_count(db: &Connection, entity_id: &str) -> Result<i64, ScippyError> {
     db.query_row(
         "SELECT COUNT(*) FROM annotation WHERE entity_id = ?1",
@@ -319,15 +327,16 @@ impl IdentityStore {
     /// heading `C` under `A/B`. A heading text with a plain `/` that no escaped text matches is
     /// read as before, with each `/` between names.
     ///
-    /// The match reads the current locator of each entity. An orphaned entity matches with its
-    /// last locator, but only when no other entity matches. Several matches give
+    /// The match reads the current locator of each entity. An orphaned or an ambiguous entity matches
+    /// with its last locator, but only when no declaration of the last run is there. Several matches give
     /// [`IdentityError::AmbiguousLocator`]. No match gives [`IdentityError::NoEntity`].
     pub fn resolve(&self, locator: &str) -> Result<Entity, IdentityError> {
         let mut found = self.find(locator)?;
         if found.len() > 1 {
             let mut live = Vec::new();
             for entity in &found {
-                if self.get_outcome(&entity.id)?.map(|o| o.outcome) != Some(BindOutcome::Orphaned) {
+                let state = self.get_outcome(&entity.id)?.map(|o| o.outcome);
+                if !matches!(state, Some(BindOutcome::Orphaned | BindOutcome::Ambiguous)) {
                     live.push(entity.clone());
                 }
             }
@@ -613,12 +622,14 @@ impl IdentityStore {
     /// of the declaration with that key. The id minted for
     /// that declaration is deleted, with the ids of its children. If one of them has an
     /// annotation, the call fails with [`IdentityError::CandidateAnnotated`] and changes nothing.
+    /// The next publish binds the children of the entity.
     /// A `matched` or `orphaned` entity has nothing to accept.
     pub fn accept(
         &mut self,
         locator: &str,
         candidate: Option<&str>,
     ) -> Result<AcceptResult, IdentityError> {
+        let tx = self.change()?;
         let entity = self.resolve(locator)?;
         let Some(row) = self.get_outcome(&entity.id)? else {
             return Err(bad(format!("{} is matched: nothing to accept", entity.id)));
@@ -628,7 +639,7 @@ impl IdentityStore {
                 if candidate.is_some() {
                     return Err(bad("--candidate applies to an ambiguous entity only"));
                 }
-                self.clear_outcome(&entity.id)?;
+                clear_outcome(&tx, &entity.id)?;
                 AcceptAction::Cleared
             }
             BindOutcome::Ambiguous if row.candidates.is_empty() => {
@@ -640,7 +651,7 @@ impl IdentityStore {
                         entity.id
                     )));
                 }
-                self.clear_outcome(&entity.id)?;
+                clear_outcome(&tx, &entity.id)?;
                 AcceptAction::Cleared
             }
             BindOutcome::Ambiguous => {
@@ -658,7 +669,7 @@ impl IdentityStore {
                         row.candidates.join(", ")
                     )));
                 }
-                self.bind_candidate(&entity.id, candidate)?
+                Self::bind_candidate(&tx, &entity.id, candidate)?
             }
             _ => {
                 return Err(bad(format!(
@@ -668,20 +679,25 @@ impl IdentityStore {
                 )));
             }
         };
+        tx.commit().map_err(storage)?;
         Ok(AcceptResult {
             entity_id: entity.id,
             action,
         })
     }
 
+    /// Start a change. It holds the write lock from the first read, so no publish comes between.
+    fn change(&self) -> Result<Transaction<'_>, ScippyError> {
+        Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(storage)
+    }
+
     fn bind_candidate(
-        &mut self,
+        tx: &Transaction<'_>,
         entity_id: &str,
         candidate: &str,
     ) -> Result<AcceptAction, IdentityError> {
-        let tx = self.db.transaction().map_err(storage)?;
         let holders = ids_of(
-            &tx,
+            tx,
             "SELECT entity_id FROM locator WHERE seq = 0 AND key = ?1 AND entity_id != ?2
              ORDER BY entity_id",
             params![candidate, entity_id],
@@ -702,13 +718,13 @@ impl IdentityStore {
             }
         };
         let mut doomed = ids_of(
-            &tx,
+            tx,
             "SELECT id FROM entity WHERE parent_id = ?1 ORDER BY id",
             [&removed],
         )?;
         doomed.insert(0, removed.clone());
         for id in &doomed {
-            if annotation_count(&tx, id)? > 0 {
+            if annotation_count(tx, id)? > 0 {
                 return Err(IdentityError::CandidateAnnotated {
                     entity_id: entity_id.into(),
                     candidate: candidate.into(),
@@ -724,7 +740,7 @@ impl IdentityStore {
             )
             .map_err(storage)?;
         locator.entity_id = entity_id.into();
-        push_locator_in(&tx, &locator)?;
+        push_locator_in(tx, &locator)?;
         for id in &doomed {
             for table in ["locator", "outcome", "veto"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE entity_id = ?1"), [id])
@@ -733,9 +749,10 @@ impl IdentityStore {
             tx.execute("DELETE FROM entity WHERE id = ?1", [id])
                 .map_err(storage)?;
         }
-        tx.execute("DELETE FROM outcome WHERE entity_id = ?1", [entity_id])
+        clear_outcome(tx, entity_id)?;
+        // The next publish binds the children, also when no file changes.
+        tx.execute("DELETE FROM meta WHERE key = ?1", [META_BOUND_INPUT_DIGEST])
             .map_err(storage)?;
-        tx.commit().map_err(storage)?;
         Ok(AcceptAction::Bound {
             candidate: candidate.into(),
             removed_entity: removed,
@@ -744,7 +761,7 @@ impl IdentityStore {
 
     /// Accept every `moved` entity that a tier bound. The result is the ids, sorted.
     pub fn accept_all(&mut self, tier: Tier) -> Result<Vec<String>, IdentityError> {
-        let tx = self.db.transaction().map_err(storage)?;
+        let tx = self.change()?;
         let ids = ids_of(
             &tx,
             "SELECT entity_id FROM outcome WHERE outcome = 'moved' AND tier = ?1
@@ -766,11 +783,11 @@ impl IdentityStore {
     /// `orphaned`. An `ambiguous` entity gets a veto on each candidate and becomes `orphaned`.
     /// The entity keeps its annotations. A `matched` or `orphaned` entity has nothing to reject.
     pub fn reject(&mut self, locator: &str) -> Result<Vec<String>, IdentityError> {
+        let tx = self.change()?;
         let entity = self.resolve(locator)?;
         let Some(row) = self.get_outcome(&entity.id)? else {
             return Err(bad(format!("{} is matched: nothing to reject", entity.id)));
         };
-        let tx = self.db.transaction().map_err(storage)?;
         let vetoed = match row.outcome {
             BindOutcome::Moved => {
                 let locators = {

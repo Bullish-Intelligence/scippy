@@ -480,6 +480,15 @@ still use `scippy-metalayer`. The switch is the next decision.
   `moved`. The store leaves the annotation where it was, `ambiguous`, with the new place as a candidate.
   The same holds for two empty files, for a new declaration at an old address, and for equal headings that
   both changed. A review keeps its candidates until they are gone, taken or rejected.
+- An equal address is no proof either when the content at it belonged to another declaration. Two functions
+  or two notes that swap names keep their annotations with their content, and the store flags the move.
+- An independent review attacked the store with about 350 random histories. It found nine ways to attach an
+  annotation to something else and two ways to strand one. Seven of the nine are fixed, and both of the two;
+  `crates/scippy/tests/annotations.rs` has a test for each. Two stay, by choice. A function that is defined
+  twice in a file is one entity, because it has one symbol. And when two or more functions show that a file
+  was renamed, a third one that was rewritten in the same step follows with the flag `moved`.
+- Fixed in the engine, for both stores: the digest of a body left out the text of a Python string around an
+  escape such as `\n`. The digests of such bodies change once, at the first run with the new version.
 - `scippy-metalayer` attaches without any flag in one case: two equal headings of a note change places.
   The notes pack gives section digests to the library, and the store then sees it. They also find a
   renamed heading. The command line runs the pack without them, so that its commands keep their meaning.
@@ -493,7 +502,10 @@ still use `scippy-metalayer`. The switch is the next decision.
 - Open: nothing reads `[symbols]` of a pack.
 - Open: `a.md` with the heading `# b` beside `a/b.md` stops a run with a symbol collision, in the command
   line too.
-- Open: groups of very many declarations with an equal signature or body still take quadratic time.
+- Open: groups of very many declarations with an equal signature or body still take quadratic time. 500
+  equal headings that all change take 7 s in a debug build.
+- Open: a rejected move does not come back at the same name. When the rejected declaration gets another name
+  before the next run, the store can suggest it again, with the flag `moved`.
 
 ### Step 5
 
@@ -694,3 +706,14 @@ one capture into named spans, extension scopes, and the `Semantics` hooks with p
   rounds. The SCIP files and traces of `scrapy`, `celery`, `mypy`, `pydantic-ai`, the standard library and the
   Rust projects do not change. In `rich` 40 references are new: `live.py` imports itself, and they now reach
   `Live` and its members, as `scip-python` says too. Indexing is not slower.
+- 2026-12-26: an independent review of the cycles found no answer that depends on the order, in about 2,500
+  more random projects. It found one crash and three slow cases, all fixed: `impl Self {}` in Rust overflowed
+  the stack, a type that grows in several ways at once took 23 s, 200 names that pass 200 classes around took
+  22 s, and each use of a type alias of itself took 28 ms. A type in a cycle now holds 64 members at most; a
+  larger one is `too-deep`. Open: a name in a cycle that a test narrows can also keep the tested class, so a
+  member of it can be `ambiguous` where one class is right.
+- 2026-12-26: the annotation store ([step 4](#step-4)). Every scenario of the old engine runs on the new store
+  with the real packs. In 64 commit pairs of four real repositories, no edit in place lost its entity. Of the
+  declarations that were gone, the old engine attached 19 to something else and the new store 6, all flagged.
+  In exchange, 12 declarations that moved now wait for review. Next: decide whether the command line and
+  `ast-summary` switch to the new store.

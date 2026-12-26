@@ -723,7 +723,7 @@ fn equal_headings_follow_their_sections_and_wait_for_review_when_both_change() {
         ),
         (
             &["beta beta", "alpha edited"],
-            [("moved:M5", "1"), ("moved:M5", "0")],
+            [("ambiguous:M5", "0"), ("moved:M5", "0")],
         ),
         (
             &["gamma gamma", "alpha alpha", "beta beta"],
@@ -871,6 +871,230 @@ fn the_children_of_a_removed_note_keep_their_annotations() {
     assert_eq!(p.place("a.md#Top"), "orphaned a.md Top");
     assert_eq!(p.place("a.md^blk1"), "orphaned a.md ^blk1");
     assert_eq!(p.place("b.md#B"), "matched b.md B");
+}
+
+// ---- An address that another declaration takes ----
+
+const OTHER: &str =
+    "    import os\n    for name in sorted(q):\n        os.remove(name)\n    return None\n";
+
+/// `alpha` with an unrelated body.
+fn other_alpha() -> String {
+    format!("def alpha(q):\n{OTHER}")
+}
+
+#[test]
+fn a_new_declaration_never_takes_a_lost_annotation() {
+    let p = Project::annotated(&[("a.py", &function("alpha"))], &["a.py::alpha"]);
+    p.write("a.py", "z = 1\n");
+    p.publish();
+    assert_eq!(p.place("a.py::alpha"), "orphaned a.py alpha");
+    p.write("a.py", &other_alpha());
+    for _ in 0..2 {
+        p.publish();
+        assert_eq!(p.place("a.py::alpha"), "ambiguous:T1 a.py alpha");
+        assert_eq!(p.candidates("a.py::alpha").len(), 1);
+        // The locator names the declaration that is there now.
+        assert_eq!(
+            p.store().detail("a.py::alpha").unwrap().state(),
+            BindOutcome::Matched
+        );
+        p.write("b.py", "y = 1\n");
+    }
+    p.write("a.py", &function("alpha"));
+    p.publish();
+    assert_eq!(
+        p.store().list(&AnnotationFilter::default()).unwrap().len(),
+        1
+    );
+    let id = entity_of(&p.store(), "a.py::alpha");
+    let key = p.candidates("a.py::alpha").remove(0);
+    p.store().accept(&id, Some(&key)).unwrap();
+    assert_eq!(p.place("a.py::alpha"), "matched a.py alpha");
+}
+
+#[test]
+fn a_rejected_rename_does_not_give_the_annotation_to_a_newcomer() {
+    let p = Project::annotated(&[("a.py", &function("f"))], &["a.py::f"]);
+    for name in ["g", "h"] {
+        p.write("a.py", &function(name));
+        p.publish();
+    }
+    let id = entity_of(&p.store(), "a.py::f");
+    p.store().reject(&id).unwrap();
+    p.write("a.py", &format!("{}\n\ndef g(q):\n{OTHER}", function("h")));
+    p.publish();
+    assert_eq!(p.place("a.py::f"), "ambiguous:T1 a.py g");
+}
+
+#[test]
+fn functions_that_swap_names_or_files_keep_their_annotations() {
+    let beta = other_alpha().replace("alpha", "beta");
+    let p = Project::annotated(
+        &[("a.py", &format!("{}\n\n{beta}", function("alpha")))],
+        &["a.py::alpha", "a.py::beta"],
+    );
+    p.write(
+        "a.py",
+        &format!("{}\n\n{}", function("beta"), other_alpha()),
+    );
+    p.publish();
+    assert_eq!(p.place("a.py::alpha"), "moved:T5 a.py beta");
+    assert_eq!(p.place("a.py::beta"), "moved:T5 a.py alpha");
+
+    let (one, two) = (format!("# One\n\n{LONG}\n"), "# Two\n\nother text\n");
+    let p = Project::annotated(
+        &[("a.md", &one), ("b.md", two)],
+        &["a.md", "b.md", "a.md#One"],
+    );
+    p.write("a.md", two);
+    p.write("b.md", &one);
+    p.publish();
+    assert_eq!(p.place("a.md"), "moved:M2 b.md b.md");
+    assert_eq!(p.place("b.md"), "moved:M2 a.md a.md");
+    assert_eq!(p.place("a.md#One"), "matched b.md One");
+}
+
+#[test]
+fn a_rename_over_a_deleted_function_does_not_take_its_annotation() {
+    let p = Project::annotated(
+        &[("a.py", &format!("{}\n\n{}", function("f"), other_alpha()))],
+        &["a.py::f", "a.py::alpha"],
+    );
+    p.write("a.py", &function("alpha"));
+    p.publish();
+    assert_eq!(p.place("a.py::f"), "moved:T5 a.py alpha");
+    assert!(
+        p.place("a.py::alpha").starts_with("orphaned "),
+        "{}",
+        p.place("a.py::alpha")
+    );
+}
+
+/// The function of `a.py` is edited, and becomes equal to one that another file loses.
+#[test]
+fn an_edit_that_makes_two_functions_equal_keeps_the_annotation() {
+    let p = Project::annotated(
+        &[("a.py", &function("alpha")), ("b.py", &other_alpha())],
+        &["a.py::alpha", "b.py::alpha"],
+    );
+    p.write("a.py", &other_alpha());
+    p.write("b.py", "z = 1\n");
+    p.publish();
+    assert_eq!(p.place("a.py::alpha"), "matched a.py alpha");
+    assert!(
+        p.place("b.py::alpha").ends_with(" b.py alpha"),
+        "{}",
+        p.place("b.py::alpha")
+    );
+}
+
+#[test]
+fn a_second_file_with_the_same_module_name_takes_nothing() {
+    let p = Project::annotated(
+        &[("pkg.py", &function("alpha"))],
+        &["pkg.py::alpha", "pkg.py::alpha.x"],
+    );
+    p.write("pkg/__init__.py", &other_alpha());
+    p.publish();
+    // The package takes the name, so nothing reads `pkg.py`.
+    assert_eq!(p.place("pkg.py::alpha"), "ambiguous:T1 pkg.py alpha");
+    p.remove("pkg/__init__.py");
+    p.publish();
+    assert_eq!(p.place("pkg.py::alpha"), "matched pkg.py alpha");
+    assert_eq!(p.place("pkg.py::alpha.x"), "matched pkg.py alpha/x");
+}
+
+#[test]
+fn text_around_an_escape_is_part_of_the_content() {
+    let print = |name: &str, text: &str| {
+        format!("def {name}():\n    x = 1\n    print('{text}\\n', x, x, x, x, x)\n")
+    };
+    let p = Project::annotated(&[("a.py", &print("alpha", "red apples"))], &["a.py::alpha"]);
+    p.write("a.py", &print("beta", "delete the database"));
+    p.publish();
+    assert_eq!(p.place("a.py::alpha"), "orphaned a.py alpha");
+}
+
+#[test]
+fn equal_headings_under_equal_parents_wait_for_review_when_the_parents_change_places() {
+    let log = |first: &str, second: &str| {
+        format!(
+            "# Log\n\n## Meeting\n\n{first}\n\n### Actions\n\nnone\n\n## Meeting\n\n{second}\n\n### Actions\n\nnone\n"
+        )
+    };
+    let p = Project::new(&[("m.md", &log("budget plan", "hiring plan"))]);
+    p.publish();
+    let first = ordinal_entity(&p, "Actions", 0);
+    p.store()
+        .add(&p.ids, &first, "actions", None, None)
+        .unwrap();
+    // An edit elsewhere in the note changes nothing.
+    p.write(
+        "m.md",
+        &format!("{}\n## End\n\nmore\n", log("budget plan", "hiring plan")),
+    );
+    p.publish();
+    assert_eq!(p.place("actions"), "matched m.md Log/Meeting/Actions");
+    p.write("m.md", &log("hiring plan", "budget plan"));
+    p.publish();
+    assert_eq!(p.place("actions"), "ambiguous:M5 m.md Log/Meeting/Actions");
+}
+
+#[test]
+fn a_new_equal_heading_at_another_place_takes_nothing() {
+    let entries = |first: &str, second: &str| {
+        format!("# Log\n\n## Entry\n\n{first}\n\n## Entry\n\n{second}\n")
+    };
+    let p = Project::new(&[("m.md", &entries("apples are red", "bananas are yellow"))]);
+    p.publish();
+    let first = ordinal_entity(&p, "Entry", 0);
+    p.store().add(&p.ids, &first, "apples", None, None).unwrap();
+    p.write("m.md", &entries("bananas are yellow", "tax forms are due"));
+    p.publish();
+    assert_eq!(p.place("apples"), "ambiguous:M5 m.md Log/Entry");
+}
+
+/// The id of the heading `name` with this ordinal.
+fn ordinal_entity(p: &Project, name: &str, ordinal: u32) -> String {
+    let db = Connection::open(&p.databases.identity).unwrap();
+    db.query_row(
+        "SELECT entity_id FROM locator WHERE seq = 0 AND name = ?1 AND key LIKE ?2",
+        [name.to_owned(), format!("%#{ordinal}")],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_parent_of_an_annotated_child_stays_after_many_runs() {
+    let p = Project::annotated(
+        &[("a.py", &function("alpha")), ("b.py", "z = 0\n")],
+        &["a.py::alpha.x"],
+    );
+    p.write("a.py", "y = 1\n");
+    for i in 0..105 {
+        p.write("b.py", &format!("z = {i}\n"));
+        p.publish();
+    }
+    p.write("a.py", &function("alpha"));
+    p.publish();
+    assert_eq!(p.place("a.py::alpha.x"), "matched a.py alpha/x");
+}
+
+#[test]
+fn an_accepted_note_gets_its_headings_back_in_the_next_run() {
+    let text = note(LONG);
+    let p = Project::annotated(&[("a.md", &text)], &["a.md", "a.md#Top"]);
+    p.remove("a.md");
+    p.write("b.md", &text);
+    p.write("c.md", &text);
+    p.publish();
+    let id = entity_of(&p.store(), "a.md");
+    p.store().accept(&id, Some("path:b.md")).unwrap();
+    p.publish();
+    assert_eq!(p.place("a.md"), "matched b.md b.md");
+    assert_eq!(p.place("a.md#Top"), "matched b.md Top");
 }
 
 // ---- A stop in the middle ----

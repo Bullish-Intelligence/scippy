@@ -649,7 +649,8 @@ pub(super) fn set_meta(tx: &Transaction<'_>, key: &str, value: &str) -> Result<(
     Ok(())
 }
 
-/// Delete each unannotated orphan whose state is older than the recent digests.
+/// Delete each orphan whose state is older than the recent digests. An entity with an annotation stays,
+/// and the parent of one too: the key of a child holds the id of its parent.
 fn collect_orphans(
     tx: &Transaction<'_>,
     family: Family,
@@ -662,7 +663,9 @@ fn collect_orphans(
                 "SELECT o.entity_id, o.since_digest FROM outcome o
                  JOIN entity e ON e.id = o.entity_id
                  WHERE e.family = ?1 AND o.outcome = 'orphaned'
-                   AND NOT EXISTS (SELECT 1 FROM annotation a WHERE a.entity_id = o.entity_id)",
+                   AND NOT EXISTS (SELECT 1 FROM annotation a WHERE a.entity_id = o.entity_id)
+                   AND NOT EXISTS (SELECT 1 FROM entity c JOIN annotation a ON a.entity_id = c.id
+                                   WHERE c.parent_id = o.entity_id)",
             )
             .map_err(storage)?;
         let rows = st

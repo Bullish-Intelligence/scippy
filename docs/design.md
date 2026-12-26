@@ -406,7 +406,9 @@ Identity binding links entities from the current run to durable IDs. The durable
 key is the SCIP symbol without the package version, and for notes the path or the
 id with the headings. It is the key of the databases that exist, so it stays.
 
-- An exact key binds. The entity stays `matched`.
+- An exact key binds, also after an edit. The entity stays `matched`. It does not bind when
+  the content belonged to another entity in the last run, or when the entity was lost before
+  and the content is another one.
 - Else the tiers look for a move or a rename, by name and by content. A pair binds
   only when it is the only one and the content does not speak against it. It is
   then `moved`, until somebody accepts or rejects it.
