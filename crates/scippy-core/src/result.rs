@@ -112,10 +112,15 @@ impl AnalysisResult {
         documents: &[Document],
         external_symbols: &[SymbolInfo],
         mut capture: Capture,
-        report: IndexReport,
+        mut report: IndexReport,
         context: RunContext,
     ) -> Self {
-        crate::cross_links::resolve(documents, &mut capture, &context.project_root);
+        let mut links = crate::cross_links::resolve(
+            documents,
+            &mut capture,
+            &mut report,
+            &context.project_root,
+        );
         let mut stages = crate::stagelog::StageLog::new();
         let mark = stages.start();
         let stale: std::collections::HashSet<&str> =
@@ -144,6 +149,7 @@ impl AnalysisResult {
                     occurrences: d
                         .occurrences
                         .iter()
+                        .chain(links.remove(d.path.as_str()).iter().flatten())
                         .map(|o| AnalysisOccurrence {
                             start: o.start_byte,
                             end: o.end_byte,

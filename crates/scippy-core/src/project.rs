@@ -34,7 +34,8 @@ pub(crate) trait Router {
 pub struct InputLimits {
     /// A file larger than this is skipped with a warning.
     pub max_file_bytes: u64,
-    /// The walker stops to accept files when the accepted files would exceed this total.
+    /// The walker stops to accept files of a pack when the accepted files of that pack would
+    /// exceed this total. Each pack has its own total, so many notes hide no source file.
     pub max_total_bytes: u64,
 }
 
@@ -60,8 +61,7 @@ impl LimitOverrides {
 impl InputLimits {
     /// One MiB for a file. Hand-written source is far smaller. The largest mypy file is 413 KB.
     pub const DEFAULT_MAX_FILE_BYTES: u64 = 1024 * 1024;
-    /// 32 MiB for all files. The graph build took about 1.3 GB for each MB of Python source
-    /// (6.2 GB for the 4.7 MB of mypy), so this total bounds the memory of the graph near 40 GB.
+    /// 32 MiB for all files of one pack.
     pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 }
 
@@ -168,8 +168,7 @@ pub(crate) fn discover(
     let mut walk = Walk {
         languages,
         limits,
-        total_bytes: 0,
-        limit_reached: false,
+        budgets: vec![Budget::default(); languages.len()],
         output: absolute_output(output),
         found: Discovery {
             root: root.clone(),
@@ -216,12 +215,18 @@ fn absolute_output(output: &Path) -> PathBuf {
         .unwrap_or_else(|_| output.to_path_buf())
 }
 
+#[derive(Clone, Default)]
+struct Budget {
+    /// The sum of the sizes of the accepted files.
+    bytes: u64,
+    limit_reached: bool,
+}
+
 struct Walk<'a> {
     languages: &'a [&'a dyn Router],
     limits: InputLimits,
-    /// The sum of the sizes of the accepted files.
-    total_bytes: u64,
-    limit_reached: bool,
+    /// What each pack used of its total.
+    budgets: Vec<Budget>,
     output: PathBuf,
     found: Discovery,
 }
@@ -426,7 +431,8 @@ impl Walk<'_> {
             );
             return;
         }
-        if self.limit_reached {
+        let budget = &mut self.budgets[accepting[0]];
+        if budget.limit_reached {
             self.found.files_skipped += 1;
             // The diagnostic of the first file that hit the limit already says that every later
             // file is lost.
@@ -439,8 +445,8 @@ impl Walk<'_> {
             );
             return;
         }
-        if self.total_bytes + size > self.limits.max_total_bytes {
-            self.limit_reached = true;
+        if budget.bytes + size > self.limits.max_total_bytes {
+            budget.limit_reached = true;
             self.found.files_skipped += 1;
             self.lose_file(
                 relative.as_str().to_owned(),
@@ -450,14 +456,15 @@ impl Walk<'_> {
                 Some((
                     Severity::Error,
                     format!(
-                        "skipped this file and every later file: the total input would exceed {} bytes",
+                        "skipped this file and every later file of the pack {}: its total input would exceed {} bytes",
+                        self.languages[accepting[0]].id(),
                         self.limits.max_total_bytes
                     ),
                 )),
             );
             return;
         }
-        self.total_bytes += size;
+        budget.bytes += size;
         self.found.files.push(FoundFile {
             path: relative,
             pack: accepting[0],
@@ -813,5 +820,26 @@ mod tests {
         assert_eq!(found.files_skipped, found.lost.len());
         assert_eq!(found.diagnostics[0].severity, Severity::Error);
         assert_eq!(found.diagnostics[0].file.as_deref(), Some("c.py"));
+    }
+
+    #[test]
+    fn each_pack_has_its_own_total() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.md", "b.md", "c.md", "d.py", "e.py"] {
+            write(dir.path(), name, 10);
+        }
+        let (md, py) = (Ext("notes", "md"), Ext("python", "py"));
+        let limits = InputLimits {
+            max_file_bytes: 10,
+            max_total_bytes: 20,
+        };
+        let output = dir.path().join("o.scip");
+        let found = discover(dir.path(), &output, &[&md, &py], limits, &[]).unwrap();
+        let paths: Vec<_> = found.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a.md", "b.md", "d.py", "e.py"]);
+        assert_eq!(
+            lost(&found),
+            [("c.md", Some("notes"), "input-limit-reached")]
+        );
     }
 }

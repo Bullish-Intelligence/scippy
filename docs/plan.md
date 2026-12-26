@@ -495,14 +495,18 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
 - **Rust gives wrong targets** for names that a pattern, a closure or a type parameter binds, for the
   parts of `X::name`, for methods and for inline modules. A workspace gets no links between files. In a
   sample of 131 references 117 had the one right target. `packs/rust/RESOLUTION.md` has the list.
-- **Notes gives wrong targets**: a link that leaves the project falls back to a file of the same name in
-  it, and a repeated heading resolves to the first one. Missing: inline tags, a configurable id key,
-  reference links, `%20`, parentheses in a label, nested headings, and code paths in plain text. Nested
-  ignore files and `!` lines are not read, and links inside some code blocks count.
-- The links of notes are in the facts export and not in the SCIP file: `cross_links.rs` adds them after
-  the kernel, and the encoder writes no occurrence for them. The Loci pack of the baseline wrote them.
-- Markdown files count against the 32 MiB input limit, and one that is not UTF-8 changes the exit
-  code of a Python project from 0 to 3.
+- Fixed: the links of notes were not in the SCIP file. A link that left the project reached a file of
+  the same name in it, a repeated heading resolved to the first one, a line of code could resolve to a
+  parameter, and links and headings in code blocks counted.
+- Fixed: Markdown files used up the input limit of the code, and one that was not UTF-8 changed the exit
+  code of a Python project from 0 to 3. `input_complete` stays false for it.
+- **Missing in Notes**: code paths in plain text, inline tags, a configurable id key, reference links and
+  `%20`. Nested ignore files and `!` lines are not read. A link to a file that no pack indexes, such as
+  an image or a folder, counts as missing. A link with the state `missing` and the reason
+  `outside-project` leaves the project: the edge has no state of its own for that, because the schema of
+  the facts database fixes the states.
+- A Markdown file that is a symbolic link gives `symlink-skipped` and the exit code 3, as a Python file
+  does. Projects often link `CLAUDE.md` to `AGENTS.md`.
 - `packs/notes/pack.toml` and `tags.scm` have no reader.
 
 ## Shims left behind
@@ -595,3 +599,13 @@ one capture into named spans, extension scopes, and the `Semantics` hooks with p
   another folder: 35 of 43 crates of `scippy-engine`, before it none. One build after a gate run
   reused only 2, so the reuse between the Testee slot and a checkout is not shown. The full gate is green with these settings (4 min 47 s), and the Nix
   package builds.
+- 2026-12-25: links of notes (step 6), after the owner's decision that notes and code belong together.
+  The rules follow the old Loci resolver: a Markdown link is a path, a tie has no winner, and only a
+  wikilink searches by name. On the owner's notes (read only, 4,642 Markdown files) 511 wikilinks resolve (411
+  before), 32 are a tie (56 before), and 175 links are outside the project. All 1,445 Python files are
+  indexed (474 before). With the default limit 1,912 notes are still skipped, since they have 52 MiB in
+  all. The SCIP files of `rich`, `scrapy`, `celery` and `mypy` do not change, and the consumer smoke
+  check has no difference. Reference compare against step 7: 47 of 48 cases are equal apart from
+  `input_digest`. `fixtures/cli/query` has 3 link occurrences more and exits 0. The baseline had a
+  fourth, `[[target#Nope]]`: it linked to the note when the heading is missing, and now it is missing.
+  The full gate is green (run `20261226T022106Z-a866f3f4a870`); after it only this entry changed.

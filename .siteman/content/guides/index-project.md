@@ -18,7 +18,8 @@ projects. The Rust and Markdown support is early.
 ## Set limits
 
 `--max-file-bytes` sets the file size limit. Its default is 1 MiB.
-`--max-total-bytes` sets the total accepted input limit. Its default is 32 MiB.
+`--max-total-bytes` sets the total accepted input of each language. Its default is 32 MiB. Notes and
+code have separate totals, so many notes do not push out source files.
 `--jobs` sets the number of jobs. Its default is the number of logical cores.
 
 Use `--strict` when incomplete input must fail the run. Use `--json` for a machine-readable result.

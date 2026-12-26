@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A run compiles the Stack Graphs rules of a pack only when a root needs a build. Before, each worker compiled them first, also when the run reused every root. A pack with rules that do not compile still fails the run, unless the run reuses all of its roots.
 
 - The tests build with the `dev` profile. The `gate` profile is gone. The new profile `fast` is an incremental optimized build for the edit loop.
+- `--max-total-bytes` limits each language pack on its own. Before, many notes could use up the total and push out source files.
+- A Markdown file that is not UTF-8 no longer changes the exit code of `scippy index` to 3. The run still warns, `input_complete` is false, and `--strict` fails.
 - An import cycle or alias cycle with no target has the reason `cyclic` (it was `import-cycle`).
 
 ### Added
@@ -21,6 +23,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The SCIP index holds the links of notes to notes and to code. An embed has the read-access role.
+- A link that leaves the project has the reason `outside-project`. Before, it could reach a file of the same name in the project. A Markdown link is a path and no longer searches by name.
+- A link to a repeated heading reaches the one that it names, and each heading of a note has its own symbol.
+- A link to a line of code reaches the declaration at the line. Before, it could reach a parameter.
+- Links and headings in code blocks no longer count.
+- The run summary counts a resolved link of a note as resolved.
 - A loop over an instance whose `__iter__` or `__aiter__` returns the instance ends with an unknown element.
 - A method that returns its class with arguments that name the class, as in `A[Self, Self]`, no longer makes types that grow without end.
 - A method that clears its receiver, as in `self = None`, declares the same fields in every run.

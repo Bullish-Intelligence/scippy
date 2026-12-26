@@ -16,6 +16,7 @@ mod edges;
 mod engines;
 mod export_projection;
 mod identity_scenarios;
+mod notes;
 mod override_chain;
 mod publication;
 mod publish_incremental;

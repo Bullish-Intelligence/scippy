@@ -2,7 +2,7 @@
 //! links to notes or code. The data folder is `packs/notes`; a hand-written producer extracts
 //! file facts because Markdown link spans are simpler to read reliably than grammar nodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use scippy_core::{
@@ -203,23 +203,6 @@ fn span_of_line(starts: &[u32], text: &str, line: usize) -> (u32, u32) {
     (start, end)
 }
 
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for c in text.trim().chars() {
-        if c.is_alphanumeric() {
-            if dash && !out.is_empty() {
-                out.push('-');
-            }
-            dash = false;
-            out.extend(c.to_lowercase());
-        } else if c == ' ' || c == '-' || c == '_' {
-            dash = true;
-        }
-    }
-    out
-}
-
 #[derive(Default)]
 struct Front {
     id: Option<String>,
@@ -344,56 +327,170 @@ struct LinkSpan {
     kind: &'static str,
 }
 
-fn code_ranges(text: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut fence: Option<(usize, usize)> = None; // (start, marker length)
-    let mut offset = 0usize;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let marker = if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            Some(3)
-        } else {
-            None
-        };
-        match (&mut fence, marker) {
-            (None, Some(n)) => fence = Some((offset + (line.len() - trimmed.len()), n)),
-            (Some((start, _)), Some(_)) => {
-                ranges.push((*start, offset + line.len()));
-                fence = None;
-            }
-            _ => {}
-        }
-        offset += line.len();
-    }
-    if let Some((start, _)) = fence {
-        ranges.push((start, text.len()));
-    }
-    // Inline code spans on lines outside fenced blocks.
-    let mut i = 0;
-    let bytes = text.as_bytes();
-    while i < bytes.len() {
-        if bytes[i] == b'`'
-            && !ranges.iter().any(|r| r.0 <= i && i < r.1)
-            && let Some(end) = text[i + 1..].find('`')
-        {
-            let end = i + 1 + end + 1;
-            ranges.push((i, end));
-            i = end;
-            continue;
-        }
-        i += 1;
-    }
-    ranges
+/// The code of a note, as byte ranges in the order of the text.
+#[derive(Default)]
+struct Code {
+    /// Fenced and indented blocks, by whole lines.
+    blocks: Vec<(usize, usize)>,
+    /// Inline code.
+    spans: Vec<(usize, usize)>,
 }
 
-fn find_links(text: &str) -> Vec<LinkSpan> {
+impl Code {
+    fn in_block(&self, at: usize) -> bool {
+        Self::end_at(&self.blocks, at).is_some()
+    }
+
+    /// The end of the code that holds `at`.
+    fn end(&self, at: usize) -> Option<usize> {
+        Self::end_at(&self.blocks, at).or_else(|| Self::end_at(&self.spans, at))
+    }
+
+    fn end_at(ranges: &[(usize, usize)], at: usize) -> Option<usize> {
+        let next = ranges.partition_point(|r| r.0 <= at);
+        let (_, end) = ranges.get(next.checked_sub(1)?)?;
+        (at < *end).then_some(*end)
+    }
+}
+
+/// The text of a line below its quote marks (`>`).
+fn unquoted(line: &str) -> &str {
+    let mut rest = line;
+    while let Some(inner) = rest.trim_start().strip_prefix('>') {
+        rest = inner.strip_prefix(' ').unwrap_or(inner);
+    }
+    rest
+}
+
+/// The marker of a list item at the start of a line, with the space after it.
+fn list_marker(line: &str) -> Option<&str> {
+    let text = line.trim_start();
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let mark = match text.as_bytes().get(digits)? {
+        b'-' | b'*' | b'+' if digits == 0 => 1,
+        b'.' | b')' if (1..=9).contains(&digits) => digits + 1,
+        _ => return None,
+    };
+    let rest = &text[mark..];
+    (rest.trim().is_empty() || rest.starts_with([' ', '\t'])).then(|| &text[..mark])
+}
+
+fn code_ranges(text: &str, body: usize) -> Code {
+    let mut code = Code::default();
+    let mut fence: Option<(usize, char, usize)> = None; // (start, mark, length)
+    let mut in_list = false;
+    let mut after_blank = true;
+    let mut in_indented = false;
+    let mut paragraph = body;
+    let mut offset = body;
+    for line in text[body..].split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let inner = unquoted(line);
+        // A fence can open on the line of a list marker.
+        let item = list_marker(inner);
+        let mut trimmed = inner.trim();
+        if fence.is_none()
+            && let Some(marker) = item
+        {
+            trimmed = trimmed[marker.len()..].trim();
+        }
+        let mark = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let length = mark.map_or(0, |m| trimmed.chars().take_while(|c| *c == m).count());
+        let info = &trimmed[length..];
+        if let Some((open, opener, size)) = fence {
+            if mark == Some(opener) && length >= size && info.is_empty() {
+                code.blocks.push((open, offset));
+                fence = None;
+                paragraph = offset;
+            }
+            continue;
+        }
+        if let Some(mark) = mark.filter(|m| length >= 3 && !(*m == '`' && info.contains('`'))) {
+            inline_code(text, (paragraph, start), &mut code.spans);
+            fence = Some((start, mark, length));
+            (after_blank, in_indented) = (true, false);
+            continue;
+        }
+        if trimmed.is_empty() && item.is_none() {
+            inline_code(text, (paragraph, start), &mut code.spans);
+            paragraph = offset;
+            after_blank = true;
+            continue;
+        }
+        let indented = inner.starts_with("    ") || inner.starts_with('\t');
+        if item.is_some() && !(indented && !in_list) {
+            in_list = true;
+        } else if !inner.starts_with([' ', '\t']) && after_blank {
+            in_list = false;
+        }
+        // Text with this indent below a list item is a part of the item.
+        if indented && !in_list && (after_blank || in_indented) {
+            code.blocks.push((start, offset));
+            paragraph = offset;
+            in_indented = true;
+        } else {
+            in_indented = false;
+        }
+        after_blank = false;
+    }
+    match fence {
+        Some((start, ..)) => code.blocks.push((start, text.len())),
+        None => inline_code(text, (paragraph, text.len()), &mut code.spans),
+    }
+    code
+}
+
+/// The inline code of one paragraph. A run of backticks ends at the next run of the same length,
+/// and a run with no end is text.
+fn inline_code(text: &str, (start, end): (usize, usize), out: &mut Vec<(usize, usize)>) {
+    let bytes = &text.as_bytes()[..end];
+    let run = |at: usize| bytes[at..].iter().take_while(|b| **b == b'`').count();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut i = start;
+    while i < end {
+        if bytes[i] == b'`' {
+            let length = run(i);
+            runs.push((i, length));
+            i += length;
+        } else {
+            i += 1;
+        }
+    }
+    // The next run of the same length, for each run.
+    let mut next: Vec<Option<usize>> = vec![None; runs.len()];
+    let mut later: BTreeMap<usize, usize> = BTreeMap::new();
+    for (n, (_, length)) in runs.iter().enumerate().rev() {
+        next[n] = later.insert(*length, n);
+    }
+    let mut n = 0;
+    while n < runs.len() {
+        let (at, length) = runs[n];
+        // A backslash takes the first backtick out of the run that opens.
+        let escaped = bytes[start..at]
+            .iter()
+            .rev()
+            .take_while(|b| **b == b'\\')
+            .count()
+            % 2
+            == 1;
+        match next[n].filter(|_| !escaped) {
+            Some(close) => {
+                out.push((at, runs[close].0 + length));
+                n = close + 1;
+            }
+            None => n += 1,
+        }
+    }
+}
+
+fn find_links(text: &str, code: &Code) -> Vec<LinkSpan> {
     let bytes = text.as_bytes();
-    let code = code_ranges(text);
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if let Some((_, end)) = code.iter().find(|(start, end)| *start <= i && i < *end) {
-            i = *end;
+        if let Some(end) = code.end(i) {
+            i = end;
             continue;
         }
         if bytes.get(i) == Some(&b'!')
@@ -438,7 +535,9 @@ fn parse_wiki(text: &str, start: usize, embed: bool) -> Option<LinkSpan> {
     if !rest.starts_with("[[") {
         return None;
     }
-    let close = rest[2..].find("]]")? + start + 4;
+    // The target lies on one line. The label can go on in the same paragraph.
+    let paragraph = rest.split("\n\n").next().unwrap_or(rest);
+    let close = paragraph[2..].find("]]")? + start + 4;
     let inner_start = start + 2;
     let inner_empty = text[inner_start..close - 2].trim();
     if inner_empty.starts_with('@') {
@@ -446,6 +545,9 @@ fn parse_wiki(text: &str, start: usize, embed: bool) -> Option<LinkSpan> {
     }
     let inner = &text[inner_start..close - 2];
     let target_part = inner.split('|').next().unwrap_or(inner);
+    if target_part.contains('\n') {
+        return None;
+    }
     let target_trim = target_part.trim_start();
     let leading = target_part.len() - target_trim.len();
     let hash = target_trim.find('#');
@@ -517,9 +619,17 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
         let starts = line_starts(text);
         let front = front_matter(text);
         let lines: Vec<&str> = text.lines().collect();
+        let body = starts
+            .get(front.body_line())
+            .map_or(text.len(), |at| *at as usize);
+        let code = code_ranges(text, body);
         let mut declarations = Vec::new();
         let mut headings: Vec<(usize, String, u8)> = Vec::new();
         for (i, line) in lines.iter().enumerate().skip(front.body_line()) {
+            // A comment of a shell script is no heading.
+            if code.in_block(starts[i] as usize) {
+                continue;
+            }
             let trimmed = line.trim_start();
             let hashes = trimmed.chars().take_while(|c| *c == '#').count();
             if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
@@ -530,7 +640,10 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
             }
         }
         // Heading declarations with extents to the next same-or-higher heading.
-        let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        let mut places: BTreeMap<(Vec<String>, String), u32> = BTreeMap::new();
+        // The sections that hold the current one, from the outermost.
+        let mut open: Vec<(u8, String)> = Vec::new();
         for (idx, (line, heading, level)) in headings.iter().enumerate() {
             let next_line = headings[idx + 1..]
                 .iter()
@@ -539,24 +652,21 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 .unwrap_or(lines.len());
             let (start, _) = span_of_line(&starts, text, *line);
             let end = starts.get(next_line).copied().unwrap_or(text.len() as u32);
-            let ordinal = *seen
-                .entry(format!("{}:{}", slug(heading), level))
-                .and_modify(|n| *n += 1)
-                .or_insert(0);
-            let unique = if ordinal == 0 {
-                heading.clone()
-            } else {
-                format!("{heading} ({})", ordinal + 1)
-            };
-            let ancestors: Vec<String> = headings[..idx]
-                .iter()
-                .rev()
-                .take_while(|(_, _, l)| *l < *level)
-                // take_while from reverse stops at first lower; collect all enclosing by stack below
-                .map(|(_, h, _)| h.clone())
-                .collect();
-            let mut ancestors = ancestors;
-            ancestors.reverse();
+            open.retain(|(l, _)| l < level);
+            let ancestors: Vec<String> = open.iter().map(|(_, h)| h.clone()).collect();
+            open.push((*level, heading.clone()));
+            let place = places
+                .entry((ancestors.clone(), heading.clone()))
+                .or_default();
+            let ordinal = *place;
+            *place += 1;
+            // Each section of a note has its own name, and so its own symbol.
+            let mut unique = heading.clone();
+            let mut n = 1;
+            while !names.insert(clean_name(&unique)) {
+                n += 1;
+                unique = format!("{heading} ({n})");
+            }
             let (name_start, name_end) = {
                 let line_start = starts[*line];
                 let line_text = lines[*line];
@@ -587,6 +697,9 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
         }
         // Block anchors: a line ending with ^id.
         for (i, line) in lines.iter().enumerate().skip(front.body_line()) {
+            if code.in_block(starts[i] as usize) {
+                continue;
+            }
             if let Some(at) = line.rfind('^') {
                 let id = line[at + 1..].trim();
                 if !id.is_empty()
@@ -631,7 +744,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 });
             }
         }
-        let links = find_links(text);
+        let links = find_links(text, &code);
         let mut references = Vec::new();
         let mut native_links = Vec::new();
         // Front-matter tags are open symbols: each tag occurrence refers to a virtual symbol.
@@ -699,6 +812,9 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 None
             }
         }) {
+            if code.in_block(token_start) {
+                continue;
+            }
             let rest = &text[token_start..];
             let end_rel = rest
                 .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"'))
@@ -787,3 +903,53 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
 // Keep unused imports quiet when the pack is built alone.
 #[allow(dead_code)]
 fn _types(_: InputLoss, _: NativeSource, _: SourceAnchor) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text of the links that a note has.
+    fn links(text: &str) -> Vec<&str> {
+        find_links(text, &code_ranges(text, 0))
+            .iter()
+            .map(|l| &text[l.span.0 as usize..l.span.1 as usize])
+            .collect()
+    }
+
+    #[test]
+    fn a_link_in_a_code_block_is_code() {
+        assert_eq!(links("```\n[[a]]\n```\n[[b]]\n"), ["[[b]]"]);
+        assert_eq!(links("~~~md\n```\n[[a]]\n~~~\n[[b]]\n"), ["[[b]]"]);
+        // A longer fence holds a shorter one, and a fence with an info text closes nothing.
+        assert_eq!(
+            links("````\n```\n[[a]]\n```\n[[a]]\n````\n[[b]]"),
+            ["[[b]]"]
+        );
+        assert_eq!(links("```\n```py\n[[a]]\n```\n[[b]]"), ["[[b]]"]);
+        assert_eq!(links("> ```\n> [[a]]\n> ```\n\n[[b]]"), ["[[b]]"]);
+        assert_eq!(links("- ```\n  [[a]]\n  ```\n- [[b]]"), ["[[b]]"]);
+        assert_eq!(links("text\n\n    [[a]]\n\n    [[a]]\n\n[[b]]"), ["[[b]]"]);
+        assert_eq!(links("[[b]]\n\n```\n[[a]]"), ["[[b]]"]);
+    }
+
+    #[test]
+    fn an_indent_in_a_list_or_a_paragraph_is_no_code() {
+        assert_eq!(
+            links("- one\n\n    [[a]]\n    - [[b]]\n"),
+            ["[[a]]", "[[b]]"]
+        );
+        assert_eq!(links("1. one\n    [[a]]\n"), ["[[a]]"]);
+        assert_eq!(links("text\n    [[a]]\n"), ["[[a]]"]);
+        assert_eq!(links("- one\n\ntext\n\n    [[a]]\n"), [""; 0]);
+    }
+
+    #[test]
+    fn inline_code_ends_at_the_same_run_in_its_paragraph() {
+        assert_eq!(links("`[[a]]` [[b]]"), ["[[b]]"]);
+        assert_eq!(links("``x ` [[a]]`` [[b]]"), ["[[b]]"]);
+        assert_eq!(links("a stray ` here\n\n[[b]] and `x`"), ["[[b]]"]);
+        assert_eq!(links("\\`[[b]]`"), ["[[b]]"]);
+        assert_eq!(links("[[ -f x ]\n]] [[b]]"), ["[[b]]"]);
+        assert_eq!(links("[[b|two\nlines]]"), ["[[b|two\nlines]]"]);
+    }
+}

@@ -14,10 +14,13 @@ These values are independent.
 
 |Code|Meaning|
 |---|---|
-|`0`|The run completed with complete input and exact analysis.|
+|`0`|The run completed with exact analysis, and lost no input but unreadable notes.|
 |`1`|The run failed. This includes a strict run with lost input.|
 |`2`|The command line has a usage error.|
 |`3`|The run finished, but input was lost or analysis was bounded.|
+
+A note that is not valid UTF-8 is an exception. The run skips it with a warning and `input_complete` is
+false, but the exit code stays `0`. `--strict` still fails.
 
 ## File statuses
 

@@ -33,7 +33,8 @@ enum Command {
     /// Index a project and write a SCIP file.
     ///
     /// Exit codes: 0 when the run is complete; 3 when it finished with lost input or an inexact
-    /// analysis; 1 when it failed, also for `--strict` with lost input; 2 for a usage error.
+    /// analysis; 1 when it failed, also for `--strict` with lost input; 2 for a usage error. A note
+    /// that is not UTF-8 gives a warning and keeps the code 0.
     Index(Box<IndexArgs>),
     /// List the built-in language packs.
     Languages,
@@ -49,12 +50,11 @@ struct IndexArgs {
     /// The SCIP file to write.
     #[arg(long, short, default_value = "index.scip")]
     output: PathBuf,
-    /// Skip a file larger than this many bytes. The default is 1 MiB. In a vault, it is the
-    /// largest `note_max_bytes`.
+    /// Skip a file larger than this many bytes. The default is 1 MiB.
     #[arg(long)]
     max_file_bytes: Option<u64>,
-    /// Stop to accept files when the accepted files would exceed this many bytes.
-    /// The default is 32 MiB. In a vault, it is 4 GiB.
+    /// Stop to accept files of a language when its accepted files would exceed this many bytes.
+    /// Each language pack has its own total. The default is 32 MiB.
     #[arg(long)]
     max_total_bytes: Option<u64>,
     /// The package name of the symbols. Each language pack has a default.
