@@ -417,7 +417,7 @@ was in progress.
 | 3 | Partly: order can change an answer near the depth limit ([review](#step-3)) | `d0cd21f` + working tree uncommitted (kernel lane) | Cycle-aware query store (`crates/scippy-engine/src/store.rs`), type fixed-point without depth, central evaluator budget (`MAX_EVAL_DEPTH=256`, `MAX_EVAL_WORK=4_000_000`) with cached costs and limit clearing, no depth arguments in resolver/typing/values/references/order; public `FileFacts`/`Drafts` input contract, `ParsedFiles::from_facts`, and hand-written facts test (`tests/hand_facts.rs`); forward strings/embedded code represented as expression facts and names stored on refs. Tests: `cargo test --workspace` (engine 230 + memo_order 6 + hand_facts 1), `memo_order.rs` adapted from spike; reference comparison saved in `~/.local/state/scippy/step3/reference/` and `compare-vs-step2.json`. Versus Step 2: only `corpus/rich` has 14 references (10 net report counts) change between `receiver-unknown` and `member-not-found`, from forward-annotation facts and the larger budget; no resolved/ambiguous target changes. Pure alias cycle reason is now `cyclic` (`Reason::Cyclic`). Licence still open. |
 | 4 | Partly: needs rework before use ([review](#step-4)) | `d0cd21f` + working tree uncommitted | Built: `Snapshot` in `crates/scippy-model/src/canonical.rs`, `AnalysisResult::snapshot()`, `crates/scippy-scip`, `crates/scippy-store` (facts schema 1, identity copy, `bind_snapshot`) and the facade `crates/scippy`. The command line uses none of them: it still encodes the legacy result and publishes through `scippy-metalayer`. Tests: `crates/scippy-store/tests/identity.rs`, `crates/scippy-scip/tests/canonical.rs`, `crates/scippy/tests/`. They use keys that no real project gives, so they passed although the binder is wrong. Reproductions: `~/.local/state/scippy/step7/review-repros/step4/`. |
 | 5 | Partly: the two fixtures run, items 2, 3 and 5 to 8 are open ([review](#step-5)) | `d0cd21f` + working tree uncommitted | `crates/scippy/tests/{mixed,rust_pack}.rs`. Namespaces are a value and type split. Markdown links resolve in `crates/scippy-core/src/cross_links.rs`, after the kernel and not in it. No cost report was written: `packs/rust/RESOLUTION.md` lists the files only. |
-| 6 | Partly: Python is in use, Rust and Notes give wrong targets ([review](#step-6)) | `d0cd21f` + working tree uncommitted | Packs `packs/{python,rust,notes}` and `languages/{python,rust,notes}`, all in the registry of the command line. Reference compare `~/.local/state/scippy/step6/compare-vs-step1.json`: `fixtures/cli/export` and `query` differ because Notes claims `.md` files again, and `latin1.md` is a recorded loss (exit 3). Reproductions: `~/.local/state/scippy/step7/review-repros/{rust,notes}/`. |
+| 6 | Partly: Python and Rust are in use, Notes has gaps ([review](#step-6)) | `d0cd21f` + working tree uncommitted | Packs `packs/{python,rust,notes}` and `languages/{python,rust,notes}`, all in the registry of the command line. Reference compare `~/.local/state/scippy/step6/compare-vs-step1.json`: `fixtures/cli/export` and `query` differ because Notes claims `.md` files again, and `latin1.md` is a recorded loss (exit 3). Reproductions: `~/.local/state/scippy/step7/review-repros/{rust,notes}/`. |
 | 7 | Done | `d0cd21f` + working tree uncommitted | Binary `~/.local/state/scippy/step7/bin/scippy` (SHA-256 `a47b2088…`). All scores of the six corpora equal step 1 (94.0814% strict recall, 97.9963% strict precision). SCIP is byte-identical for five; stdlib differs because its step 1 answer was random. pydantic-ai takes 13.4 s and 302 MB (step 1: 13.6 s, 449 MB). Fresh index of this repository 7.2 s, after an edit 4.5 s: no incremental index now. Reference compare: 4 of 48 cases differ, see the log. Consumer smoke passes with no difference. Results in `scripts/oracle/RESULTS.md` (Run 2026-12-25, step 7), artifacts in `~/.local/state/scippy/step7/`. Full gate `devenv shell -- testee verify`: GREEN, 4 of 4 checks, 777 tests passed and 3 slow ones skipped (run `20261226T010758Z-302a0a89c405`). After it, only this entry and its log line changed. |
 
 ## Review of steps 1 to 6
@@ -492,9 +492,9 @@ Do not use `scippy-store` or the facade `scippy` with real annotations.
 - Fixed: a crate with `src/lib.rs` and `src/main.rs`, or the notes `x.md` and `x.md.md`, could stop the
   whole run with a symbol collision.
 - Fixed: a heading or block on the first line of a note was lost.
-- **Rust gives wrong targets** for names that a pattern, a closure or a type parameter binds, for the
-  parts of `X::name`, for methods and for inline modules. A workspace gets no links between files. In a
-  sample of 131 references 117 had the one right target. `packs/rust/RESOLUTION.md` has the list.
+- Fixed: Rust gave wrong targets for names that a pattern, a closure or a type parameter binds, for the
+  parts of `X::name`, for methods and for inline modules, and a workspace got no links between files.
+  `packs/rust/RESOLUTION.md` has the rules, what stays missing, and the comparison with `rust-analyzer`.
 - Fixed: the links of notes were not in the SCIP file. A link that left the project reached a file of
   the same name in it, a repeated heading resolved to the first one, a line of code could resolve to a
   parameter, and links and headings in code blocks counted.
@@ -626,3 +626,14 @@ one capture into named spans, extension scopes, and the `Semantics` hooks with p
   Python files) takes 96 s and 807 MB, of which Python takes 64 s. The SCIP files of `rich`, `scrapy`,
   `celery` and `mypy` do not change, and the consumer smoke check has no difference.
   The full gate is green (run `20261226T030546Z-f8ce9e325b73`); after it only this entry changed.
+- 2026-12-25: Rust links. The engine has a second lookup, for languages whose modules form a tree that the
+  code declares (`crates/scippy-engine/src/modules.rs`, `packages.rs`). A pack turns it on with a `[modules]`
+  table; Python does not use it. The Rust pack now covers modules, `use` trees, paths, crates of a workspace,
+  patterns, generic parameters, and the parts of a type. Against `rust-analyzer` the right links go from 37% to
+  84% in this repository and the wrong ones from 1.5% to 1 link; three crates that were not used for the work
+  give 76% to 83% right. What is missing is mostly `value.member`, which needs type inference. All 782 crates of
+  a local cargo registry index with no crash and no symbol collision, except that the five versions of
+  `windows-sys` (30 MB each) were stopped after 60 s; one of them then ran to the end in 70 s (29 s before).
+  This repository takes 7 s (4.3 s before). The SCIP files of `rich`, `scrapy`, `celery` and `mypy` do not
+  change. Tools and results: `~/.local/state/scippy/rust-links/`. Next: the deleted tests of the `metalayer`
+  commands, then the annotation store ([step 4](#step-4)).

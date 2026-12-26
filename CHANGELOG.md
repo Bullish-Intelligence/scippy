@@ -20,7 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - The path of a source file in the text of a note is a reference to the file, the line or the declaration: `src/app.py`, `src/app.py:12` or `src/app.py::Class.method`.
-- A Rust pack and a Notes pack (every `.md` file). Both are early. `docs/plan.md` lists their known defects.
+- A Rust pack. It follows modules, `use`, paths, patterns and generic parameters, links the crates of a workspace through `Cargo.toml`, and links the parts of a type that code reaches through the type or `self`. It does no type inference. `packs/rust/RESOLUTION.md` lists what it resolves and how it compares with `rust-analyzer`.
+- A Notes pack (every `.md` file). It is early. `docs/plan.md` lists its known defects.
+- For packs: a `[modules]` table turns on lookup in a tree of modules, and `(#adjacent? @a @b)` in a query keeps a match only when nothing but whitespace stands between two captures. `NativeDeclaration::local` and `NativeDocument::named_scopes` are new fields of the native contract.
 - The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. They are not ready for use, and the command line does not use them.
 
 ### Fixed

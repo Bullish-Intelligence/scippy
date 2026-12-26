@@ -23,16 +23,18 @@ The working rules of the design are:
 
 ## Current language support
 
-Three packs are built in. Python is the one to rely on. The Rust and Notes packs are early:
-[docs/plan.md](docs/plan.md#review-of-steps-1-to-6) lists where they give wrong or no answers.
+Three packs are built in. Python is the most complete one. The Notes pack is early:
+[docs/plan.md](docs/plan.md#review-of-steps-1-to-6) lists where it gives no answers.
 
 **Python** has its data in `packs/python`: a table and tree-sitter queries, embedded as one folder. It reads `pyproject.toml`, resolves
 absolute and relative Python imports across files, understands classes, inheritance, written types,
 members and standard-library builtin stubs, and repairs the Python 3.14 syntax that the grammar
 does not parse.
 
-**Rust** (`packs/rust`) links functions, structs, parameters and `let` names in one crate, by name
-only. **Notes** (`languages/notes`) reads every `.md` file: headings, block anchors, front matter,
+**Rust** (`packs/rust`) links names, paths and imports across the modules and crates of a workspace,
+and the fields and methods that code reaches through a type or `self`. It does no type inference, so
+`value.method()` has no link. [RESOLUTION.md](packs/rust/RESOLUTION.md) has the list and the measured
+accuracy. **Notes** (`languages/notes`) reads every `.md` file: headings, block anchors, front matter,
 wikilinks and Markdown links, also to code. The legacy Stack Graphs Python pack, the TypeScript
 pack and the Loci notes pack have been removed.
 

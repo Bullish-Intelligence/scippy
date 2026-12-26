@@ -12,9 +12,13 @@ standard-library builtin stubs. Its data is the folder `packs/python`.
 
 ## Rust
 
-The Rust pack is early. It reads `.rs` files and links functions, structs, parameters and `let`
-names in one crate, by name only. It does not read `Cargo.toml`, so it does not link the crates of
-a workspace. Some names link to a wrong target.
+The Rust pack reads `.rs` files and `Cargo.toml`. It follows modules, `use`, paths, generic parameters
+and patterns, and it links the crates of a workspace to each other. It links fields, variants, methods
+and constants that code reaches through a type or through `self`.
+
+It does no type inference, so a field or a method of any other value, as in `value.name`, has no link.
+The names of macros and the items that a macro makes have none either. A name that the pack cannot place
+has no target. `packs/rust/RESOLUTION.md` has the full list and the measured accuracy.
 
 ## Notes
 

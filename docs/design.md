@@ -157,6 +157,8 @@ Scippy adds a small set of its own captures for what no ecosystem file covers:
 Rules:
 
 - An unknown capture name is a load error.
+- `(#adjacent? @a @b)` is the one predicate of the engine: only whitespace stands between the two
+  captures. An anchor of a query skips punctuation without a word, and this predicate does not.
 - An unknown predicate or directive is a load error. Today the query wrapper
   ignores predicates it does not know, so such a pattern would match too much.
 - Existing `locals.scm` files of editors are not a base. They are written for
