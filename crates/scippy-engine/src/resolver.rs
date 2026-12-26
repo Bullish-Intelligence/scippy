@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use crate::facts::{Binding, FileFacts, LocalDef, Reach, ScopeId};
 use scippy_model::Candidates;
 
-use crate::inventory::FileId;
+use crate::inventory::{FileId, Inventory};
+use crate::modules::Tree;
 use crate::order::{Ancestor, Failure};
 use crate::outcome::{DefId, Entity, Outcome, Outside, Reason, Route, Site, Target};
 use crate::pack::Pack;
@@ -48,6 +49,12 @@ impl Answer {
 pub(crate) enum QueryKey {
     TopMember(FileId, String, u8),
     Order(DefId),
+    /// What an import brings, in a namespace.
+    Item(DefId, u8),
+    /// The name that the star imports of a scope bring. The last value limits the star imports.
+    Star(FileId, ScopeId, String, u8, bool),
+    /// What the star import at a place of the list of a file names.
+    StarTarget(FileId, usize, bool),
 }
 
 #[derive(Clone)]
@@ -59,6 +66,9 @@ pub(crate) enum QueryValue {
 pub(crate) struct Resolver<'a> {
     pub(crate) pack: &'a Pack,
     files: &'a [ParsedFile],
+    inventory: &'a Inventory,
+    /// The module tree, for a pack with one.
+    tree: Tree,
     paths: Option<Paths<'a>>,
     pub(crate) types: RefCell<crate::typing::TypeMemo>,
     pub(crate) queries: QueryStore<QueryKey, QueryValue>,
@@ -66,13 +76,31 @@ pub(crate) struct Resolver<'a> {
 
 impl<'a> Resolver<'a> {
     pub fn new(parsed: &'a ParsedFiles<'a>) -> Self {
-        Self {
+        let mut resolver = Self {
             pack: parsed.inventory().pack(),
             files: &parsed.files,
+            inventory: parsed.inventory(),
+            tree: Tree::default(),
             paths: Paths::new(parsed.inventory()),
             types: RefCell::default(),
             queries: QueryStore::new(),
+        };
+        if let Some(table) = &resolver.pack.modules {
+            resolver.tree = Tree::build(&resolver, table);
         }
+        resolver
+    }
+
+    pub(crate) fn inventory(&self) -> &'a Inventory {
+        self.inventory
+    }
+
+    pub(crate) fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    pub(crate) fn path_of(&self, file: FileId) -> &'a str {
+        self.inventory.file(file).path().as_str()
     }
 
     pub(crate) fn limit_hit(&self) -> bool {
@@ -366,7 +394,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn entity_of(&self, id: DefId) -> Entity {
+    pub(crate) fn entity_of(&self, id: DefId) -> Entity {
         let site = Site {
             id,
             scope: self.def(id).scope,
@@ -442,7 +470,7 @@ impl<'a> Resolver<'a> {
 
 /// What the bindings of a name reached.
 #[derive(Default)]
-struct Reached {
+pub(crate) struct Reached {
     sites: Vec<DefId>,
     modules: Vec<FileId>,
     /// Every outside target is also a failure, as the reason that it counts as.
@@ -450,13 +478,13 @@ struct Reached {
     failures: Vec<Reason>,
 }
 
-enum Settled {
+pub(crate) enum Settled {
     Answer(Outcome),
     Failed(Reason),
 }
 
 impl Reached {
-    fn add(&mut self, outcome: Outcome) {
+    pub(crate) fn add(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Resolved(Target::Entity(entity)) => {
                 self.sites.extend_from_slice(entity.sites())
@@ -475,7 +503,7 @@ impl Reached {
         }
     }
 
-    fn settle(mut self, resolver: &Resolver<'_>) -> Settled {
+    pub(crate) fn settle(mut self, resolver: &Resolver<'_>) -> Settled {
         self.modules.sort();
         self.modules.dedup();
         let entities = resolver.entities(&self.sites);

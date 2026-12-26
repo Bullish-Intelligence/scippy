@@ -147,11 +147,13 @@ impl PreparedPack for Prepared {
         let mut out = NativeOutput::default();
         for source in input.sources {
             out.documents.push(NativeDocument {
+                named_scopes: Vec::new(),
                 path: source.path.clone(),
                 stub: false,
                 module: true,
                 outline: None,
                 declarations: vec![NativeDeclaration {
+                    local: None,
                     span: (0, 4),
                     name: "head".into(),
                     kind: DeclKind::Section,

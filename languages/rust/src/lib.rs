@@ -1,14 +1,16 @@
 //! The Rust language pack, tier 1: data in `packs/rust` and the project model glue.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use scippy_core::{
     DeclKind, Descriptor, Engine, EngineLanguage, ExternalIdentity, Identity, LanguagePack,
     Manifest, NativeAnalysis, NativeInput, NativeOutput, Package, PrepareError, PreparedPack,
-    ProjectModel, ProjectRelativePath, Reach, RootMode, Scope, SymbolKind, analyze_with_engine,
+    ProjectFile, ProjectModel, ProjectRelativePath, Reach, RootMode, Scope, SymbolKind,
+    analyze_with_engine,
 };
-use scippy_engine::{Grammar, Grammars, Pack, PackSource};
+use scippy_engine::{Claim, Grammar, Grammars, Pack, PackSource};
 
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/pack_embedded.rs"));
@@ -66,21 +68,30 @@ impl NativeAnalysis for RustPack {
     fn project_model(
         &self,
         _: &Path,
-        _: &[ProjectRelativePath],
+        files: &[ProjectRelativePath],
         _: &[Manifest],
     ) -> Box<dyn ProjectModel> {
-        Box::new(Model)
+        Box::new(Model {
+            files: files.iter().map(|f| module_path(f).to_owned()).collect(),
+        })
     }
 }
 
-struct Model;
+struct Model {
+    /// The paths of the modules that have a file, without the ending.
+    files: HashSet<String>,
+}
 
 /// The whole path of the file. Two files never share a module path: a crate can have both
 /// `src/lib.rs` and `src/main.rs`, and a symbol that two files declare stops the index.
-fn module_descriptors(path: &ProjectRelativePath) -> Vec<Descriptor> {
+fn module_path(path: &ProjectRelativePath) -> &str {
     let p = path.as_str();
-    let p = p.strip_suffix(".rs").unwrap_or(p);
-    p.split('/')
+    p.strip_suffix(".rs").unwrap_or(p)
+}
+
+fn module_descriptors(path: &ProjectRelativePath) -> Vec<Descriptor> {
+    module_path(path)
+        .split('/')
         .map(|s| Descriptor::Namespace(s.to_owned()))
         .collect()
 }
@@ -89,9 +100,31 @@ fn symbol_kind(kind: DeclKind) -> SymbolKind {
     match kind {
         DeclKind::Function => SymbolKind::Function,
         DeclKind::Class => SymbolKind::Class,
+        DeclKind::Enum => SymbolKind::Enum,
+        DeclKind::Interface => SymbolKind::Interface,
+        DeclKind::TypeAlias => SymbolKind::TypeAlias,
+        DeclKind::TypeParameter => SymbolKind::TypeParameter,
+        DeclKind::Field => SymbolKind::Field,
+        DeclKind::Namespace => SymbolKind::Namespace,
         DeclKind::Parameter => SymbolKind::Parameter,
         DeclKind::Module => SymbolKind::Module,
         _ => SymbolKind::Variable,
+    }
+}
+
+fn descriptor(declaration: &Scope) -> Descriptor {
+    let name = declaration.name.clone();
+    match declaration.kind {
+        DeclKind::Function => Descriptor::Method {
+            name,
+            disambiguator: String::new(),
+        },
+        DeclKind::Class | DeclKind::Enum | DeclKind::Interface | DeclKind::TypeAlias => {
+            Descriptor::Type(name)
+        }
+        DeclKind::Namespace => Descriptor::Namespace(name),
+        DeclKind::Parameter | DeclKind::TypeParameter => Descriptor::Parameter(name),
+        _ => Descriptor::Term(name),
     }
 }
 
@@ -117,24 +150,21 @@ impl ProjectModel for Model {
         _: &[Scope],
     ) -> Identity {
         let mut descriptors = module_descriptors(path);
-        let local = scopes.iter().any(|s| s.kind == DeclKind::Function);
-        for s in scopes {
-            descriptors.push(Descriptor::Method {
-                name: s.name.clone(),
-                disambiguator: String::new(),
-            });
+        let mut module = module_path(path).to_owned();
+        for scope in scopes.iter().chain([declaration]) {
+            let mut one = descriptor(scope);
+            if scope.kind == DeclKind::Namespace {
+                module = format!("{module}/{}", scope.name);
+                // A module in this file and a module with its own file can have one path, when a
+                // build uses only one of them. They are two symbols.
+                if self.files.contains(&module) {
+                    one = Descriptor::Type(scope.name.clone());
+                }
+            }
+            descriptors.push(one);
         }
-        descriptors.push(match declaration.kind {
-            DeclKind::Function => Descriptor::Method {
-                name: declaration.name.clone(),
-                disambiguator: String::new(),
-            },
-            DeclKind::Class => Descriptor::Type(declaration.name.clone()),
-            DeclKind::Parameter => Descriptor::Parameter(declaration.name.clone()),
-            _ => Descriptor::Term(declaration.name.clone()),
-        });
         Identity {
-            reach: if local {
+            reach: if scopes.iter().any(|s| s.kind == DeclKind::Function) {
                 Reach::Document
             } else {
                 Reach::Global
@@ -154,6 +184,15 @@ struct Prepared(Arc<Pack>);
 impl PreparedPack for Prepared {
     fn analyze(&self, input: &NativeInput) -> NativeOutput {
         analyze_with_engine(&self.0, self, input)
+    }
+
+    /// Every `Cargo.toml` that the engine claims: they name the crates that the code can use.
+    fn manifest_files(&self, files: &[ProjectFile]) -> Vec<ProjectRelativePath> {
+        files
+            .iter()
+            .filter(|f| self.0.claims(&f.path) == Some(Claim::Manifest))
+            .map(|f| f.path.clone())
+            .collect()
     }
 }
 

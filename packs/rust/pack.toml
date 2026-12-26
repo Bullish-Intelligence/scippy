@@ -1,12 +1,12 @@
-# The Rust pack, tier 1. It resolves functions, structs, lets, parameters, `use a::b` and
-# `use crate::a::b` without type inference.
+# The Rust pack, tier 1: the table. The queries are in the `.scm` files of this folder.
+# `RESOLUTION.md` says what the pack resolves. It does no type inference.
 [pack]
 id = "rust"
 grammar = "rust"
 tier = 1
 extensions = [".rs"]
 skip_dirs = [".git", "target"]
-queries = ["declarations.scm", "scopes.scm"]
+queries = ["declarations.scm", "paths.scm", "scopes.scm"]
 
 [grammars.rust]
 symbol = "rust"
@@ -20,6 +20,35 @@ variable = "term"
 [namespaces]
 split_types = true
 
+# The nodes through which a pattern binds names. The type or the variant that a pattern tests is
+# no binding, and neither is a constant: by convention, only a constant or a variant starts with an
+# uppercase letter.
+[targets]
+containers = [
+    "tuple_pattern", "tuple_struct_pattern", "struct_pattern", "field_pattern", "slice_pattern",
+    "ref_pattern", "reference_pattern", "mut_pattern", "captured_pattern", "or_pattern",
+]
+leaf = "identifier"
+other_leaves = ["shorthand_field_identifier"]
+skip = ["type"]
+uppercase_is_constant = true
+
+# `use a::{b, c::{self, d as e}, f::*};`
+[import-tree]
+path = "scoped_identifier"
+list = "use_list"
+group = "scoped_use_list"
+rename = "use_as_clause"
+glob = "use_wildcard"
+
+# The words of a path, and the files whose modules lie beside them.
+[modules]
+root = "crate"
+current = "self"
+parent = "super"
+own_type = "Self"
+beside = ["mod.rs", "lib.rs", "main.rs", "build.rs"]
+
 [paths]
 separator = "::"
 climb = "^"
@@ -27,7 +56,28 @@ templates = ["{path}.rs", "{path}/mod.rs"]
 package_file = "mod.rs"
 steps = ["external", "roots"]
 implicit_roots = ["src"]
-external = ["std", "core", "alloc"]
+external = ["std", "core", "alloc", "proc_macro", "test"]
+
+# A crate can use its own library and the crates that its manifest names. A dependency with a
+# folder is a crate of the project.
+[[paths.manifests]]
+file = "Cargo.toml"
+
+[paths.manifests.packages]
+name = ["lib.name", "package.name"]
+entry = "lib.path"
+default_entry = "src/lib.rs"
+dependencies = [
+    "dependencies",
+    "dev-dependencies",
+    "build-dependencies",
+    "target.*.dependencies",
+    "target.*.dev-dependencies",
+    "target.*.build-dependencies",
+]
+shared = "workspace.dependencies"
+folder = "path"
+is_shared = "workspace"
 
 [types]
 class_order = "c3"

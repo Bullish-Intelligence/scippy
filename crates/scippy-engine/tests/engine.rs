@@ -297,6 +297,7 @@ mod packs {
             "((module) @scope (#surprise? @scope \"x\"))",
             "((module) @scope (#surprise! scope.members \"true\"))",
             "((module) @scope (#is? local.scope))",
+            "((module) @scope (#adjacent? @scope))",
         ] {
             let error = extra_query(extra)
                 .err()

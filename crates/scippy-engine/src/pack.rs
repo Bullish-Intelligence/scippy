@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::capture::{Rule, rules_of};
 use crate::syntax::{Grammar, Query};
-use crate::tables::{PathTable, TableError, Targets, TypeTable};
+use crate::tables::{ImportTree, ModuleTable, PathTable, TableError, Targets, TypeTable};
 
 /// The grammars that a caller offers to the packs, by name.
 #[derive(Clone, Default)]
@@ -119,6 +119,9 @@ struct RawPack {
     namespaces: RawNamespaces,
     paths: Option<crate::tables::RawPaths>,
     targets: Option<crate::tables::RawTargets>,
+    #[serde(rename = "import-tree")]
+    import_tree: Option<ImportTree>,
+    modules: Option<ModuleTable>,
 }
 
 #[derive(Deserialize)]
@@ -231,6 +234,9 @@ pub struct Pack {
     pub(crate) split_types: bool,
     pub(crate) paths: Option<PathTable>,
     pub(crate) targets: Option<Targets>,
+    pub(crate) import_tree: Option<ImportTree>,
+    /// The modules of the language form a tree that the code declares. A path walks that tree.
+    pub(crate) modules: Option<ModuleTable>,
 }
 
 impl Pack {
@@ -275,6 +281,8 @@ impl Pack {
             split_types: raw.namespaces.split_types,
             paths,
             targets,
+            import_tree: raw.import_tree,
+            modules: raw.modules,
         };
         pack.check_fit()?;
         Ok(pack)
@@ -320,7 +328,11 @@ impl Pack {
         let imports = self.rules().any(|r| {
             matches!(
                 r,
-                Rule::Import(_) | Rule::Glob { .. } | Rule::PathSegment { .. }
+                Rule::Import(_)
+                    | Rule::Glob { .. }
+                    | Rule::PathSegment { .. }
+                    | Rule::ImportTree(_)
+                    | Rule::ModuleFile { .. }
             )
         });
         if imports && self.paths.is_none() {
@@ -331,6 +343,22 @@ impl Pack {
         if self.targets.is_none() && self.rules().any(|r| matches!(r, Rule::Binds(_))) {
             return Err(PackError::Mismatch(
                 "the queries bind targets, and the pack has no [targets]",
+            ));
+        }
+        if self.import_tree.is_none() && self.rules().any(|r| matches!(r, Rule::ImportTree(_))) {
+            return Err(PackError::Mismatch(
+                "the queries import trees of paths, and the pack has no [import-tree]",
+            ));
+        }
+        let of_modules = |r: &Rule| {
+            matches!(
+                r,
+                Rule::Scoped(_) | Rule::ModuleFile { .. } | Rule::Extension { .. }
+            )
+        };
+        if self.modules.is_none() && self.rules().any(of_modules) {
+            return Err(PackError::Mismatch(
+                "the queries walk a tree of modules, and the pack has no [modules]",
             ));
         }
         let packing = self

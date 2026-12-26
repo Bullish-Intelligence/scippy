@@ -10,8 +10,9 @@ use scippy_model::DeclKind;
 use crate::binding_order::order_bindings;
 use crate::exports::export_list;
 use crate::facts::{
-    BaseSite, Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach,
-    Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, TypeParam, Written,
+    ANY, BaseSite, Binding, Decl, Def, Expr, Extension, FIELDS, FileFacts, Glob, Import, Index,
+    LocalDef, Narrow, Reach, Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, TYPES, TypeParam,
+    VALUES, Written,
 };
 use crate::span::{Span, containing, disjoint};
 use crate::syntax::{DigestSpans, Tree};
@@ -43,6 +44,11 @@ pub struct Drafts {
     /// Code in these spans runs later than its place in the text says.
     pub deferred: Vec<Span>,
     pub exports: Vec<ExportDraft>,
+    /// The names of modules with their own file, and the path that the code gives the file.
+    pub module_files: Vec<(Span, Option<String>)>,
+    pub extensions: Vec<Extension>,
+    /// The extents of the declarations and the imports that are visible outside their module.
+    pub public: Vec<Span>,
 }
 
 pub struct ScopeDraft {
@@ -52,6 +58,16 @@ pub struct ScopeDraft {
     pub members: bool,
     pub in_order: bool,
     pub deferred: bool,
+    pub qualified: bool,
+    pub isolated: bool,
+    pub hides_locals: bool,
+}
+
+/// The part of its scope in which a name is visible, when it is not the whole scope.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VisibleRange {
+    pub from: Option<u32>,
+    pub until: Option<u32>,
 }
 
 /// A part of an assignment to the list of exported names.
@@ -71,6 +87,9 @@ pub struct DefDraft {
     pub owner: Option<Span>,
     pub hidden_in_head: bool,
     pub written: Written,
+    pub range: VisibleRange,
+    /// The namespace, when it is not the one of the kind.
+    pub namespace: Option<u8>,
 }
 
 pub struct ImportDraft {
@@ -97,7 +116,7 @@ pub fn assemble_drafts(text: &str, drafts: Drafts) -> FileFacts {
 
 fn assemble_parts(
     text: &str,
-    drafts: Drafts,
+    mut drafts: Drafts,
     tree: Option<&Tree>,
     separate_types: bool,
 ) -> FileFacts {
@@ -111,6 +130,22 @@ fn assemble_parts(
     .partition(|d| d.owner.is_some());
     let mut defs = declared(&scopes, text, plain, separate_types);
     defs.extend(drafts.imports.iter().map(|i| imported(&scopes, text, i)));
+    // One pattern reads the name, and another one the path that the code gives.
+    drafts
+        .module_files
+        .sort_by_key(|(name, path)| (*name, path.is_none()));
+    drafts.module_files.dedup_by_key(|(name, _)| *name);
+    let files = drafts.module_files.iter();
+    defs.extend(files.map(|(name, path)| module_file(&scopes, text, *name, path)));
+    if !drafts.public.is_empty() {
+        let public: HashSet<Span> = drafts.public.iter().copied().collect();
+        for def in &mut defs {
+            def.public = public.contains(&def.extent) || public.contains(&def.name_span);
+        }
+        for glob in &mut drafts.globs {
+            glob.public = public.contains(&glob.whole);
+        }
+    }
     for at in &drafts.unbind {
         let (name, here) = (slice(text, *at), scopes.at(at.start));
         defs.retain(|d| {
@@ -126,9 +161,27 @@ fn assemble_parts(
         digest(tree, text, &mut defs);
     }
     let imported_paths = imported_paths(&drafts.refs, &drafts.imports);
-    let refs = references(text, drafts.refs, &drafts.ignore, &defs, &drafts.imports);
+    let refs = references(
+        text,
+        drafts.refs,
+        &drafts.ignore,
+        &defs,
+        &drafts.imports,
+        &drafts.module_files,
+    );
     let mut index = index_of(&scopes, &defs, &refs);
     index.bases = base_sites(&defs, &drafts.exprs);
+    for (i, glob) in drafts.globs.iter().enumerate() {
+        let scope = scopes.enclosing(glob.whole);
+        index.globs_in.entry(scope).or_default().push(i);
+    }
+    for (i, extension) in drafts.extensions.iter().enumerate() {
+        for span in [extension.whole, extension.body] {
+            if let Some(scope) = index.scope_by_span.get(&span) {
+                index.extension_of.insert(*scope, i);
+            }
+        }
+    }
     FileFacts {
         scopes,
         defs,
@@ -140,6 +193,7 @@ fn assemble_parts(
         loops: disjoint(&drafts.loops),
         deferred: disjoint(&drafts.deferred),
         exports: export_list(text, &drafts.exports),
+        extensions: drafts.extensions,
         imported_paths,
         syntax_error: tree.is_some_and(Tree::has_error),
         index,
@@ -162,6 +216,9 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
         members: false,
         in_order: false,
         deferred: false,
+        qualified: false,
+        isolated: false,
+        hides_locals: false,
     });
     drafts.sort_by_key(|s| (s.span.start, std::cmp::Reverse(s.span.end)));
     drafts.dedup_by(|b, a| {
@@ -172,6 +229,9 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
             a.members |= b.members;
             a.in_order |= b.in_order;
             a.deferred |= b.deferred;
+            a.qualified |= b.qualified;
+            a.isolated |= b.isolated;
+            a.hides_locals |= b.hides_locals;
         }
         same
     });
@@ -192,6 +252,9 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
             members: d.members,
             in_order: d.in_order,
             deferred: d.deferred,
+            qualified: d.qualified,
+            isolated: d.isolated,
+            hides_locals: d.hides_locals,
         });
         open.push(i);
     }
@@ -239,6 +302,10 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     into.visible = into.visible.or(other.visible);
     into.owner = into.owner.or(other.owner);
     into.hidden_in_head |= other.hidden_in_head;
+    // Of several places after which the name is visible, the first one counts.
+    into.range.from = into.range.from.into_iter().chain(other.range.from).min();
+    into.range.until = into.range.until.or(other.range.until);
+    into.namespace = into.namespace.or(other.namespace);
     let (a, b) = (&mut into.written, other.written);
     a.ty = a.ty.or(b.ty);
     a.iter = a.iter.or(b.iter);
@@ -266,33 +333,42 @@ fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>, separate_types: 
         .into_iter()
         .map(|d| {
             let scope = scopes.enclosing(d.extent);
-            let visible = d.visible.unwrap_or(scopes.get(scope).visible());
-            let reach = Reach::Lexical {
-                visible,
-                explicit: d.visible.is_some(),
-                from: visible.start,
-                repeat: None,
-            };
-            let namespace = if separate_types && type_kind(d.kind) {
-                1
+            let mut visible = d.visible.unwrap_or(scopes.get(scope).visible());
+            visible.start = visible.start.max(d.range.from.unwrap_or(0));
+            visible.end = visible.end.min(d.range.until.unwrap_or(u32::MAX));
+            let ranged = d.range.from.is_some() || d.range.until.is_some();
+            let explicit = d.visible.is_some() || ranged;
+            let reach = if scopes.get(scope).qualified && !explicit {
+                Reach::Member
             } else {
-                0
+                Reach::Lexical {
+                    visible,
+                    explicit,
+                    from: visible.start,
+                    repeat: None,
+                }
+            };
+            let namespace = match d.kind {
+                _ if !separate_types => VALUES,
+                kind => d.namespace.unwrap_or(namespace_of(kind)),
             };
             def_of(text, d, scope, reach, namespace)
         })
         .collect()
 }
 
-fn type_kind(kind: DeclKind) -> bool {
-    matches!(
-        kind,
+/// The namespace of the names of a kind, in a language that keeps types and values apart.
+fn namespace_of(kind: DeclKind) -> u8 {
+    match kind {
         DeclKind::Class
-            | DeclKind::Interface
-            | DeclKind::Enum
-            | DeclKind::TypeAlias
-            | DeclKind::TypeParameter
-            | DeclKind::Namespace
-    )
+        | DeclKind::Interface
+        | DeclKind::Enum
+        | DeclKind::TypeAlias
+        | DeclKind::TypeParameter
+        | DeclKind::Namespace => TYPES,
+        DeclKind::Field => FIELDS,
+        _ => VALUES,
+    }
 }
 
 fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) -> Def {
@@ -302,6 +378,7 @@ fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) 
         extent: d.extent,
         scope,
         namespace,
+        public: false,
         reach,
         binding: Binding::Declared(Decl {
             kind: d.kind,
@@ -333,7 +410,7 @@ fn members_of_receivers(
         .filter_map(|d| {
             let owner = d.owner?;
             let class = receiver_class(scopes, &by_name, slice(text, owner), owner)?;
-            Some(def_of(text, d, class, Reach::Member, 0))
+            Some(def_of(text, d, class, Reach::Member, VALUES))
         })
         .collect()
 }
@@ -374,17 +451,38 @@ fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
         name_span: draft.name_span,
         extent: draft.whole,
         scope,
-        namespace: 2,
-        reach: Reach::Lexical {
-            visible: scopes.get(scope).visible(),
-            explicit: false,
-            from: scopes.get(scope).visible().start,
-            repeat: None,
-        },
+        namespace: ANY,
+        public: false,
+        reach: whole_scope(scopes, scope),
         binding: Binding::Imported(Import {
             module: draft.module.clone(),
             item: draft.item.map(|s| slice(text, s).to_owned()),
         }),
+    }
+}
+
+/// A name that every part of its scope sees.
+fn whole_scope(scopes: &Scopes, scope: ScopeId) -> Reach {
+    let visible = scopes.get(scope).visible();
+    Reach::Lexical {
+        visible,
+        explicit: false,
+        from: visible.start,
+        repeat: None,
+    }
+}
+
+fn module_file(scopes: &Scopes, text: &str, name: Span, path: &Option<String>) -> Def {
+    let scope = scopes.enclosing(name);
+    Def {
+        name: slice(text, name).to_owned(),
+        name_span: name,
+        extent: name,
+        scope,
+        namespace: TYPES,
+        public: false,
+        reach: whole_scope(scopes, scope),
+        binding: Binding::ModuleFile { path: path.clone() },
     }
 }
 
@@ -461,7 +559,7 @@ fn slice(text: &str, span: Span) -> &str {
 /// each import.
 fn imported_paths(refs: &[Ref], imports: &[ImportDraft]) -> HashSet<String> {
     let prefixes = refs.iter().filter_map(|r| match &r.kind {
-        RefKind::PathSegment { prefix } => Some(prefix.clone()),
+        RefKind::PathSegment { prefix, .. } => Some(prefix.clone()),
         _ => None,
     });
     prefixes
@@ -478,6 +576,7 @@ fn references(
     ignore: &[Span],
     defs: &[Def],
     imports: &[ImportDraft],
+    module_files: &[(Span, Option<String>)],
 ) -> Vec<Ref> {
     let sites: HashMap<Span, LocalDef> = defs
         .iter()
@@ -487,6 +586,11 @@ fn references(
     let import_refs: HashMap<Span, LocalDef> = imports
         .iter()
         .filter_map(|i| Some((i.item.unwrap_or(i.name_span), *sites.get(&i.name_span)?)))
+        .chain(
+            module_files
+                .iter()
+                .filter_map(|(name, _)| Some((*name, *sites.get(name)?))),
+        )
         .collect();
     let ignored = disjoint(ignore);
     let mut refs: Vec<Ref> = drafts
@@ -506,7 +610,7 @@ fn references(
     refs.extend(import_refs.into_iter().map(|(span, binding)| Ref {
         span,
         name: slice(text, span).to_owned(),
-        namespace: 2,
+        namespace: ANY,
         kind: RefKind::ImportName { binding },
     }));
     refs.sort_by_key(|r| r.span);
@@ -535,6 +639,12 @@ fn index_of(scopes: &Scopes, defs: &[Def], refs: &[Ref]) -> Index {
     }
     for (i, s) in scopes.0.iter().enumerate() {
         index.scope_by_span.insert(s.span, ScopeId(i as u32));
+    }
+    for (i, d) in defs.iter().enumerate() {
+        let body = d.decl().and_then(|decl| decl.body);
+        if let Some(scope) = body.and_then(|b| index.scope_by_span.get(&b)) {
+            index.owner_of.insert(*scope, LocalDef(i as u32));
+        }
     }
     index
 }

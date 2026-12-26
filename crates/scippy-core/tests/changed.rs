@@ -84,11 +84,13 @@ impl PreparedPack for MovingPrepared {
                 .unwrap()
                 .push((source.path.as_str().to_owned(), source.text.to_string()));
             out.documents.push(NativeDocument {
+                named_scopes: Vec::new(),
                 path: source.path.clone(),
                 stub: false,
                 module: true,
                 outline: None,
                 declarations: vec![NativeDeclaration {
+                    local: None,
                     span: (0, 4),
                     name: "head".into(),
                     kind: DeclKind::Section,

@@ -272,6 +272,7 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
             body: None,
             extra_anchors: Vec::new(),
             digests: None,
+            local: None,
         });
     }
     for d in &native_doc.declarations {
@@ -284,12 +285,14 @@ fn native_facts(native_doc: &NativeDocument, source_len: usize) -> Facts {
             body: d.body,
             extra_anchors: Vec::new(),
             digests: d.digests.clone(),
+            local: d.local,
         });
         if d.of_module {
             facts.module_aliases.push(d.span);
         }
     }
     facts.scopes = native_doc.scopes.clone();
+    facts.named_scopes = native_doc.named_scopes.clone();
     facts.reads = native_doc
         .references
         .iter()

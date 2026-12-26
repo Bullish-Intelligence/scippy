@@ -763,6 +763,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 (line_start + at, line_start + at + heading.len() as u32)
             };
             declarations.push(NativeDeclaration {
+                local: None,
                 span: (name_start, name_end),
                 name: unique,
                 kind: DeclKind::Section,
@@ -800,6 +801,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                     let start = line_start + at as u32;
                     let end = start + 1 + id.len() as u32;
                     declarations.push(NativeDeclaration {
+                        local: None,
                         span: (start, end),
                         name: format!("block:{id}"),
                         kind: DeclKind::Anchor,
@@ -821,6 +823,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
         if let Some(block_start) = text.find("---") {
             for alias in &front.aliases {
                 declarations.push(NativeDeclaration {
+                    local: None,
                     span: (block_start as u32, block_start as u32),
                     name: alias.clone(),
                     kind: DeclKind::Alias,
@@ -914,6 +917,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
             });
         }
         let document = NativeDocument {
+            named_scopes: Vec::new(),
             path: source.path.clone(),
             stub: false,
             module: true,

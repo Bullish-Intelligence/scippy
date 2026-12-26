@@ -166,6 +166,7 @@ impl PreparedPack for FakePrepared {
                         supertype: None,
                     }),
                     (Some("decl"), Some(name)) => declarations.push(NativeDeclaration {
+                        local: None,
                         span,
                         name: name.to_string(),
                         kind: DeclKind::Section,
@@ -229,6 +230,7 @@ impl PreparedPack for FakePrepared {
                 }
             }
             out.documents.push(NativeDocument {
+                named_scopes: Vec::new(),
                 path: source.path.clone(),
                 stub: false,
                 module: true,
@@ -240,6 +242,7 @@ impl PreparedPack for FakePrepared {
         }
         for path in stubs {
             out.documents.push(NativeDocument {
+                named_scopes: Vec::new(),
                 path,
                 stub: true,
                 module: true,

@@ -40,6 +40,13 @@ pub struct Scope {
     pub in_order: bool,
     /// The code runs later than the code around it.
     pub deferred: bool,
+    /// The names of the scope have no meaning on their own: code reaches them through a path or a
+    /// value, such as the methods of a type.
+    pub qualified: bool,
+    /// Code inside the scope does not see the names of the scopes around it, as in a module.
+    pub isolated: bool,
+    /// Code inside the scope does not see the local names around it, as in a nested function.
+    pub hides_locals: bool,
 }
 
 /// The scopes of a file, sorted by start, then by end with the longest first. The first scope is
@@ -76,7 +83,7 @@ impl Scopes {
     }
 
     /// The innermost scope whose span holds the byte at `at`.
-    fn span_at(&self, at: u32) -> ScopeId {
+    pub(crate) fn span_at(&self, at: u32) -> ScopeId {
         self.climb(at, |scope| scope.span.holds(at))
     }
 
@@ -176,6 +183,28 @@ pub struct Import {
 pub enum Binding {
     Declared(Decl),
     Imported(Import),
+    /// The name stands for a module that has its own file. The code can give the path of the file.
+    ModuleFile {
+        path: Option<String>,
+    },
+}
+
+/// The value namespace.
+pub const VALUES: u8 = 0;
+/// The type namespace.
+pub const TYPES: u8 = 1;
+/// The value and the type namespace.
+pub const ANY: u8 = 2;
+/// The fields of a type: only a value or a literal of the type reaches them.
+pub const FIELDS: u8 = 3;
+
+/// A reference in one namespace can name a declaration in the other one.
+pub(crate) fn joins(reference: u8, declaration: u8) -> bool {
+    if reference == FIELDS || declaration == FIELDS {
+        reference == declaration
+    } else {
+        reference == ANY || declaration == ANY || reference == declaration
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -184,8 +213,10 @@ pub struct Def {
     pub name_span: Span,
     pub extent: Span,
     pub scope: ScopeId,
-    /// 0 is the value namespace, 1 the type namespace, 2 both (an import binding).
+    /// 0 is the value namespace, 1 the type namespace, 2 both (an import binding), 3 the fields.
     pub namespace: u8,
+    /// The code marks the name as visible outside its module.
+    pub public: bool,
     pub reach: Reach,
     pub binding: Binding,
 }
@@ -194,7 +225,7 @@ impl Def {
     pub fn decl(&self) -> Option<&Decl> {
         match &self.binding {
             Binding::Declared(d) => Some(d),
-            Binding::Imported(_) => None,
+            Binding::Imported(_) | Binding::ModuleFile { .. } => None,
         }
     }
 
@@ -204,6 +235,17 @@ impl Def {
 
     pub fn kind(&self) -> Option<DeclKind> {
         self.decl().map(|d| d.kind)
+    }
+
+    /// The name belongs to the code around it and not to a module or a type: a parameter, or a
+    /// name with a visible range of its own.
+    pub(crate) fn is_local(&self) -> bool {
+        self.kind() == Some(DeclKind::Parameter)
+            || matches!(self.reach, Reach::Lexical { explicit: true, .. })
+    }
+
+    pub(crate) fn is_type_parameter(&self) -> bool {
+        self.kind() == Some(DeclKind::TypeParameter)
     }
 }
 
@@ -229,7 +271,28 @@ pub enum RefKind {
     /// A segment of a module path. `prefix` is the path up to this segment.
     PathSegment {
         prefix: String,
+        /// The import that holds the path, when the import holds a tree of paths.
+        tree: Option<Span>,
     },
+    /// The last name of a path such as `a::b`: the name in what `scope` names. Without a scope, the
+    /// path starts at the packages. `own` says that the scope is a value of the type that holds
+    /// the code, such as `self` in `self.name`.
+    Scoped {
+        scope: Option<Span>,
+        own: bool,
+    },
+}
+
+/// A block that adds names to a type that the code declares elsewhere.
+#[derive(Clone, Debug)]
+pub struct Extension {
+    /// The whole block.
+    pub whole: Span,
+    /// The part that holds the names. It is a scope.
+    pub body: Span,
+    pub ty: Span,
+    /// The interface that the block implements.
+    pub interface: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +309,10 @@ pub struct Ref {
 #[derive(Clone, Debug)]
 pub struct Glob {
     pub module: String,
+    /// The span of the import.
+    pub whole: Span,
+    /// The code marks the import as visible outside its module.
+    pub public: bool,
 }
 
 /// A test that shows the type of a name: inside `range`, the name has the type `ty`.
@@ -312,6 +379,7 @@ pub struct FileFacts {
     pub(crate) imported_paths: HashSet<String>,
     /// The names that the module lists as its exports, when it lists them in full.
     pub(crate) exports: Option<Vec<String>>,
+    pub(crate) extensions: Vec<Extension>,
     pub(crate) syntax_error: bool,
     pub(crate) index: Index,
 }
@@ -341,6 +409,12 @@ pub struct Index {
     /// The references that name a base class in the head of a class, by span.
     pub bases: HashMap<Span, BaseSite>,
     pub ref_at: HashMap<Span, RefIndex>,
+    /// The declaration whose body is the scope.
+    pub owner_of: HashMap<ScopeId, LocalDef>,
+    /// The star imports of each scope, by their place in the list of the file.
+    pub globs_in: HashMap<ScopeId, Vec<usize>>,
+    /// The extension whose whole block, or whose body, is the scope.
+    pub extension_of: HashMap<ScopeId, usize>,
 }
 
 impl FileFacts {

@@ -127,6 +127,7 @@ fn translate(
                     body: d.body.clone(),
                     body_tokens: d.body_tokens,
                 }),
+                local: linked.local_binding(d.id),
             })
             .collect();
         let references = linked
@@ -192,6 +193,11 @@ fn translate(
             outline: None,
             declarations,
             scopes: linked.nameless_scopes(id).into_iter().map(span).collect(),
+            named_scopes: linked
+                .named_blocks(id)
+                .into_iter()
+                .map(|(block, name)| (span(block), name))
+                .collect(),
             references,
         });
         if linked.file(id).origin() == Origin::Repaired {

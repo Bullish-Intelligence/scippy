@@ -138,7 +138,7 @@ fn import_form(name: &str) -> String {
 }
 
 /// The directory that `value` names, relative to `home`. A value that leaves the project names none.
-fn place(home: &str, value: &str) -> Option<String> {
+pub(crate) fn place(home: &str, value: &str) -> Option<String> {
     let mut parts: Vec<&str> = home.split('/').filter(|s| !s.is_empty()).collect();
     for part in value.split('/') {
         match part {
@@ -187,7 +187,7 @@ fn declared(
 }
 
 /// The values that a key path reaches.
-fn values<'d>(doc: &'d toml::Value, path: &KeyPath) -> Vec<&'d toml::Value> {
+pub(crate) fn values<'d>(doc: &'d toml::Value, path: &KeyPath) -> Vec<&'d toml::Value> {
     let mut found = vec![doc];
     for segment in &path.0 {
         found = found

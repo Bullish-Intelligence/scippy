@@ -14,6 +14,7 @@ use streaming_iterator::StreamingIterator;
 use tree_sitter_language::LanguageFn;
 
 use crate::span::Span;
+use crate::tables::ImportTree;
 
 /// A grammar that a caller hands to the engine.
 #[derive(Clone)]
@@ -135,7 +136,16 @@ impl Tree {
     /// The spans of the names that a target binds. The target is the node at `target`. A name is
     /// a node of kind `leaf`, found through the nodes of the kinds in `containers` only: a name
     /// inside a call or an item of a value is no binding.
-    pub fn leaves(&self, target: Span, containers: &[String], leaf: &str) -> Vec<Span> {
+    ///
+    /// A container can also hold nodes that bind nothing, such as the type that a pattern tests:
+    /// `skip` lists the fields of those.
+    pub fn leaves(
+        &self,
+        target: Span,
+        containers: &[String],
+        leaf: &[String],
+        skip: &[String],
+    ) -> Vec<Span> {
         let Some(node) = self
             .0
             .root_node()
@@ -146,14 +156,31 @@ impl Tree {
         let mut found = Vec::new();
         let mut open = vec![node];
         while let Some(node) = open.pop() {
-            if node.kind() == leaf {
-                found.push(Span::new(node.start_byte(), node.end_byte()));
+            if leaf.iter().any(|l| l == node.kind()) {
+                found.push(span_of(node));
             } else if containers.iter().any(|c| c == node.kind()) {
-                let mut cursor = node.walk();
-                open.extend(node.named_children(&mut cursor));
+                for i in 0..node.child_count() {
+                    let skipped = node
+                        .field_name_for_child(i)
+                        .is_some_and(|f| skip.iter().any(|s| s == f));
+                    open.extend(node.child(i).filter(|c| c.is_named() && !skipped));
+                }
             }
         }
         found.sort();
+        found
+    }
+
+    /// The paths of an import that holds a tree of paths, such as `a::{b, c::{self, d as e}, f::*}`.
+    pub fn import_tree(&self, tree: Span, kinds: &ImportTree) -> Vec<ImportPath> {
+        let mut found = Vec::new();
+        let node = self
+            .0
+            .root_node()
+            .descendant_for_byte_range(tree.start as usize, tree.end as usize);
+        if let Some(node) = node {
+            import_paths(node, kinds, &mut Vec::new(), &mut found);
+        }
         found
     }
 
@@ -173,6 +200,95 @@ impl Tree {
     pub fn has_error(&self) -> bool {
         self.0.root_node().has_error()
     }
+}
+
+fn span_of(node: tree_sitter::Node<'_>) -> Span {
+    Span::new(node.start_byte(), node.end_byte())
+}
+
+/// One path of an import tree.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ImportPath {
+    /// The names of the path. The path starts at the packages when the first one is `None`.
+    pub names: Vec<Option<Span>>,
+    pub end: ImportEnd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportEnd {
+    /// The import binds the last name of the path, or this other name.
+    Name(Option<Span>),
+    /// The import brings every name of what the path names.
+    Glob,
+}
+
+fn import_paths(
+    node: tree_sitter::Node<'_>,
+    kinds: &ImportTree,
+    before: &mut Vec<Option<Span>>,
+    out: &mut Vec<ImportPath>,
+) {
+    let kind = node.kind();
+    let held = before.len();
+    if kind == kinds.list {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if !child.is_extra() {
+                import_paths(child, kinds, before, out);
+            }
+        }
+    } else if kind == kinds.group {
+        match node.child_by_field_name("path") {
+            Some(path) => path_names(path, kinds, before),
+            None if held == 0 => before.push(None),
+            None => {}
+        }
+        if let Some(list) = node.child_by_field_name("list") {
+            import_paths(list, kinds, before, out);
+        }
+    } else if kind == kinds.rename {
+        if let Some(path) = node.child_by_field_name("path") {
+            path_names(path, kinds, before);
+            let alias = node.child_by_field_name("alias").map(span_of);
+            out.push(ImportPath {
+                names: before.clone(),
+                end: ImportEnd::Name(alias),
+            });
+        }
+    } else if kind == kinds.glob {
+        let mut cursor = node.walk();
+        let path = node
+            .named_children(&mut cursor)
+            .find(|child| !child.is_extra());
+        if let Some(path) = path {
+            path_names(path, kinds, before);
+        }
+        out.push(ImportPath {
+            names: before.clone(),
+            end: ImportEnd::Glob,
+        });
+    } else {
+        path_names(node, kinds, before);
+        out.push(ImportPath {
+            names: before.clone(),
+            end: ImportEnd::Name(None),
+        });
+    }
+    before.truncate(held);
+}
+
+/// Add the names of a path node, from the outer to the inner one.
+fn path_names(node: tree_sitter::Node<'_>, kinds: &ImportTree, out: &mut Vec<Option<Span>>) {
+    if node.kind() != kinds.path {
+        out.push(Some(span_of(node)));
+        return;
+    }
+    match node.child_by_field_name("path") {
+        Some(path) => path_names(path, kinds, out),
+        None if out.is_empty() => out.push(None),
+        None => {}
+    }
+    out.extend(node.child_by_field_name("name").map(|n| Some(span_of(n))));
 }
 
 /// A capture of a query, by position in the list of capture names.
@@ -201,7 +317,21 @@ impl fmt::Display for QueryError {
 impl std::error::Error for QueryError {}
 
 /// A compiled query.
-pub struct Query(tree_sitter::Query);
+pub struct Query {
+    inner: tree_sitter::Query,
+    /// The captures of `#adjacent?` of each pattern: only whitespace stands between them.
+    adjacent: Vec<Vec<(Slot, Slot)>>,
+}
+
+/// The two captures of `(#adjacent? @a @b)`. The anchor of a query does not see the punctuation
+/// that it skips, and this predicate does.
+fn adjacent(predicate: &tree_sitter::QueryPredicate) -> Option<(Slot, Slot)> {
+    use tree_sitter::QueryPredicateArg::Capture;
+    match (&*predicate.operator, &*predicate.args) {
+        ("adjacent?", [Capture(a), Capture(b)]) => Some((Slot(*a as usize), Slot(*b as usize))),
+        _ => None,
+    }
+}
 
 impl Query {
     pub fn compile(grammar: &Grammar, text: &str) -> Result<Self, QueryError> {
@@ -213,14 +343,20 @@ impl Query {
                 e.message
             ))
         })?;
+        let mut pairs = Vec::with_capacity(query.pattern_count());
         for pattern in 0..query.pattern_count() {
-            if let Some(predicate) = query.general_predicates(pattern).first() {
-                return Err(QueryError(format!(
-                    "pattern {}: unknown predicate or directive #{}",
-                    pattern + 1,
-                    predicate.operator
-                )));
+            let mut of_pattern = Vec::new();
+            for predicate in query.general_predicates(pattern) {
+                let pair = adjacent(predicate).ok_or_else(|| {
+                    QueryError(format!(
+                        "pattern {}: unknown predicate or directive #{}",
+                        pattern + 1,
+                        predicate.operator
+                    ))
+                })?;
+                of_pattern.push(pair);
             }
+            pairs.push(of_pattern);
             if let Some((property, _)) = query.property_predicates(pattern).first() {
                 return Err(QueryError(format!(
                     "pattern {}: unknown predicate or directive #{}",
@@ -229,16 +365,19 @@ impl Query {
                 )));
             }
         }
-        Ok(Self(query))
+        Ok(Self {
+            inner: query,
+            adjacent: pairs,
+        })
     }
 
     pub fn pattern_count(&self) -> usize {
-        self.0.pattern_count()
+        self.inner.pattern_count()
     }
 
     /// Every capture of the query with its name.
     pub fn slots(&self) -> Vec<(Slot, &str)> {
-        self.0
+        self.inner
             .capture_names()
             .iter()
             .enumerate()
@@ -248,7 +387,7 @@ impl Query {
 
     pub fn presence(&self, pattern: usize, slot: Slot) -> Presence {
         use tree_sitter::CaptureQuantifier as Q;
-        match self.0.capture_quantifiers(pattern)[slot.0] {
+        match self.inner.capture_quantifiers(pattern)[slot.0] {
             Q::Zero => Presence::Absent,
             Q::ZeroOrOne => Presence::Optional,
             Q::One => Presence::Always,
@@ -258,7 +397,7 @@ impl Query {
 
     /// The `#set!` settings of a pattern, as key and value.
     pub fn settings(&self, pattern: usize) -> Vec<(&str, Option<&str>)> {
-        self.0
+        self.inner
             .property_settings(pattern)
             .iter()
             .map(|p| (&*p.key, p.value.as_deref()))
@@ -280,9 +419,9 @@ impl Query {
         mut each: impl FnMut(Match),
     ) {
         let mut cursor = tree_sitter::QueryCursor::new();
-        let mut matches = cursor.matches(&self.0, tree.0.root_node(), text.as_bytes());
+        let mut matches = cursor.matches(&self.inner, tree.0.root_node(), text.as_bytes());
         while let Some(found) = matches.next() {
-            let captures = found
+            let captures: Vec<(Slot, Span)> = found
                 .captures()
                 .iter()
                 .map(|c| {
@@ -295,10 +434,20 @@ impl Query {
                     )
                 })
                 .collect();
-            each(Match {
+            let found = Match {
                 pattern: found.pattern_index,
                 captures,
-            });
+            };
+            let touch = |(a, b): &(Slot, Slot)| match (found.first(*a), found.first(*b)) {
+                (Some(a), Some(b)) if a.end <= b.start => {
+                    let (from, to) = (a.end - offset, b.start - offset);
+                    text[from as usize..to as usize].trim().is_empty()
+                }
+                _ => false,
+            };
+            if self.adjacent[found.pattern].iter().all(touch) {
+                each(found);
+            }
         }
     }
 }

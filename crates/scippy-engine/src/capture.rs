@@ -10,6 +10,7 @@ use std::fmt;
 
 use scippy_model::DeclKind;
 
+use crate::facts::{ANY, FIELDS, TYPES, VALUES};
 use crate::syntax::{Presence, Query, Slot};
 
 /// The kind of an expression node that a pattern names.
@@ -125,6 +126,20 @@ enum Capture {
     TypeParamName,
     TypeParamBound,
     TypeParamRange,
+    VisibleAfter,
+    VisibleUntil,
+    ReferenceAny,
+    Path,
+    PathScope,
+    PathName,
+    ImportTree,
+    ModuleFile,
+    ModuleFilePath,
+    Extension,
+    ExtensionBody,
+    ExtensionType,
+    ExtensionInterface,
+    Public,
 }
 
 const DECL_KINDS: [DeclKind; 14] = [
@@ -145,7 +160,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 55] = [
+const FIXED: [(&str, Capture); 69] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -201,6 +216,20 @@ const FIXED: [(&str, Capture); 55] = [
     ("type-param.name", Capture::TypeParamName),
     ("type-param.bound", Capture::TypeParamBound),
     ("type-param.range", Capture::TypeParamRange),
+    ("visible.after", Capture::VisibleAfter),
+    ("visible.until", Capture::VisibleUntil),
+    ("reference.any", Capture::ReferenceAny),
+    ("path", Capture::Path),
+    ("path.scope", Capture::PathScope),
+    ("path.name", Capture::PathName),
+    ("import.tree", Capture::ImportTree),
+    ("module-file", Capture::ModuleFile),
+    ("module-file.path", Capture::ModuleFilePath),
+    ("extension", Capture::Extension),
+    ("extension.body", Capture::ExtensionBody),
+    ("extension.type", Capture::ExtensionType),
+    ("extension.interface", Capture::ExtensionInterface),
+    ("public", Capture::Public),
 ];
 
 impl Capture {
@@ -245,6 +274,23 @@ pub(crate) enum Rule {
     Plain(Slot),
     /// A name that stands for a type in a pack with separate type and value namespaces.
     PlainType(Slot),
+    /// A name that can stand for a type or a value, such as a name in the text of a macro call.
+    PlainAny(Slot),
+    /// The last name of a path of names, in what the names before it stand for.
+    Scoped(ScopedRule),
+    /// An import that holds a tree of paths. `[import-tree]` of the pack names its nodes.
+    ImportTree(Slot),
+    /// A name that stands for a module with its own file.
+    ModuleFile { name: Slot, path: Option<Slot> },
+    /// A block that adds names to a type.
+    Extension {
+        whole: Slot,
+        body: Slot,
+        ty: Slot,
+        interface: Option<Slot>,
+    },
+    /// The declaration or the import is visible outside its module.
+    Public(Slot),
     /// The name after a dot.
     Member(MemberRule),
     /// A call with a named argument: the name is a parameter of the callee.
@@ -269,7 +315,7 @@ pub(crate) enum Rule {
     Deferred(Slot),
     /// A target that binds names: every name that the target holds, through the container nodes
     /// that `[targets]` of the pack lists, is a variable.
-    Binds(Slot),
+    Binds(BindsRule),
     /// The first parameter of a function is no receiver, whatever other patterns say, such as the
     /// first parameter of a static method.
     NoReceiver(Slot),
@@ -312,6 +358,32 @@ pub(crate) struct ExportRule {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct BindsRule {
+    pub target: Slot,
+    pub value: Option<Slot>,
+    pub range: RangeRule,
+}
+
+/// The part of its scope in which a name is visible. Without the captures it is the whole scope.
+#[derive(Clone, Debug)]
+pub(crate) struct RangeRule {
+    /// The name is visible from the end of this node on.
+    pub after: Option<Slot>,
+    /// The name is visible up to the end of this node.
+    pub until: Option<Slot>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ScopedRule {
+    pub whole: Option<Slot>,
+    pub scope: Option<Slot>,
+    pub name: Slot,
+    pub namespace: u8,
+    /// The scope is a value of the type that holds the code.
+    pub own: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ScopeRule {
     pub whole: Slot,
     /// The part of the scope that its code reads. The rest reads the parent scope.
@@ -326,6 +398,9 @@ pub(crate) struct ScopeRule {
     /// The code of the scope runs later than the code around it, so it sees every binding of
     /// the scopes around it.
     pub deferred: bool,
+    pub qualified: bool,
+    pub isolated: bool,
+    pub hides_locals: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -356,6 +431,8 @@ pub(crate) struct DefinitionRule {
     pub element: Option<usize>,
     pub receiver: Option<Receiver>,
     pub packing: Option<Packing>,
+    pub range: RangeRule,
+    pub namespace: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -644,11 +721,36 @@ impl<'q> Shape<'q> {
                 members: self.flag("scope.members")?,
                 in_order: self.flag("scope.in-order")?,
                 deferred: self.flag("scope.deferred")?,
+                qualified: self.flag("scope.qualified")?,
+                isolated: self.flag("scope.isolated")?,
+                hides_locals: self.flag("scope.hides-locals")?,
             }),
             Anchor::Definition(kind) => Rule::Definition(self.definition(kind)?),
             Anchor::Import => self.import()?,
             Anchor::Plain => Rule::Plain(self.required(C::Reference)?),
             Anchor::PlainType => Rule::PlainType(self.required(C::ReferenceType)?),
+            Anchor::PlainAny => Rule::PlainAny(self.required(C::ReferenceAny)?),
+            Anchor::Scoped => Rule::Scoped(ScopedRule {
+                whole: self.optional(C::Path)?,
+                scope: self.optional(C::PathScope)?,
+                name: self.required(C::PathName)?,
+                namespace: self
+                    .namespace("path.namespace")?
+                    .ok_or_else(|| RuleError::new("the rule needs path.namespace"))?,
+                own: self.flag("path.own")?,
+            }),
+            Anchor::ImportTree => Rule::ImportTree(self.required(C::ImportTree)?),
+            Anchor::ModuleFile => Rule::ModuleFile {
+                name: self.required(C::ModuleFile)?,
+                path: self.optional(C::ModuleFilePath)?,
+            },
+            Anchor::Extension => Rule::Extension {
+                whole: self.required(C::Extension)?,
+                body: self.required(C::ExtensionBody)?,
+                ty: self.required(C::ExtensionType)?,
+                interface: self.optional(C::ExtensionInterface)?,
+            },
+            Anchor::Public => Rule::Public(self.required(C::Public)?),
             Anchor::Member => Rule::Member(self.member()?),
             Anchor::Named => Rule::Named {
                 name: self.required(C::ReferenceNamed)?,
@@ -664,7 +766,11 @@ impl<'q> Shape<'q> {
             Anchor::NoDefinition => Rule::NoDefinition(self.required(C::NoDefinition)?),
             Anchor::Loop => Rule::Loop(self.required(C::Loop)?),
             Anchor::Deferred => Rule::Deferred(self.required(C::Deferred)?),
-            Anchor::Binds => Rule::Binds(self.required(C::Binds)?),
+            Anchor::Binds => Rule::Binds(BindsRule {
+                target: self.required(C::Binds)?,
+                value: self.optional(C::Value)?,
+                range: self.range()?,
+            }),
             Anchor::NoReceiver => Rule::NoReceiver(self.required(C::NoReceiver)?),
             Anchor::Embedded => Rule::Embedded(self.required(C::Embedded)?),
             Anchor::Dotted => Rule::Dotted {
@@ -728,7 +834,28 @@ impl<'q> Shape<'q> {
                     ("keyword", Packing::Keyword),
                 ],
             )?,
+            range: self.range()?,
+            namespace: self.namespace("definition.namespace")?,
         })
+    }
+
+    fn range(&mut self) -> Result<RangeRule, RuleError> {
+        Ok(RangeRule {
+            after: self.optional(Capture::VisibleAfter)?,
+            until: self.optional(Capture::VisibleUntil)?,
+        })
+    }
+
+    fn namespace(&mut self, key: &str) -> Result<Option<u8>, RuleError> {
+        self.choice(
+            key,
+            &[
+                ("value", VALUES),
+                ("type", TYPES),
+                ("any", ANY),
+                ("field", FIELDS),
+            ],
+        )
     }
 
     fn import(&mut self) -> Result<Rule, RuleError> {
@@ -811,6 +938,12 @@ enum Anchor {
     Import,
     Plain,
     PlainType,
+    PlainAny,
+    Scoped,
+    ImportTree,
+    ModuleFile,
+    Extension,
+    Public,
     Member,
     Named,
     PathSegment,
@@ -838,6 +971,12 @@ impl Anchor {
             Capture::ImportName | Capture::ImportGlob => Self::Import,
             Capture::Reference => Self::Plain,
             Capture::ReferenceType => Self::PlainType,
+            Capture::ReferenceAny => Self::PlainAny,
+            Capture::PathName => Self::Scoped,
+            Capture::ImportTree => Self::ImportTree,
+            Capture::ModuleFile => Self::ModuleFile,
+            Capture::Extension => Self::Extension,
+            Capture::Public => Self::Public,
             Capture::ReferenceMember => Self::Member,
             Capture::ReferenceNamed => Self::Named,
             Capture::PathSegment => Self::PathSegment,

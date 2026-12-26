@@ -162,9 +162,10 @@ impl<'a> LinkedFacts<'a> {
                     arguments: b.arguments,
                 }),
             kind: match reference.kind {
-                RefKind::Plain | RefKind::ImportName { .. } | RefKind::PathSegment { .. } => {
-                    ReferenceKind::Plain
-                }
+                RefKind::Plain
+                | RefKind::ImportName { .. }
+                | RefKind::PathSegment { .. }
+                | RefKind::Scoped { .. } => ReferenceKind::Plain,
                 RefKind::Member | RefKind::Qualified { .. } => ReferenceKind::Member,
                 RefKind::Named { .. } => ReferenceKind::Keyword,
             },
@@ -191,6 +192,53 @@ impl<'a> LinkedFacts<'a> {
             .filter(|s| s.deferred && !facts.index.by_extent.contains_key(&s.span))
             .map(|s| s.span)
             .collect()
+    }
+
+    /// The blocks that hold declarations and are no declaration of a container themselves, with a
+    /// name for each: the extension of a type, and the body of a variant.
+    pub fn named_blocks(&self, id: FileId) -> Vec<(Span, String)> {
+        let file = self.file(id);
+        let facts = file.facts();
+        let text = |span: Span| {
+            let words: Vec<&str> = file.slice(span).split_whitespace().collect();
+            words.join(" ")
+        };
+        let extensions = facts.extensions.iter().map(|e| {
+            let ty = text(e.ty);
+            let name = match e.interface {
+                Some(interface) => format!("<{ty} as {}>", text(interface)),
+                None => ty,
+            };
+            (e.whole, name)
+        });
+        let variants = facts.defs.iter().filter_map(|d| {
+            let body = d.decl()?.body?;
+            (d.kind() == Some(DeclKind::Field)).then(|| (body, d.name.clone()))
+        });
+        extensions.chain(variants).collect()
+    }
+
+    /// The local binding that the declaration belongs to, in a pack with a module tree: the place
+    /// of its first site. A name that a later one of the same scope hides is another binding.
+    /// `None` for a declaration that code outside the function can name.
+    pub fn local_binding(&self, id: DefId) -> Option<u32> {
+        self.inventory().pack().modules.as_ref()?;
+        let facts = self.file(id.file).facts();
+        let def = facts.def(id.local);
+        let in_function = facts
+            .scope_chain(def.scope)
+            .any(|s| facts.scope(s).hides_locals || facts.scope(s).deferred);
+        if !def.is_local() && !in_function {
+            return None;
+        }
+        let same = |other: &&crate::facts::Def| {
+            other.scope == def.scope
+                && other.namespace == def.namespace
+                && other.reach == def.reach
+                && other.decl().is_some()
+        };
+        let sites = facts.defs_named(&def.name).iter().map(|l| facts.def(*l));
+        sites.filter(same).map(|d| d.name_span.start).min()
     }
 
     /// The declaration with this id. An import has none.

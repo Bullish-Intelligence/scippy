@@ -11,6 +11,7 @@ use std::sync::Arc;
 use scippy_model::{InputLoss, LossReason, ProjectRelativePath, sha256_hex};
 
 use crate::pack::{Claim, Pack};
+use crate::packages::Packages;
 use crate::roots::{Roots, dir_of};
 
 /// A file of an inventory.
@@ -78,6 +79,7 @@ pub struct Inventory {
     by_path: HashMap<String, FileId>,
     manifests: Vec<ManifestFile>,
     roots: Roots,
+    packages: Packages,
     /// Every folder that holds a file of the inventory, below it or deeper. The project root is one.
     dirs: HashSet<String>,
     /// The name of every folder and of every file, without its extension, of the inventory.
@@ -99,6 +101,7 @@ impl Inventory {
             by_path: HashMap::new(),
             manifests: Vec::new(),
             roots: Roots::default(),
+            packages: Packages::default(),
             dirs: HashSet::new(),
             names: HashSet::new(),
             losses: Vec::new(),
@@ -126,6 +129,7 @@ impl Inventory {
         };
         let (roots, losses) = Roots::read(table, &self.manifests, |d| self.dirs.contains(d));
         self.roots = roots;
+        self.packages = Packages::read(table, &self.manifests);
         self.losses.extend(losses);
     }
 
@@ -196,6 +200,10 @@ impl Inventory {
 
     pub(crate) fn roots(&self) -> &Roots {
         &self.roots
+    }
+
+    pub(crate) fn packages(&self) -> &Packages {
+        &self.packages
     }
 
     /// The input that the inventory did not take.

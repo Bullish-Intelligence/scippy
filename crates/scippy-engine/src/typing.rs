@@ -217,6 +217,7 @@ impl Resolver<'_> {
         let def = self.def(id);
         let written = match &def.binding {
             Binding::Imported(_) => return self.ty_of_outcome(&self.follow(id)),
+            Binding::ModuleFile { .. } => return unknown(),
             Binding::Declared(decl) => &decl.written,
         };
         if self.is_callable(id) {

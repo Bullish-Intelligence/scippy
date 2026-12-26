@@ -1,24 +1,43 @@
-; Scopes and imports.
-
-; Items of a file see each other in any order.
+; Scopes. The items of a scope see each other in any order.
 (source_file) @scope
-; Parameters belong to the function; the body reads them.
-((function_item body: (_) @scope.inner) @scope)
-; `let` binds from its place on.
-((block) @scope
-  (#set! scope.in-order "true"))
+(block) @scope
+(match_arm) @scope
 
-; use util::helper;
-(use_declaration
-  argument: (scoped_identifier
-    path: (identifier) @import.module
-    name: (identifier) @import.name @import.item)) @import
-; use crate::util::helper;
-(use_declaration
-  argument: (scoped_identifier
-    path: (scoped_identifier path: (crate) name: (identifier) @import.module)
-    name: (identifier) @import.name @import.item)) @import
+; Parameters belong to the function, and the body reads them. A function inside a function does not
+; see the variables around it.
+((function_item body: (_) @scope.inner) @scope
+  (#set! scope.hides-locals "true"))
+((function_signature_item) @scope
+  (#set! scope.hides-locals "true"))
+((closure_expression) @scope
+  (#set! scope.deferred "true"))
 
-; The segments of a module path, and `mod x;`, are not lexical references.
-(use_declaration argument: (scoped_identifier path: (_) @ignore))
-(mod_item name: (identifier) @ignore)
+; A module does not see the names around it.
+((mod_item body: (_) @scope)
+  (#set! scope.isolated "true"))
+
+; The parts of a type have a meaning only after the type: `Shape::Circle`, `shape.name`.
+(struct_item) @scope
+(union_item) @scope
+(enum_item) @scope
+(trait_item) @scope
+(impl_item) @scope
+((struct_item body: (field_declaration_list) @scope)
+  (#set! scope.qualified "true"))
+((union_item body: (_) @scope)
+  (#set! scope.qualified "true"))
+((enum_item body: (_) @scope)
+  (#set! scope.qualified "true"))
+((enum_variant body: (field_declaration_list) @scope)
+  (#set! scope.qualified "true"))
+((trait_item body: (_) @scope)
+  (#set! scope.qualified "true"))
+((impl_item body: (_) @scope)
+  (#set! scope.qualified "true"))
+
+; An `impl` block adds parts to a type.
+(impl_item !trait type: (_) @extension.type body: (_) @extension.body) @extension
+(impl_item
+  trait: (_) @extension.interface
+  type: (_) @extension.type
+  body: (_) @extension.body) @extension

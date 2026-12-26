@@ -19,4 +19,6 @@ scippy-notes = { path = "../../languages/notes" }
 scippy-rust = { path = "../../languages/rust" }
 
 [dev-dependencies]
+protobuf.workspace = true
+scip.workspace = true
 tempfile.workspace = true

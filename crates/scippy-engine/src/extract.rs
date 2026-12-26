@@ -7,12 +7,16 @@ use std::collections::BTreeMap;
 
 use scippy_model::DeclKind;
 
-use crate::assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft};
-use crate::capture::{DefinitionRule, ExprRule, MemberRule, Rule};
-use crate::facts::{Expr, Glob, Narrow, Ref, RefKind, TypeParam, Written};
+use crate::assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft, VisibleRange};
+use crate::capture::{
+    BindsRule, DefinitionRule, ExprRule, MemberRule, RangeRule, Rule, ScopedRule,
+};
+use crate::facts::{
+    ANY, Expr, Extension, FIELDS, Glob, Narrow, Ref, RefKind, TYPES, TypeParam, VALUES, Written,
+};
 use crate::pack::Pack;
 use crate::span::Span;
-use crate::syntax::{Match, Tree};
+use crate::syntax::{ImportEnd, Match, Tree};
 
 /// What the queries of `pack` say about a file.
 pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
@@ -46,7 +50,7 @@ fn rank(kind: &RefKind) -> u8 {
         RefKind::ImportName { .. } => 0,
         RefKind::Plain => 1,
         RefKind::Member => 2,
-        RefKind::Qualified { .. } => 3,
+        RefKind::Qualified { .. } | RefKind::Scoped { .. } => 3,
         RefKind::Named { .. } | RefKind::PathSegment { .. } => 4,
     }
 }
@@ -72,6 +76,9 @@ impl<'a> Collector<'a> {
                 members: r.members,
                 in_order: r.in_order,
                 deferred: r.deferred,
+                qualified: r.qualified,
+                isolated: r.isolated,
+                hides_locals: r.hides_locals,
             }),
             Rule::Definition(r) => self.drafts.defs.push(definition(r, m)),
             Rule::Import(r) => self.drafts.imports.push(ImportDraft {
@@ -82,9 +89,31 @@ impl<'a> Collector<'a> {
             }),
             Rule::Glob { module } => self.drafts.globs.push(Glob {
                 module: slice(text, m.one(*module)).to_owned(),
+                whole: m.one(*module),
+                public: false,
             }),
+            Rule::ImportTree(slot) => self.import_tree(m.one(*slot), text),
+            Rule::ModuleFile { name, path } => self.drafts.module_files.push((
+                m.one(*name),
+                path.and_then(|p| m.first(p))
+                    .map(|p| slice(text, p).to_owned()),
+            )),
+            Rule::Extension {
+                whole,
+                body,
+                ty,
+                interface,
+            } => self.drafts.extensions.push(Extension {
+                whole: m.one(*whole),
+                body: m.one(*body),
+                ty: m.one(*ty),
+                interface: interface.and_then(|i| m.first(i)),
+            }),
+            Rule::Public(slot) => self.drafts.public.push(m.one(*slot)),
+            Rule::Scoped(r) => self.scoped(r, m),
             Rule::Plain(slot) => self.offer(m.one(*slot), RefKind::Plain),
-            Rule::PlainType(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, 1),
+            Rule::PlainType(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, TYPES),
+            Rule::PlainAny(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, ANY),
             Rule::Member(r) => self.member(r, m),
             Rule::Named { name, callee } => {
                 let kind = RefKind::Named {
@@ -103,13 +132,13 @@ impl<'a> Collector<'a> {
                     "{dots}{}",
                     slice(text, Span::new(module.start as usize, segment.end as usize))
                 );
-                self.offer(segment, RefKind::PathSegment { prefix });
+                self.offer(segment, RefKind::PathSegment { prefix, tree: None });
             }
             Rule::Ignore(slot) => self.drafts.ignore.push(m.one(*slot)),
             Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
-            Rule::Binds(slot) => self.binds(m.one(*slot)),
+            Rule::Binds(r) => self.binds(r, m, text),
             Rule::NoReceiver(slot) => self.drafts.not_receivers.push(m.one(*slot)),
             Rule::Embedded(slot) => self.embedded.push(m.one(*slot)),
             Rule::Dotted { whole, segment } => {
@@ -206,12 +235,100 @@ impl<'a> Collector<'a> {
         }
     }
 
+    fn scoped(&mut self, rule: &ScopedRule, m: &Match) {
+        let name = m.one(rule.name);
+        let scope = rule.scope.and_then(|s| m.first(s));
+        if let (Some(whole), Some(head)) = (rule.whole.and_then(|w| m.first(w)), scope) {
+            self.drafts
+                .exprs
+                .insert(whole, Expr::Attr { head, member: name });
+        }
+        let own = rule.own;
+        self.offer_ns(name, RefKind::Scoped { scope, own }, rule.namespace);
+    }
+
+    /// The imports of a tree of paths. Every name of a path is a segment, and the last one is the
+    /// item that the import binds.
+    fn import_tree(&mut self, tree: Span, text: &str) {
+        let (Some(kinds), Some(paths), Some(modules)) =
+            (&self.pack.import_tree, &self.pack.paths, &self.pack.modules)
+        else {
+            return;
+        };
+        let read = |name: &Option<Span>| name.map_or("", |span| slice(text, span));
+        let is_word = |text: &str| {
+            [&modules.root, &modules.current, &modules.parent]
+                .iter()
+                .any(|word| *word == text)
+        };
+        for path in self.tree.import_tree(tree, kinds) {
+            let mut names = path.names;
+            // `a::{self}` imports `a`.
+            if path.end != ImportEnd::Glob
+                && names.len() > 1
+                && read(&names[names.len() - 1]) == modules.current
+            {
+                names.pop();
+            }
+            let joined = |upto: usize| {
+                names[..upto]
+                    .iter()
+                    .map(read)
+                    .collect::<Vec<_>>()
+                    .join(&paths.separator)
+            };
+            let mut segments = names.len();
+            match path.end {
+                ImportEnd::Glob => self.drafts.globs.push(Glob {
+                    module: joined(names.len()),
+                    whole: tree,
+                    public: false,
+                }),
+                ImportEnd::Name(alias) => {
+                    let Some(Some(item)) = names.last().copied() else {
+                        continue;
+                    };
+                    let name_span = alias.unwrap_or(item);
+                    // A name that no code can use, or a word such as `crate`, binds nothing.
+                    if slice(text, name_span) != "_" && !is_word(slice(text, name_span)) {
+                        segments -= 1;
+                        self.drafts.imports.push(ImportDraft {
+                            name_span,
+                            whole: tree,
+                            module: joined(names.len() - 1),
+                            item: Some(item),
+                        });
+                    }
+                }
+            }
+            for (i, name) in names.iter().enumerate().take(segments) {
+                if let Some(span) = name.filter(|s| !is_word(slice(text, *s))) {
+                    let kind = RefKind::PathSegment {
+                        prefix: joined(i + 1),
+                        tree: Some(tree),
+                    };
+                    self.offer_ns(span, kind, TYPES);
+                }
+            }
+        }
+    }
+
     /// Every name of a target is a variable.
-    fn binds(&mut self, target: Span) {
+    fn binds(&mut self, rule: &BindsRule, m: &Match, text: &str) {
         let Some(targets) = &self.pack.targets else {
             return;
         };
-        for name in self.tree.leaves(target, &targets.containers, &targets.leaf) {
+        let names = self.tree.leaves(
+            m.one(rule.target),
+            &targets.containers,
+            &targets.leaves,
+            &targets.skip,
+        );
+        for name in names {
+            let constant = slice(text, name).starts_with(char::is_uppercase);
+            if targets.uppercase_is_constant && constant {
+                continue;
+            }
             self.drafts.defs.push(DefDraft {
                 kind: DeclKind::Variable,
                 name_span: name,
@@ -220,7 +337,12 @@ impl<'a> Collector<'a> {
                 visible: None,
                 owner: None,
                 hidden_in_head: false,
-                written: Written::default(),
+                written: Written {
+                    values: rule.value.and_then(|v| m.first(v)).into_iter().collect(),
+                    ..Written::default()
+                },
+                range: range(&rule.range, m),
+                namespace: None,
             });
         }
     }
@@ -243,15 +365,22 @@ impl<'a> Collector<'a> {
     }
 
     fn offer(&mut self, span: Span, kind: RefKind) {
-        self.offer_ns(span, kind, 0);
+        self.offer_ns(span, kind, VALUES);
     }
 
     fn offer_ns(&mut self, span: Span, kind: RefKind, namespace: u8) {
-        match self.refs.get(&span) {
-            Some((old, _)) if rank(old) >= rank(&kind) => {}
-            _ => {
-                self.refs.insert(span, (kind, namespace));
-            }
+        // The general pattern takes every name as a value. A pattern that says more wins.
+        // A call of a part of the own type says more than the name after the dot alone.
+        let weight = |kind: &RefKind, namespace: u8| match kind {
+            RefKind::Scoped { own: true, .. } => (rank(kind), FIELDS - namespace),
+            _ => (rank(kind), namespace),
+        };
+        let kept = self
+            .refs
+            .get(&span)
+            .is_some_and(|(old, old_ns)| weight(old, *old_ns) >= weight(&kind, namespace));
+        if !kept {
+            self.refs.insert(span, (kind, namespace));
         }
     }
 
@@ -334,6 +463,14 @@ fn absorb(old: &mut Expr, new: Expr) {
     }
 }
 
+fn range(rule: &RangeRule, m: &Match) -> VisibleRange {
+    let end = |slot: Option<crate::syntax::Slot>| slot.and_then(|s| m.first(s)).map(|s| s.end);
+    VisibleRange {
+        from: end(rule.after),
+        until: end(rule.until),
+    }
+}
+
 fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
     let first = |slot: Option<crate::syntax::Slot>| slot.and_then(|s| m.first(s));
     DefDraft {
@@ -359,5 +496,7 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
             property: rule.property,
             element: rule.element,
         },
+        range: range(&rule.range, m),
+        namespace: rule.namespace,
     }
 }

@@ -259,26 +259,127 @@ fn key_paths(raw: Vec<String>) -> Result<Vec<KeyPath>, TableError> {
 pub(crate) struct RawTargets {
     containers: Vec<String>,
     leaf: String,
+    #[serde(default)]
+    other_leaves: Vec<String>,
+    #[serde(default)]
+    skip: Vec<String>,
+    #[serde(default)]
+    uppercase_is_constant: bool,
 }
 
 #[derive(Debug)]
 pub(crate) struct Targets {
     /// The kinds of the nodes that hold other targets: a tuple, a list, a starred name.
     pub containers: Vec<String>,
-    /// The kind of the node that is one name.
-    pub leaf: String,
+    /// The kinds of the nodes that are one name.
+    pub leaves: Vec<String>,
+    /// The fields of a container that hold no target, such as the type that a pattern tests.
+    pub skip: Vec<String>,
+    /// A name that starts with an uppercase letter is a constant that the target compares with.
+    pub uppercase_is_constant: bool,
 }
 
 impl TryFrom<RawTargets> for Targets {
     type Error = TableError;
 
     fn try_from(raw: RawTargets) -> Result<Self, TableError> {
-        if raw.leaf.is_empty() || raw.containers.iter().any(String::is_empty) {
+        let mut leaves = raw.other_leaves;
+        leaves.push(raw.leaf);
+        if leaves
+            .iter()
+            .chain(&raw.containers)
+            .chain(&raw.skip)
+            .any(String::is_empty)
+        {
             return Err(bad("targets names an empty kind"));
         }
         Ok(Self {
             containers: raw.containers,
-            leaf: raw.leaf,
+            leaves,
+            skip: raw.skip,
+            uppercase_is_constant: raw.uppercase_is_constant,
+        })
+    }
+}
+
+/// The kinds of the nodes of an import that holds a tree of paths. The nodes have the fields
+/// `path`, `name`, `list`, and `alias`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportTree {
+    /// A path of names: `path` and `name`.
+    pub path: String,
+    /// Several imports.
+    pub list: String,
+    /// Several imports below one `path`: `list`.
+    pub group: String,
+    /// An import with another name: `path` and `alias`.
+    pub rename: String,
+    /// A star import. Its child is the path.
+    pub glob: String,
+}
+
+/// The words of a language whose modules form a tree. The code declares each module, also one
+/// that has its own file, and a path walks the tree.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModuleTable {
+    /// The word for the first module of the package.
+    pub root: String,
+    /// The word for the module that holds the code.
+    pub current: String,
+    /// The word for the module above.
+    pub parent: String,
+    /// The word for the type that holds the code.
+    pub own_type: String,
+    /// A file with one of these names has the files of its modules beside it. Any other file has
+    /// them in a folder with its own name.
+    pub beside: Vec<String>,
+}
+
+/// Where a manifest names the package of its folder and the packages that the code can use.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPackages {
+    name: Vec<String>,
+    entry: String,
+    default_entry: String,
+    dependencies: Vec<String>,
+    shared: String,
+    folder: String,
+    is_shared: String,
+}
+
+/// The keys of a package in a manifest.
+#[derive(Debug)]
+pub(crate) struct PackageSpec {
+    /// The keys of the name of the package. The first one that has a value counts.
+    pub name: Vec<KeyPath>,
+    /// The key of the file with the first module, and the file that counts without the key.
+    pub entry: KeyPath,
+    pub default_entry: String,
+    /// The tables of the packages that the code can use, by name.
+    pub dependencies: Vec<KeyPath>,
+    /// The table of a manifest in a folder above, for the packages that say so.
+    pub shared: KeyPath,
+    /// The key of a dependency that holds the folder of its package.
+    pub folder: String,
+    /// The key of a dependency that takes its folder from the shared table.
+    pub is_shared: String,
+}
+
+impl TryFrom<RawPackages> for PackageSpec {
+    type Error = TableError;
+
+    fn try_from(raw: RawPackages) -> Result<Self, TableError> {
+        Ok(Self {
+            name: key_paths(raw.name)?,
+            entry: KeyPath::parse(&raw.entry)?,
+            default_entry: raw.default_entry,
+            dependencies: key_paths(raw.dependencies)?,
+            shared: KeyPath::parse(&raw.shared)?,
+            folder: raw.folder,
+            is_shared: raw.is_shared,
         })
     }
 }
@@ -309,6 +410,7 @@ struct RawManifest {
     package_parents: Vec<String>,
     #[serde(default)]
     dependencies: Vec<String>,
+    packages: Option<RawPackages>,
 }
 
 /// A file name template with one `{path}` place.
@@ -344,6 +446,7 @@ pub(crate) struct ManifestSpec {
     pub package_parents: Vec<KeyPath>,
     /// Values are dependencies: a list of requirement texts, or a table with the names as keys.
     pub dependencies: Vec<KeyPath>,
+    pub packages: Option<PackageSpec>,
 }
 
 /// How a module path becomes a file.
@@ -393,6 +496,7 @@ impl TryFrom<RawPaths> for PathTable {
                     roots: key_paths(m.roots)?,
                     package_parents: key_paths(m.package_parents)?,
                     dependencies: key_paths(m.dependencies)?,
+                    packages: m.packages.map(PackageSpec::try_from).transpose()?,
                 })
             })
             .collect::<Result<_, TableError>>()?;

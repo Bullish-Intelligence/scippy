@@ -45,13 +45,16 @@ impl Resolver<'_> {
         if self.limit_hit() {
             return Answer::unresolved(Reason::TooDeep);
         }
+        if self.pack.modules.is_some() {
+            return self.in_modules(file, reference);
+        }
         let facts = self.facts(file);
         let r = facts.reference(reference);
         let name = r.name.as_str();
         match &r.kind {
             RefKind::Plain => self.plain_ns(file, name, r.span.start, r.namespace),
-            RefKind::Member => Answer::unresolved(Reason::NoObject),
-            RefKind::PathSegment { prefix } => self.path_segment(file, prefix),
+            RefKind::Member | RefKind::Scoped { .. } => Answer::unresolved(Reason::NoObject),
+            RefKind::PathSegment { prefix, .. } => self.path_segment(file, prefix),
             RefKind::Named { callee } => self.keyword(file, name, *callee),
             RefKind::ImportName { binding } => self.import_name(file, *binding, r.namespace),
             RefKind::Qualified { object, .. } => {

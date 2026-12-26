@@ -56,6 +56,8 @@ fn handwritten_facts_use_the_same_resolver_as_parsed_facts() {
                 owner: None,
                 hidden_in_head: false,
                 written: Written::default(),
+                range: Default::default(),
+                namespace: None,
             }],
             ..Drafts::default()
         },

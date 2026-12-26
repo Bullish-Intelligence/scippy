@@ -879,6 +879,8 @@ dependencies = [
 name = "scippy"
 version = "0.7.0"
 dependencies = [
+ "protobuf",
+ "scip",
  "scippy-core",
  "scippy-engine",
  "scippy-model",

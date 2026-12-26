@@ -469,6 +469,10 @@ pub struct NativeDeclaration {
     pub body: Option<(u32, u32)>,
     /// The digests of the declaration. `None`: the declaration has no body.
     pub digests: Option<BodyDigests>,
+    /// The declaration is local to a part of its document, and this number names its binding: the
+    /// declarations with one number are one symbol, and any other is another symbol, also with the
+    /// same name in the same function. `None`: the project model decides the reach.
+    pub local: Option<u32>,
 }
 
 /// The target of a native reference.
@@ -524,6 +528,10 @@ pub struct NativeDocument {
     /// The extents of the nodes that hold declarations and have no name, such as a lambda, in
     /// bytes. The project model sees the declarations inside as inside an anonymous scope.
     pub scopes: Vec<(u32, u32)>,
+    /// The extents of the nodes that hold the parts of a type and declare no type themselves,
+    /// with a name for each, such as a block that adds methods to a type. The project model sees
+    /// the declarations inside as inside a class of that name.
+    pub named_scopes: Vec<((u32, u32), String)>,
     pub references: Vec<NativeReference>,
 }
 

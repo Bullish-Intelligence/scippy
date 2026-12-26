@@ -19,24 +19,35 @@ pub(super) fn anonymous_scope(extent: (u32, u32)) -> Scope {
     }
 }
 
-/// The facts of the nodes that hold declarations and have no name. They are containers only.
+/// The scope that a node with a name gives to the parts of a type inside it.
+fn named_scope(name: &str) -> Scope {
+    Scope {
+        kind: DeclKind::Class,
+        name: name.to_owned(),
+    }
+}
+
+/// The facts of the nodes that hold declarations and are no declarations. They are containers
+/// only.
 pub(super) fn anonymous_facts(doc: &Doc) -> Vec<DeclarationFact> {
-    doc.facts
-        .scopes
-        .iter()
-        .map(|&extent| DeclarationFact {
+    let nameless = doc.facts.scopes.iter().map(|&e| (e, anonymous_scope(e)));
+    let named = doc.facts.named_scopes.iter();
+    nameless
+        .chain(named.map(|(extent, name)| (*extent, named_scope(name))))
+        .map(|(extent, scope)| DeclarationFact {
             anchor: SourceAnchor {
                 path: doc.path.clone(),
                 start_byte: extent.0,
                 end_byte: extent.0,
             },
-            name: anonymous_scope(extent).name,
-            kind: DeclKind::Function,
+            name: scope.name,
+            kind: scope.kind,
             extent,
             summary: extent,
             body: None,
             extra_anchors: Vec::new(),
             digests: None,
+            local: None,
         })
         .collect()
 }
@@ -60,6 +71,12 @@ pub(super) fn containers(facts: &Facts) -> Vec<((u32, u32), Scope)> {
                 .scopes
                 .iter()
                 .map(|&extent| (extent, anonymous_scope(extent))),
+        )
+        .chain(
+            facts
+                .named_scopes
+                .iter()
+                .map(|(extent, name)| (*extent, named_scope(name))),
         )
         .collect()
 }
@@ -256,6 +273,14 @@ pub(super) fn identity_builder(request: &IndexRequest, mut package: Package) -> 
     IdentityBuilder::new(SCHEME, package)
 }
 
+/// What tells the local symbols of a document apart: the binding, when the pack gives it, or the
+/// descriptors.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum LocalKey {
+    Binding(u32),
+    Descriptors(Vec<Descriptor>),
+}
+
 /// Give each declaration of a document its symbol.
 pub(super) fn assign_identities(
     model: &dyn ProjectModel,
@@ -268,7 +293,7 @@ pub(super) fn assign_identities(
     facts.extend(anonymous_facts(doc));
     let facts = &facts;
     let containers = container_indexes(facts);
-    let mut locals: BTreeMap<Vec<Descriptor>, u32> = BTreeMap::new();
+    let mut locals: BTreeMap<LocalKey, u32> = BTreeMap::new();
     let mut out = Vec::with_capacity(declared_count + 1);
     // The module of the document. The pack decides whether it has a symbol.
     if let (Some(fact), Some(identity)) = (&doc.facts.module, model.module_identity(&doc.path))
@@ -329,12 +354,19 @@ pub(super) fn assign_identities(
         } else {
             Vec::new()
         };
-        let identity = model.identity(&doc.path, &scopes, &declaration, &siblings);
+        let mut identity = model.identity(&doc.path, &scopes, &declaration, &siblings);
+        if fact.local.is_some() {
+            identity.reach = Reach::Document;
+        }
         let symbol = match identity.reach {
             Reach::Global => builder.define(&identity.descriptors, fact.anchor.clone())?,
             Reach::Document => {
                 let next = locals.len() as u32;
-                SymbolId::local(*locals.entry(identity.descriptors).or_insert(next))
+                let key = fact.local.map_or(
+                    LocalKey::Descriptors(identity.descriptors),
+                    LocalKey::Binding,
+                );
+                SymbolId::local(*locals.entry(key).or_insert(next))
             }
         };
         global[i] = identity.reach == Reach::Global;
@@ -403,6 +435,7 @@ mod tests {
                 body: None,
                 extra_anchors: Vec::new(),
                 digests: None,
+                local: None,
             },
             symbol: SymbolId::parse(&format!("scippy . . . `a.md`/d{n}.")).unwrap(),
             kind: SymbolKind::Unspecified,

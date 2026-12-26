@@ -26,9 +26,11 @@ mod facts;
 mod inventory;
 mod link;
 mod members;
+mod modules;
 mod order;
 mod outcome;
 mod pack;
+mod packages;
 mod parsed;
 mod paths;
 mod references;
@@ -41,11 +43,11 @@ mod tables;
 mod typing;
 mod values;
 
-pub use assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft};
+pub use assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft, VisibleRange};
 pub use complete::{CompleteFacts, Incomplete};
 pub use facts::{
-    Binding, Decl, Def, Expr, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach, Ref,
-    RefIndex, RefKind, Scope, ScopeId, Scopes, TypeParam, Written,
+    Binding, Decl, Def, Expr, Extension, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach,
+    Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, TypeParam, Written,
 };
 pub use inventory::{DuplicatePath, FileId, Inventory, RawFile, SourceFile};
 pub use link::{BaseOf, Declaration, LinkedFacts, ReferenceSite};

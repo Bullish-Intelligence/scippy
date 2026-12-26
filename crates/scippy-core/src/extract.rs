@@ -20,6 +20,8 @@ pub(crate) struct DeclarationFact {
     /// Other spans that the binding rules use as the definition site of this declaration.
     pub extra_anchors: Vec<(u32, u32)>,
     pub digests: Option<BodyDigests>,
+    /// See [`crate::NativeDeclaration::local`].
+    pub local: Option<u32>,
 }
 
 /// The digests of one declaration with a body.
@@ -47,6 +49,7 @@ pub(crate) struct Facts {
     pub annotated: Vec<(u32, u32)>,
     pub own_members: Vec<(u32, u32)>,
     pub scopes: Vec<(u32, u32)>,
+    pub named_scopes: Vec<((u32, u32), String)>,
     pub aliases: Vec<((u32, u32), (u32, u32))>,
     pub hidden: Vec<(u32, u32)>,
     pub module_aliases: Vec<(u32, u32)>,
