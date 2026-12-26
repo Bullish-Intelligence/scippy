@@ -403,8 +403,8 @@ Implementation baseline is `d0cd21f`. Steps 1, 2 and 7 are done (2026-12-25). St
 built in part: a review on 2026-12-25 found that they do not meet their "Done when" yet. Start
 with [the review](#review-of-steps-1-to-6), which lists the defects and the missing parts.
 
-All of this work is one local change on top of `d0cd21f`, recorded with `projectman snapshot`. It has
-not landed on `main` and is not pushed. "Working tree uncommitted" below is the state while each step
+All of this work is on the local `main`, on top of `d0cd21f`, recorded with `projectman snapshot`. It
+is not pushed: `main` on the remote is still `d0cd21f`. "Working tree uncommitted" below is the state while each step
 was in progress.
 
 | Step | Status | Commit or lane | Verification and artifact locations |
