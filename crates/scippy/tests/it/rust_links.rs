@@ -26,7 +26,7 @@ const WORKSPACE: &[(&str, &str)] = &[
 struct Index {
     snapshot: Snapshot,
     scip: scip::types::Index,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 type Range = (u32, u32, u32);
@@ -60,7 +60,7 @@ impl Index {
             snapshot: indexed.snapshot().clone(),
             scip: scip::types::Index::parse_from_bytes(indexed.result().scip_bytes().unwrap())
                 .unwrap(),
-            _dir: dir,
+            dir,
         }
     }
 
@@ -70,7 +70,7 @@ impl Index {
     fn target(&self, path: &str, code: &str) -> String {
         let mut files = self.snapshot.files.iter();
         let file = files.find(|f| f.path.as_str() == path).expect(path);
-        let source = file.source.as_deref().unwrap();
+        let source = fs::read_to_string(self.dir.path().join(file.path.as_str())).unwrap();
         let (open, close) = (code.find("<<").unwrap(), code.rfind(">>").unwrap());
         let plain = format!(
             "{}{}{}",

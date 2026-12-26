@@ -418,8 +418,29 @@ fn the_export_has_no_limit_option() {
     assert_eq!(out.status, 2);
 }
 
-/// A copy of the fixture database with one change from `sql`. Return the envelope and the exit code.
-fn corrupted(name: &str, sql: &str) -> (i32, Value) {
+/// The sites of one file as the database stores them, with the name of each site.
+struct Sites<'a> {
+    names: &'a [String],
+    sites: Vec<Value>,
+}
+
+impl Sites<'_> {
+    fn name(&self, at: usize) -> &str {
+        &self.names[self.sites[at]["entity"].as_u64().unwrap() as usize]
+    }
+
+    fn at(&self, name: &str) -> Option<usize> {
+        (0..self.sites.len()).find(|&at| self.name(at) == name)
+    }
+
+    fn of_kind(&mut self, kind: &str) -> impl Iterator<Item = &mut Value> {
+        self.sites.iter_mut().filter(move |s| s["kind"] == kind)
+    }
+}
+
+/// A copy of the fixture database where `change` edits the stored sites of each file. Return the
+/// envelope and the exit code.
+fn corrupted(name: &str, mut change: impl FnMut(&mut Sites)) -> (i32, Value) {
     let copy = scratch_db(&format!("export-{name}"));
     let _ = fs::remove_file(&copy);
     fs::copy(&indexed().db, &copy).unwrap();
@@ -428,14 +449,48 @@ fn corrupted(name: &str, sql: &str) -> (i32, Value) {
         fs::copy(&wal, copy.with_extension("sqlite-wal")).unwrap();
     }
     let conn = rusqlite::Connection::open(&copy).unwrap();
-    conn.execute_batch(sql).unwrap();
+    let column = |sql: &str| -> Vec<String> {
+        let mut statement = conn.prepare(sql).unwrap();
+        let rows = statement.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let names: Vec<String> = column("SELECT value FROM entity ORDER BY ix")
+        .iter()
+        .map(|text| {
+            let entity: Value = serde_json::from_str(text).unwrap();
+            entity["name"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let mut changed = 0;
+    for (ix, text) in column("SELECT facts FROM file ORDER BY ix")
+        .iter()
+        .enumerate()
+    {
+        // The column holds the references and the sites of the file.
+        let (references, sites): (Value, Vec<Value>) = serde_json::from_str(text).unwrap();
+        let mut file = Sites {
+            names: &names,
+            sites: sites.clone(),
+        };
+        change(&mut file);
+        if file.sites != sites {
+            let text = serde_json::to_string(&(references, file.sites)).unwrap();
+            conn.execute(
+                "UPDATE file SET facts = ?1 WHERE ix = ?2",
+                rusqlite::params![text, ix as i64],
+            )
+            .unwrap();
+            changed += 1;
+        }
+    }
+    assert!(changed > 0, "{name}: the change touched no file");
     drop(conn);
     let out = run(&["export", "--db", copy.to_str().unwrap(), "--json"]);
     (out.status, serde_json::from_str(&out.stdout).unwrap())
 }
 
-fn assert_refused(name: &str, sql: &str, kind: &str) {
-    let (status, envelope) = corrupted(name, sql);
+fn assert_refused(name: &str, change: impl FnMut(&mut Sites), kind: &str) {
+    let (status, envelope) = corrupted(name, change);
     assert_eq!(status, 1, "{envelope}");
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"]["kind"], kind, "{envelope}");
@@ -446,7 +501,11 @@ fn assert_refused(name: &str, sql: &str, kind: &str) {
 fn an_extent_outside_its_file_is_refused() {
     assert_refused(
         "extent",
-        "UPDATE site SET end = end + 100000 WHERE kind = 'class'",
+        |file| {
+            for site in file.of_kind("class") {
+                site["extent"]["end"] = (site["extent"]["end"].as_u64().unwrap() + 100000).into();
+            }
+        },
         "export-extent",
     );
 }
@@ -455,7 +514,11 @@ fn an_extent_outside_its_file_is_refused() {
 fn a_body_outside_its_extent_is_refused() {
     assert_refused(
         "body",
-        "UPDATE site SET body_start = 0, body_end = 1 WHERE kind = 'class'",
+        |file| {
+            for site in file.of_kind("class") {
+                site["body"] = serde_json::json!({"start": 0, "end": 1});
+            }
+        },
         "export-extent",
     );
 }
@@ -464,8 +527,11 @@ fn a_body_outside_its_extent_is_refused() {
 fn a_container_that_does_not_hold_its_site_is_refused() {
     assert_refused(
         "container",
-        "UPDATE site SET container_id = (SELECT id FROM site WHERE name = 'greet')
-         WHERE name = 'norm'",
+        |file| {
+            if let (Some(norm), Some(greet)) = (file.at("norm"), file.at("greet")) {
+                file.sites[norm]["container"] = greet.into();
+            }
+        },
         "export-container",
     );
 }
@@ -473,12 +539,23 @@ fn a_container_that_does_not_hold_its_site_is_refused() {
 #[test]
 fn an_indexed_file_without_a_module_site_is_accepted() {
     // Before project 004, step C, this change gave the error kind `export-module`.
-    let (status, envelope) = corrupted(
-        "no-module",
-        "UPDATE site SET container_id = NULL WHERE container_id IN
-           (SELECT id FROM site WHERE kind = 'module');
-         DELETE FROM site WHERE kind = 'module' AND start = 0 AND end = 409",
-    );
+    let (status, envelope) = corrupted("no-module", |file| {
+        let module = file.sites.iter().position(|s| {
+            s["kind"] == "module" && s["extent"] == serde_json::json!({"start": 0, "end": 409})
+        });
+        let Some(module) = module else { return };
+        file.sites.remove(module);
+        // A container is an index into the sites of the file.
+        for site in &mut file.sites {
+            match site["container"].as_u64().map(|c| c as usize) {
+                Some(c) if c == module => {
+                    site.as_object_mut().unwrap().remove("container");
+                }
+                Some(c) if c > module => site["container"] = (c - 1).into(),
+                _ => {}
+            }
+        }
+    });
     assert_eq!(status, 0, "{envelope}");
     assert_eq!(envelope["ok"], true);
     crate::query_golden::harness::validate(&envelope).unwrap();
@@ -492,7 +569,11 @@ fn an_indexed_file_without_a_module_site_is_accepted() {
 
 #[test]
 fn a_site_of_any_kind_may_have_no_container() {
-    let (status, envelope) = corrupted("no-container", "UPDATE site SET container_id = NULL");
+    let (status, envelope) = corrupted("no-container", |file| {
+        for site in &mut file.sites {
+            site.as_object_mut().unwrap().remove("container");
+        }
+    });
     assert_eq!(status, 0, "{envelope}");
     assert!(
         envelope["value"]["sites"]
@@ -507,7 +588,11 @@ fn a_site_of_any_kind_may_have_no_container() {
 fn two_module_sites_in_one_file_are_refused() {
     assert_refused(
         "two-modules",
-        "UPDATE site SET kind = 'module' WHERE name = 'greet'",
+        |file| {
+            if let Some(greet) = file.at("greet") {
+                file.sites[greet]["kind"] = "module".into();
+            }
+        },
         "export-module",
     );
 }

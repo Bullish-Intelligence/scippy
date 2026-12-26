@@ -2,23 +2,27 @@ use std::fs;
 use std::path::Path;
 
 use scippy::Scippy;
-use scippy_model::{Outcome, Target};
+use scippy_model::Target;
 
-fn rows(snapshot: &scippy_model::Snapshot, path: &str) -> Vec<(String, usize, Option<usize>)> {
+fn rows(
+    root: &Path,
+    snapshot: &scippy_model::Snapshot,
+    path: &str,
+) -> Vec<(String, usize, Option<usize>)> {
     let file = snapshot
         .files
         .iter()
         .find(|f| f.path.as_str() == path)
         .unwrap();
-    let src = file.source.as_deref().unwrap();
+    let src = fs::read_to_string(root.join(path)).unwrap();
     file.references
         .iter()
         .map(|r| {
             let text = src[r.span.start as usize..r.span.end as usize].to_owned();
             let before = &src[..r.span.start as usize];
             let line = before.matches('\n').count() + 1;
-            let answer = match &r.outcome {
-                Outcome::Resolved(Target::Entity(id)) => Some(id.0 as usize),
+            let answer = match r.outcome.target() {
+                Some(Target::Entity(id)) => Some(id.0 as usize),
                 _ => None,
             };
             (text, line, answer)
@@ -48,7 +52,7 @@ fn rust_pack_resolves_crate_imports_and_local_items() {
     .unwrap();
     let indexed = Scippy::open(root).index().expect("rust index");
     let snapshot = indexed.snapshot();
-    let rows = rows(snapshot, "src/main.rs");
+    let rows = rows(root, snapshot, "src/main.rs");
     let target_name = |text: &str, line: usize| -> String {
         let (_, _, id) = rows
             .iter()
@@ -63,13 +67,12 @@ fn rust_pack_resolves_crate_imports_and_local_items() {
 
 #[test]
 fn rust_pack_splits_type_and_value_namespaces_and_shadows_lets() {
-    let indexed = Scippy::open(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/rust/fixtures/golden"),
-    )
-    .index()
-    .expect("rust fixture describes the project");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/rust/fixtures/golden");
+    let indexed = Scippy::open(&root)
+        .index()
+        .expect("rust fixture describes the project");
     let snapshot = indexed.snapshot();
-    let rows = rows(snapshot, "src/main.rs");
+    let rows = rows(&root, snapshot, "src/main.rs");
     let type_target = snapshot
         .entities
         .iter()
@@ -129,7 +132,7 @@ fn a_crate_with_a_library_and_a_program_indexes() {
     .unwrap();
     let indexed = Scippy::open(root).index().expect("rust index");
     let snapshot = indexed.snapshot();
-    let (_, _, target) = rows(snapshot, "src/main.rs")
+    let (_, _, target) = rows(root, snapshot, "src/main.rs")
         .into_iter()
         .find(|(text, line, _)| text == "start" && *line == 4)
         .expect("the call");

@@ -12,11 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 use scippy_model::{
     DeclKind, Diagnostic, IdentityFamily, InputLoss, InputProblem, OutlineRecord,
-    ProjectRelativePath, ReferenceKind, Scope, SymbolKind,
+    ProjectRelativePath, ReferenceKind, RootMode, Scope, SymbolKind,
 };
 
 use crate::error::PrepareError;
@@ -201,7 +199,7 @@ pub struct Manifest {
 pub trait LanguagePack: Send + Sync {
     /// Short stable identifier, for example `python`.
     fn id(&self) -> &'static str;
-    /// The identity family of the entities of this pack. The metalayer binds the entities of
+    /// The identity family of the entities of this pack. The identity store binds the entities of
     /// each family with the rules of that family. The default is [`IdentityFamily::Code`].
     fn identity_family(&self) -> IdentityFamily {
         IdentityFamily::Code
@@ -255,7 +253,7 @@ pub trait PreparedPack: Send + Sync {
     }
     /// The configuration files that change the facts of this project, such as `tsconfig.json`
     /// or the vault settings. A path is relative to the project root, or absolute. The default
-    /// is none. The core hashes each file at the start of a run, and the metalayer stores the
+    /// is none. The core hashes each file at the start of a run, and the store keeps the
     /// hashes in its input manifest. A file that does not exist counts too: when it appears,
     /// the input changes. The core adds the manifests that [`Analysis::manifest_name`] names
     /// by itself. With [`RootMode::ProjectOnly`], list no file that only an extra root needs.
@@ -288,46 +286,6 @@ pub trait PreparedPack: Send + Sync {
 struct Unconfigured;
 
 impl PreparedPack for Unconfigured {}
-
-/// Which roots of a project a run reads.
-///
-/// A pack can name extra roots: the code repositories of a notes workspace. In
-/// [`RootMode::ProjectOnly`], the run reads the project root and nothing else. A pack then
-/// ignores every source of an extra root. The vault rules of the project root still apply.
-/// In [`RootMode::LinksOnly`], the packs still name the extra roots, but only a native pack
-/// reads their files. A pack with a binding engine indexes the project root alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RootMode {
-    /// The project root and the extra roots that the packs name.
-    #[default]
-    All,
-    /// The project root only.
-    ProjectOnly,
-    /// The project root is indexed. The extra roots are link targets: the file lists of the
-    /// roots take part in link resolution, and no stack-graph pack parses a file of a root.
-    LinksOnly,
-}
-
-impl RootMode {
-    /// The mode of a run from both flags. The flags exclude each other: `None` when both are set.
-    pub fn from_flags(project_root_only: bool, roots_links_only: bool) -> Option<Self> {
-        match (project_root_only, roots_links_only) {
-            (true, true) => None,
-            (true, false) => Some(Self::ProjectOnly),
-            (false, true) => Some(Self::LinksOnly),
-            (false, false) => Some(Self::All),
-        }
-    }
-
-    pub fn is_project_only(self) -> bool {
-        self == Self::ProjectOnly
-    }
-
-    pub fn is_links_only(self) -> bool {
-        self == Self::LinksOnly
-    }
-}
 
 /// An explicit alias from a dependency name to a root. It settles a name that two roots share.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use scippy_metalayer::{Annotation, BindOutcome, Entity, EntityDetail, Locator, OutcomeRow, Tier};
+use scippy::store::{Annotation, BindOutcome, Entity, EntityDetail, Locator, OutcomeRow, Tier};
 use serde_json::{Value, json};
 
 use super::common::{Access, CliError, IdentityArgs, Output, execute_identity};

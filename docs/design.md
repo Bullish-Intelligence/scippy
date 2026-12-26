@@ -48,7 +48,8 @@ One name for one thing. The words below had several meanings and now have one.
 | entity key | the structural identity of an entity | "identity" as SCIP symbol assignment |
 | bind | match an entity of this run to an entity of an earlier run | "rebind" as Python name rebinding |
 | root | a folder of the project | shard, import root, root set |
-| store | the SQLite projection | "metalayer" |
+| store | the SQLite projection | "metalayer", which stays as the name of the command group |
+| edge | a typed link between two entities at one place | "relation", which is now the sum of the references of a file to one symbol |
 
 ## 2. Shape
 
@@ -325,23 +326,23 @@ identity binding are each a pure projection of it.
 
 ```rust
 pub struct Snapshot {
-    pub run: RunInfo,
-    pub units: Vec<Unit>,             // each root, with its content digest
+    pub run: RunInfo,                 // tool version, project root, options, roots, support files
     pub files: Vec<FileFacts>,        // one per accepted file, lost ones included
     pub entities: Vec<Entity>,
     pub outside: Vec<OutsideEntity>,  // builtins, external modules, tags
-    pub relations: Vec<Relation>,
+    pub edges: Vec<Edge>,
     pub losses: Vec<InputLoss>,
-    pub diagnostics: Vec<Diagnostic>,
+    pub diagnostics: Vec<AnalysisDiagnostic>,
 }
-pub enum FileStatus { Indexed { repaired: bool, partial: bool }, Lost(LossReason) }
+pub enum FileStatus { Indexed, Lost(LossReason) }
 
 pub struct Entity {
     pub key: EntityKey,               // the structure of the name, stable across runs
     pub kind: Kind,                   // closed base kind plus an open label
     pub name: String,
-    pub symbol: Option<String>,       // the SCIP symbol; the durable key comes from it
-    pub declaration: Option<Declaration>, // file, container names, parent, outline of a note
+    pub symbol: String,               // the SCIP symbol; the durable key comes from it
+    pub file: FileIx,
+    pub declaration: Option<Declaration>, // container names, parent, outline of a note
     pub container: Option<EntityId>,
     pub digests: Option<Digests>,     // signature, body, body tokens
     pub family: Code,                 // open: "code", "notes"; picks the bind rules
@@ -353,27 +354,36 @@ pub struct EntityKey {
 }
 pub struct KeyPart { pub ns: Code, pub name: String, pub discriminator: Option<String> }
 
-pub struct Site { pub entity: EntityId, pub name: Span, pub extent: Span, pub body: Option<Span> }
-
+// In FileFacts, in source order.
+pub struct Site {
+    pub entity: EntityId,
+    pub kind: DeclKind,
+    pub name: Span,
+    pub extent: Span,
+    pub body: Option<Span>,
+    pub container: Option<u32>,       // the site of the file that holds this one
+}
 pub struct Reference {
     pub span: Span,
-    pub role: Role,                   // closed
-    pub outcome: Outcome,
-    pub route: Option<Code>,          // how it was decided
+    pub usage: ReferenceUse,          // Definition | Embed | Import | Link | Use
+    pub kind: Option<ReferenceKind>,  // plain, member, or keyword name
+    pub outcome: Outcome<Target>,
 }
-pub enum Outcome {
-    Resolved(Target),
-    Ambiguous { candidates: Candidates<Target>, kind: AmbiguityKind },
-    Unresolved { reason: Code, exact: bool },
+pub enum Outcome<T> {
+    Resolved { target: T, limit: Option<KeptBound> },
+    Ambiguous { candidates: Candidates<T>, kind: AmbiguityKind, unordered: bool },
+    Unresolved { reason: String },
+    Bounded { bound: Bound },
 }
 pub enum Target { Entity(EntityId), Outside(OutsideId) }
 
-pub struct Relation {
-    pub kind: RelationKind,           // Inherits | Overrides | Link | Embed | Other(Code)
-    pub from: RelationEnd,
-    pub to: Outcome,                  // a link may be missing or ambiguous
-    pub at: Option<(FileIx, Span)>,
-    pub state: Option<Code>,
+pub struct Edge {
+    pub kind: EdgeKind,               // Alias | Embed | Import | Inheritance | Link | Override
+    pub file: FileIx,
+    pub span: Option<Span>,
+    pub from: Option<Target>,         // none for an edge of the file itself
+    pub to: Outcome<Target>,          // a link may be missing or ambiguous
+    pub link: Option<Link>,           // link kind, label, state, anchor
 }
 pub struct Code(Arc<str>);            // a stable text that a pack supplies
 ```
@@ -383,9 +393,9 @@ Rules:
 - A reference carries an entity id from the kernel to every projection. Nothing
   is flattened to a span and joined back.
 - Closed, language-neutral: spans, paths, roles, the three outcomes, base kinds,
-  loss reasons, the core relation kinds.
-- Open, supplied by a pack as `Code`: unresolved reasons, routes, kind labels,
-  family, link kinds and states.
+  loss reasons, the edge kinds.
+- Open, supplied by a pack: unresolved reasons, kind labels, family, link kinds
+  and states.
 - The entity key comes from the stable unit origin and structural container
   path. Each path component carries a namespace and name, plus a structural
   discriminator where needed, such as an overload signature. Run-local IDs
@@ -397,14 +407,19 @@ Rules:
 
 One crate, two modules, two SQLite files:
 
-- **Facts**: a read model of one fact set. It is rebuilt whenever its schema
-  version changes.
+- **Facts**: one published fact set and its revision. Each value of the fact set
+  is a row with its JSON text. A reader loads the fact set and asks it
+  (`query.rs`). A file with another format version is dropped and rebuilt.
 - **Identity**: entities, locators, outcomes of binding, and annotations. It is
-  durable and is migrated forward.
+  durable. A file with another format version is refused and stays as it is.
+
+There is one format of each file, and no code that reads an older one. A publish
+holds the write lock of the facts, binds and commits the identity, and then commits
+the facts. A stop at any point loses nothing: the next publish finds what is done.
 
 Identity binding links entities from the current run to durable IDs. The durable
 key is the SCIP symbol without the package version, and for notes the path or the
-id with the headings. It is the key of the databases that exist, so it stays.
+id with the headings.
 
 - An exact key binds, also after an edit. The entity stays `matched`. It does not bind when
   the content belonged to another entity in the last run, or when the entity was lost before
@@ -421,8 +436,8 @@ The tiers are a table of specifications (`identity/rebind/tiers.rs`).
 
 ### SCIP
 
-SCIP is an export at the edge, in its own optional crate. There is one encoder. Until
-the command line reads the fact set too, it encodes the analysis result. The symbol string is
+SCIP is an export at the edge, in its own optional crate. There is one encoder. It
+still encodes the analysis result and not the fact set. The symbol string is
 derived there from the entity key and the pack's `[symbols]` table. No other
 crate sees SCIP text or depends on protobuf.
 

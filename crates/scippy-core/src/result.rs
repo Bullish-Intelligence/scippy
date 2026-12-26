@@ -6,7 +6,7 @@
 //!
 //! The fields are private. The result computes `input_complete` and `analysis_exact` from its
 //! content and never stores them. The run report keeps the counters and the timings. They stay
-//! outside the equality of two results and outside the publish key.
+//! outside the equality of two results.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -18,9 +18,9 @@ use scippy_model::{
     AnalysisOccurrence, AnalysisReference, AnalysisSymbol, InputLoss, input_complete, sha256_hex,
 };
 
+use crate::RootMode;
 use crate::emit::{self, Document, Occurrence, ScipInput, SymbolInfo};
 use crate::error::ScippyError;
-use crate::language::RootMode;
 use crate::report::IndexReport;
 use crate::snapshot::{Capture, RunContext, lost_input, symbol_info};
 
@@ -57,7 +57,7 @@ pub struct AnalysisResult {
     /// The support files that the run read, sorted by path. Each one is part of the input.
     support_inputs: Vec<AnalysisInput>,
     /// The counters and the timings of the run. They are not part of the result: they stay out
-    /// of its equality and out of the publish key.
+    /// of its equality.
     report: IndexReport,
     /// The trace file and its lines, when the request names a trace file. The result keeps them
     /// until [`AnalysisResult::write_trace`] writes them. They are not part of the result.
@@ -78,33 +78,6 @@ impl fmt::Debug for EncodedScip {
             None => f.write_str("EncodedScip(not encoded)"),
         }
     }
-}
-
-/// Every field of an [`AnalysisResult`] that a publication depends on, with the flags that the
-/// result computes.
-///
-/// [`AnalysisResult::parts`] makes it with a destructuring pattern that has no `..`. A new field
-/// of the result stops the build there until `parts` handles the field: it adds the field here
-/// or leaves it out on purpose with `field: _`. The publish key destructures this type in the
-/// same way, so the key covers the new field too.
-#[derive(Debug)]
-pub struct AnalysisParts<'a> {
-    pub documents: &'a [AnalysisDocument],
-    pub lost_files: &'a [AnalysisFile],
-    pub references: &'a [AnalysisReference],
-    pub edges: &'a [AnalysisEdge],
-    pub external_symbols: &'a [AnalysisSymbol],
-    pub diagnostics: &'a [AnalysisDiagnostic],
-    pub input_complete: bool,
-    pub lost_input: &'a [InputLoss],
-    pub analysis_exact: bool,
-    pub bounded_references: usize,
-    pub tool_version: &'a str,
-    pub project_root: Cow<'a, str>,
-    pub shards: &'a [String],
-    pub options: &'a str,
-    pub root_mode: RootMode,
-    pub support_inputs: &'a [AnalysisInput],
 }
 
 impl AnalysisResult {
@@ -264,12 +237,15 @@ impl AnalysisResult {
     /// with the kind `Competing`. Any other `Competing` reference does not change this. This does
     /// not depend on [`input_complete`](Self::input_complete).
     pub fn analysis_exact(&self) -> bool {
-        self.bounded_references() == 0 && !self.references.iter().any(|r| r.is_unordered())
+        self.bounded_references() == 0 && !self.references.iter().any(|r| r.outcome.is_unordered())
     }
 
     /// The count of references whose search stopped at a limit. It counts both kinds.
     pub fn bounded_references(&self) -> usize {
-        self.references.iter().filter(|r| r.is_inexact()).count()
+        self.references
+            .iter()
+            .filter(|r| r.outcome.is_inexact())
+            .count()
     }
 
     pub fn tool_version(&self) -> &str {
@@ -331,46 +307,6 @@ impl AnalysisResult {
     /// Take the report out of the result.
     pub fn into_report(self) -> IndexReport {
         self.report
-    }
-
-    /// Every field that a publication depends on. See [`AnalysisParts`].
-    pub fn parts(&self) -> AnalysisParts<'_> {
-        let Self {
-            documents,
-            lost_files,
-            references,
-            edges,
-            external_symbols,
-            diagnostics,
-            lost_input,
-            tool_version,
-            project_root: _,
-            shards,
-            options,
-            root_mode,
-            support_inputs,
-            report: _,
-            trace: _,
-            scip: _,
-        } = self;
-        AnalysisParts {
-            documents,
-            lost_files,
-            references,
-            edges,
-            external_symbols,
-            diagnostics,
-            input_complete: self.input_complete(),
-            lost_input,
-            analysis_exact: self.analysis_exact(),
-            bounded_references: self.bounded_references(),
-            tool_version,
-            project_root: self.project_root(),
-            shards,
-            options,
-            root_mode: *root_mode,
-            support_inputs,
-        }
     }
 
     /// The SCIP index of the result. The first call encodes it, and each later call returns the
@@ -508,90 +444,6 @@ mod support {
             .copied()
             .unwrap_or(0)
     }
-
-    impl AnalysisResult {
-        /// An empty result with fixed run metadata, for the tests of other crates.
-        pub fn synthetic() -> Self {
-            Self {
-                documents: Vec::new(),
-                lost_files: Vec::new(),
-                references: Vec::new(),
-                edges: Vec::new(),
-                external_symbols: Vec::new(),
-                diagnostics: Vec::new(),
-                lost_input: Vec::new(),
-                tool_version: "test".into(),
-                project_root: PathBuf::from("/project"),
-                shards: Vec::new(),
-                options: "options".into(),
-                root_mode: RootMode::All,
-                support_inputs: Vec::new(),
-                report: IndexReport::default(),
-                trace: None,
-                scip: EncodedScip::default(),
-            }
-        }
-
-        /// Fix the SCIP bytes of the result. A synthetic result has a thin encoding, and a test
-        /// that checks the publish key needs bytes that it controls. A later change of a field
-        /// drops the bytes again.
-        pub fn set_scip(&mut self, bytes: &[u8]) {
-            self.scip = EncodedScip(OnceLock::from(bytes.to_vec()));
-        }
-
-        pub fn documents_mut(&mut self) -> &mut Vec<AnalysisDocument> {
-            self.scip = EncodedScip::default();
-            &mut self.documents
-        }
-        pub fn lost_files_mut(&mut self) -> &mut Vec<AnalysisFile> {
-            self.scip = EncodedScip::default();
-            &mut self.lost_files
-        }
-        pub fn references_mut(&mut self) -> &mut Vec<AnalysisReference> {
-            self.scip = EncodedScip::default();
-            &mut self.references
-        }
-        pub fn edges_mut(&mut self) -> &mut Vec<AnalysisEdge> {
-            self.scip = EncodedScip::default();
-            &mut self.edges
-        }
-        pub fn external_symbols_mut(&mut self) -> &mut Vec<AnalysisSymbol> {
-            self.scip = EncodedScip::default();
-            &mut self.external_symbols
-        }
-        pub fn diagnostics_mut(&mut self) -> &mut Vec<AnalysisDiagnostic> {
-            self.scip = EncodedScip::default();
-            &mut self.diagnostics
-        }
-        pub fn lost_input_mut(&mut self) -> &mut Vec<InputLoss> {
-            self.scip = EncodedScip::default();
-            &mut self.lost_input
-        }
-        pub fn shards_mut(&mut self) -> &mut Vec<String> {
-            self.scip = EncodedScip::default();
-            &mut self.shards
-        }
-        pub fn options_mut(&mut self) -> &mut String {
-            self.scip = EncodedScip::default();
-            &mut self.options
-        }
-        pub fn support_inputs_mut(&mut self) -> &mut Vec<AnalysisInput> {
-            self.scip = EncodedScip::default();
-            &mut self.support_inputs
-        }
-        pub fn set_project_root(&mut self, root: &str) {
-            self.scip = EncodedScip::default();
-            self.project_root = PathBuf::from(root);
-        }
-        pub fn set_tool_version(&mut self, version: &str) {
-            self.scip = EncodedScip::default();
-            self.tool_version = version.to_owned();
-        }
-        pub fn set_root_mode(&mut self, mode: RootMode) {
-            self.scip = EncodedScip::default();
-            self.root_mode = mode;
-        }
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -603,11 +455,32 @@ mod tests {
 
     use super::*;
 
+    /// An empty result of the project at `root`.
+    fn empty(root: &str) -> AnalysisResult {
+        AnalysisResult {
+            documents: Vec::new(),
+            lost_files: Vec::new(),
+            references: Vec::new(),
+            edges: Vec::new(),
+            external_symbols: Vec::new(),
+            diagnostics: Vec::new(),
+            lost_input: Vec::new(),
+            tool_version: "test".into(),
+            project_root: PathBuf::from(root),
+            shards: Vec::new(),
+            options: "options".into(),
+            root_mode: RootMode::All,
+            support_inputs: Vec::new(),
+            report: IndexReport::default(),
+            trace: None,
+            scip: EncodedScip::default(),
+        }
+    }
+
     #[test]
     fn the_encode_count_includes_a_call_on_another_thread() {
         let root = "/scippy-encode-count-thread";
-        let mut result = AnalysisResult::synthetic();
-        result.set_project_root(root);
+        let result = empty(root);
         assert_eq!(encode_calls(Path::new(root)), 0);
         std::thread::scope(|scope| {
             scope.spawn(|| result.encode_scip().unwrap());
@@ -620,7 +493,7 @@ mod tests {
     }
 
     fn with_trace(path: &Path) -> AnalysisResult {
-        let mut result = AnalysisResult::synthetic();
+        let mut result = empty("/project");
         result.keep_trace(Some(path.to_path_buf()), vec!["b".into(), "a".into()]);
         result
     }

@@ -14,15 +14,16 @@ mod kind;
 mod loss;
 mod path;
 mod records;
+mod root;
 mod span;
 mod symbol;
 
 pub use bound::{Bound, KeptBound, SearchWork};
 pub use candidates::{Candidates, TooFewCandidates};
 pub use canonical::{
-    BaseKind, Code, Declaration, Digests, Entity, EntityId, EntityKey, EntityOriginKey, FileFacts,
-    FileIx, FileStatus, KeyPart, Kind, Outcome, OutsideEntity, OutsideId, PackageKey, Reference,
-    Relation, RelationEnd, RelationKind, RunInfo, Site, Snapshot, Span as FactSpan, Target, Unit,
+    BaseKind, Code, Declaration, Digests, Edge, EdgeKind, Entity, EntityId, EntityKey,
+    EntityOriginKey, FileFacts, FileIx, FileStatus, KeyPart, Kind, Link, OutsideEntity, OutsideId,
+    PackageKey, Reference, ReferenceUse, RunInfo, Site, Snapshot, Span, Target,
 };
 pub use diagnostic::{Diagnostic, LostFile, Severity, Stage};
 pub use digest::sha256_hex;
@@ -32,7 +33,8 @@ pub use path::{PathError, ProjectRelativePath};
 pub use records::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
     AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSymbol, DeclRecord,
-    IdentityFamily, OutlineKind, OutlineRecord, ReferenceOutcome,
+    IdentityFamily, Outcome, OutlineKind, OutlineRecord, ReferenceOutcome,
 };
+pub use root::RootMode;
 pub use span::{LineIndex, Range, SourceAnchor};
 pub use symbol::{SymbolError, SymbolId, SymbolKind};

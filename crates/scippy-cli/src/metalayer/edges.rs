@@ -4,20 +4,11 @@ use std::fmt::Write;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use scippy_metalayer::{EdgeKind, EdgeQuery, EdgeRecord, SymbolRef, View};
+use scippy::model::{Edge, EdgeKind};
+use scippy::store::{EdgeQuery, Facts};
 use serde_json::{Value, json};
 
-use super::common::{CliError, Common, Output, execute, list_value};
-
-/// The kinds of an edge, in the order of the contract.
-const KINDS: [&str; 6] = [
-    "import",
-    "inheritance",
-    "override",
-    "alias",
-    "link",
-    "embed",
-];
+use super::common::{Common, Output, execute, list_value, symbol_value, target_option};
 
 /// List single edges, sorted by path, span, kind, source, and target.
 #[derive(ClapArgs, Debug)]
@@ -26,7 +17,7 @@ pub struct Args {
     common: Common,
     /// Keep this kind: import, inheritance, override, alias, link, or embed. Repeat the option
     /// to keep several kinds.
-    #[arg(long, value_name = "K", value_parser = clap::builder::PossibleValuesParser::new(KINDS))]
+    #[arg(long, value_name = "K", value_parser = clap::builder::PossibleValuesParser::new(EdgeKind::ALL.map(EdgeKind::code)))]
     kind: Vec<String>,
     /// Keep the edges of this source file.
     #[arg(long, value_name = "PATH")]
@@ -42,122 +33,73 @@ pub struct Args {
     state: Option<String>,
 }
 
-fn kind_of(text: &str) -> Option<EdgeKind> {
-    Some(match text {
-        "import" => EdgeKind::Import,
-        "inheritance" => EdgeKind::Inheritance,
-        "override" => EdgeKind::Override,
-        "alias" => EdgeKind::Alias,
-        "link" => EdgeKind::Link,
-        "embed" => EdgeKind::Embed,
-        _ => return None,
+pub(super) fn item(facts: &Facts, edge: &Edge) -> Value {
+    let symbol = |target| facts.symbol(target);
+    let target = edge.to.target().copied().map(symbol);
+    let site = matches!(edge.kind, EdgeKind::Link | EdgeKind::Embed);
+    let link = edge.link.clone().unwrap_or_default();
+    let mut candidates: Vec<_> = edge.to.candidates().iter().copied().map(symbol).collect();
+    candidates.sort();
+    json!({
+        "kind": edge.kind.code(),
+        "path": facts.path(edge.file),
+        "span": edge.span.map(|span| [span.start, span.end]),
+        "source": edge.from.map(symbol).map(symbol_value),
+        "target": target.map(symbol_value),
+        "target_path": target.filter(|_| site).and_then(|t| t.defined_in),
+        "anchor": link.anchor.map(symbol).map(|anchor| json!({
+            "symbol": anchor.symbol,
+            "file": anchor.file,
+            "kind": anchor.kind,
+            "display_name": anchor.name,
+        })),
+        "link_kind": link.kind,
+        "label": link.label,
+        "state": link.state,
+        "anchor_state": link.anchor_state,
+        "candidates": candidates.iter().map(|c| json!({
+            "symbol": c.symbol,
+            "file": c.file,
+            "path": c.defined_in,
+        })).collect::<Vec<_>>(),
     })
 }
 
-/// A symbol as `{symbol, file}`. The file is set for a local symbol.
-fn symbol(symbol: &Option<SymbolRef>) -> Value {
-    symbol
-        .as_ref()
-        .map_or(Value::Null, |s| json!({"symbol": s.symbol, "file": s.file}))
-}
-
-/// The path of the document that defines a symbol, or null.
-fn defined_in(view: &View<'_>, symbol: &SymbolRef) -> Result<Value, CliError> {
-    Ok(view
-        .symbol(symbol)?
-        .and_then(|s| s.defined_in)
-        .map_or(Value::Null, Value::String))
-}
-
-pub(super) fn item(view: &View<'_>, edge: &EdgeRecord) -> Result<Value, CliError> {
-    let site = matches!(edge.kind, EdgeKind::Link | EdgeKind::Embed);
-    let target_path = match (&edge.target, site) {
-        (Some(target), true) => defined_in(view, target)?,
-        _ => Value::Null,
-    };
-    let anchor = match &edge.anchor {
-        None => Value::Null,
-        Some(anchor) => {
-            let record = view.symbol(anchor)?;
-            json!({
-                "symbol": anchor.symbol,
-                "file": anchor.file,
-                "kind": record.as_ref().map(|r| r.kind.clone()),
-                "display_name": record.as_ref().map(|r| r.display_name.clone()),
-            })
-        }
-    };
-    let mut candidates = Vec::new();
-    for candidate in &edge.candidates {
-        candidates.push(json!({
-            "symbol": candidate.symbol,
-            "file": candidate.file,
-            "path": defined_in(view, candidate)?,
-        }));
-    }
-    Ok(json!({
-        "kind": edge.kind.as_str(),
-        "path": edge.path,
-        "span": edge.span.map(|(start, end)| [start, end]),
-        "source": symbol(&edge.source),
-        "target": symbol(&edge.target),
-        "target_path": target_path,
-        "anchor": anchor,
-        "link_kind": edge.link_kind,
-        "label": edge.label,
-        "state": edge.state,
-        "anchor_state": edge.anchor_state,
-        "candidates": candidates,
-    }))
-}
-
 pub fn run(args: Args) -> ExitCode {
-    execute("edges", &args.common, |view| {
-        let target = match (&args.to, &args.to_file) {
-            (None, _) => None,
-            (Some(symbol), Some(file)) => Some(SymbolRef::local(symbol, file)),
-            (Some(symbol), None) if symbol.starts_with("local ") => {
-                return Err(CliError::bad_argument(
-                    "a local symbol needs --to-file, the file that holds it",
-                ));
-            }
-            (Some(symbol), None) => Some(SymbolRef::global(symbol)),
-        };
-        let kinds = args
-            .kind
-            .iter()
-            .map(|k| kind_of(k))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| CliError::bad_argument("unknown kind"))?;
-        let edges = view.edges_where(&EdgeQuery {
-            kinds,
-            path: args.from.clone(),
-            target,
-            state: args.state.clone(),
-        })?;
-        let kept = args
-            .common
-            .limit
-            .map_or(edges.len(), |n| n.min(edges.len()));
-        let mut items = Vec::with_capacity(edges.len());
-        for edge in &edges {
-            items.push(item(view, edge)?);
-        }
-        let value = list_value(items, args.common.limit);
+    execute("edges", &args.common, |facts| {
+        let edges = facts.edges(&EdgeQuery {
+            kinds: args
+                .kind
+                .iter()
+                .filter_map(|k| EdgeKind::from_code(k))
+                .collect(),
+            path: args.from.as_deref(),
+            target: target_option(&args.to, &args.to_file)?,
+            state: args.state.as_deref(),
+        });
+        let value = list_value(
+            edges.iter().map(|edge| item(facts, edge)).collect(),
+            args.common.limit,
+        );
+        let kept = value["items"].as_array().map_or(0, Vec::len);
         let mut text = String::new();
         for edge in edges.iter().take(kept) {
-            let span = edge
-                .span
-                .map_or("-".to_owned(), |(start, end)| format!("{start}..{end}"));
             let _ = writeln!(
                 text,
-                "{}  {span}  {}  {}  {}",
-                edge.path,
-                edge.kind.as_str(),
-                edge.state.as_deref().unwrap_or("-"),
-                edge.target
+                "{}  {}  {}  {}  {}",
+                facts.path(edge.file),
+                edge.span.map_or("-".to_owned(), |span| format!(
+                    "{}..{}",
+                    span.start, span.end
+                )),
+                edge.kind.code(),
+                edge.link
                     .as_ref()
-                    .map_or("-", |target| target.symbol.as_str()),
+                    .and_then(|link| link.state.as_deref())
+                    .unwrap_or("-"),
+                edge.to
+                    .target()
+                    .map_or("-", |target| facts.symbol(*target).symbol),
             );
         }
         if kept < edges.len() {

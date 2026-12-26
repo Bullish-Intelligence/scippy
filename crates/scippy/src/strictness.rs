@@ -1,14 +1,14 @@
 //! The strictness of a publication, and the one check that applies it.
 //!
 //! [`Strictness::check`] is the only check. Every caller that writes output calls it with the
-//! analysis result before it opens a writer. A refusal writes no facts and no file.
+//! snapshot before it opens a writer. A refusal writes no facts and no file.
 //!
 //! Strictness decides only about input loss. A limited search is a separate fact: the result
 //! says `analysis_exact: false`, and no strictness refuses it.
 
-use scippy_core::{AnalysisResult, ScippyError};
+use scippy_model::Snapshot;
 
-use crate::scope::{Scope, ScopeResult, check_result};
+use crate::scope::{Scope, ScopeResult};
 
 /// When the run refuses lost input.
 #[derive(Clone, Debug, Default)]
@@ -25,19 +25,12 @@ pub enum Strictness {
     Scope(Scope),
 }
 
-/// Why a strictness check stopped the run.
+/// The run lost input that its strictness needs.
 #[derive(Debug)]
 pub struct Refusal {
     /// The lost input inside the selection, for a refusal of [`Strictness::Scope`]. `None` for a
     /// refusal of [`Strictness::Run`].
-    pub scope: Option<Box<ScopeResult>>,
-}
-
-impl Refusal {
-    /// The error of the refusal.
-    pub fn error(&self) -> ScippyError {
-        ScippyError::Incomplete
-    }
+    pub scope: Option<ScopeResult>,
 }
 
 impl Strictness {
@@ -57,31 +50,23 @@ impl Strictness {
         Ok(if strict { Self::Run } else { Self::Off })
     }
 
-    /// Refuse a result that lost input, as the strictness says. It reads the lost input only.
-    pub fn check(&self, result: &AnalysisResult) -> Result<(), Refusal> {
+    /// Refuse a snapshot that lost input, as the strictness says. A selection that passes gives
+    /// its result.
+    pub fn check(&self, snapshot: &Snapshot) -> Result<Option<ScopeResult>, Refusal> {
         match self {
-            Self::Off => Ok(()),
-            Self::Run if result.input_complete() => Ok(()),
+            Self::Off => Ok(None),
+            Self::Run if snapshot.input_complete() => Ok(None),
             Self::Run => Err(Refusal { scope: None }),
             Self::Scope(scope) => {
-                let checked = check_result(scope, result);
+                let checked = scope.check(snapshot);
                 if checked.complete() {
-                    Ok(())
+                    Ok(Some(checked))
                 } else {
                     Err(Refusal {
-                        scope: Some(Box::new(checked)),
+                        scope: Some(checked),
                     })
                 }
             }
-        }
-    }
-
-    /// The check of the selection for a result that passed [`check`](Self::check). It is `None`
-    /// for a strictness without a selection.
-    pub fn selection(&self, result: &AnalysisResult) -> Option<ScopeResult> {
-        match self {
-            Self::Scope(scope) => Some(check_result(scope, result)),
-            Self::Off | Self::Run => None,
         }
     }
 

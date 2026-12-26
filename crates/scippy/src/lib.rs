@@ -2,8 +2,8 @@
 //!
 //! The command line resolves flags and environment variables and prints; the library does
 //! neither. [`Scippy::open`] holds a root and its resolved configuration, and [`Scippy::index`]
-//! reads, resolves, and returns the canonical [`Snapshot`]. The SCIP file is the one that the
-//! command line writes.
+//! reads, resolves, and returns the canonical [`Snapshot`]. [`Indexed::publish`] stores it, and
+//! [`index_and_publish`] is the whole run of the command line.
 
 use std::path::{Path, PathBuf};
 
@@ -11,16 +11,24 @@ use scippy_core::{
     AnalysisResult, IndexRequest, LanguagePack, PreparedWorkspace, RootMode, ScippyError, analyze,
     write_scip,
 };
-use scippy_model::Snapshot;
+use scippy_model::{FileStatus, LossReason, Snapshot};
 use scippy_notes::NotesPack;
 use scippy_python::PythonScippyPack;
 use scippy_rust::RustPack;
 
+mod error;
 mod publish;
+mod run;
+mod scope;
+mod strictness;
 
-pub use publish::{Databases, Published, publish};
+pub use error::Error;
+pub use publish::{Databases, Published};
+pub use run::{IndexFailure, IndexRun, index_and_publish};
 pub use scippy_model as model;
 pub use scippy_store as store;
+pub use scope::{Scope, ScopeDiagnostic, ScopeFile, ScopeLoss, ScopeResult};
+pub use strictness::{Refusal, Strictness};
 
 /// The configuration of one indexing request, resolved once.
 #[derive(Clone, Debug)]
@@ -77,13 +85,7 @@ impl Scippy {
 
     /// The built-in packs. They are data folders plus their glue.
     pub fn packs() -> [&'static dyn LanguagePack; 3] {
-        [
-            &PythonScippyPack,
-            &NotesPack {
-                section_digests: true,
-            },
-            &RustPack,
-        ]
+        [&PythonScippyPack, &NotesPack, &RustPack]
     }
 
     fn request(&self) -> IndexRequest {
@@ -99,11 +101,7 @@ impl Scippy {
     /// Index the project and return the canonical fact set. Nothing is printed and no file is
     /// written.
     pub fn index(&self) -> Result<Indexed, ScippyError> {
-        let request = self.request();
-        let workspace = PreparedWorkspace::new(&request, &Self::packs())?;
-        let result = analyze(&workspace)?;
-        let snapshot = result.snapshot();
-        Ok(Indexed { snapshot, result })
+        Indexed::new(&self.request(), &Self::packs())
     }
 }
 
@@ -114,6 +112,12 @@ pub struct Indexed {
 }
 
 impl Indexed {
+    /// Index the project of a request with these packs.
+    pub fn new(request: &IndexRequest, packs: &[&dyn LanguagePack]) -> Result<Self, ScippyError> {
+        let workspace = PreparedWorkspace::new(request, packs)?;
+        Ok(analyze(&workspace)?.into())
+    }
+
     /// The canonical fact set. Every projection reads this value.
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
@@ -138,12 +142,40 @@ impl Indexed {
         &self.result
     }
 
+    /// See [`Snapshot::input_complete`].
     pub fn input_complete(&self) -> bool {
-        self.result.input_complete()
+        self.snapshot.input_complete()
     }
 
+    /// See [`Snapshot::analysis_exact`].
     pub fn analysis_exact(&self) -> bool {
-        self.result.analysis_exact()
+        self.snapshot.analysis_exact()
+    }
+
+    /// The run lost input other than notes that are symbolic links or not UTF-8. Such a note is
+    /// common in a project of code: a `CLAUDE.md` that links to `AGENTS.md`, or a text from
+    /// another program. The run reports it, and `input_complete` is false, but the command line
+    /// does not call the run incomplete for it.
+    pub fn lost_more_than_notes(&self) -> bool {
+        self.snapshot.losses.iter().any(|loss| {
+            !matches!(
+                loss.reason,
+                LossReason::InvalidUtf8 | LossReason::SymlinkSkipped
+            ) || !self.snapshot.files.iter().any(|file| {
+                Some(file.path.as_str()) == loss.path()
+                    && file.pack.as_deref() == Some("notes")
+                    && file.status == FileStatus::Lost(loss.reason)
+            })
+        })
+    }
+}
+
+impl From<AnalysisResult> for Indexed {
+    fn from(result: AnalysisResult) -> Self {
+        Self {
+            snapshot: result.snapshot(),
+            result,
+        }
     }
 }
 

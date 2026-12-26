@@ -1,7 +1,7 @@
 use std::fs;
 
 use scippy::Scippy;
-use scippy_model::{Outcome, Target};
+use scippy_model::Target;
 
 #[test]
 fn the_facade_indexes_a_fresh_project_and_returns_the_canonical_fact_set() {
@@ -37,17 +37,19 @@ fn the_facade_indexes_a_fresh_project_and_returns_the_canonical_fact_set() {
     assert!(
         main.references
             .iter()
-            .any(|r| matches!(r.outcome, Outcome::Resolved(Target::Entity(_)))),
+            .any(|r| matches!(r.outcome.target(), Some(Target::Entity(_)))),
         "a cross-file reference is typed in the canonical fact set"
     );
     assert!(!indexed.scip_bytes().unwrap().is_empty());
     let mut store = scippy_store::FactsStore::open(dir.path().join("facts.db")).unwrap();
-    let published = store.publish(snapshot).unwrap();
+    let published = store
+        .publish(snapshot, &scippy_store::PublishOptions::default())
+        .unwrap();
     assert!(!published.skipped);
-    let back = store.snapshot().unwrap().expect("stored snapshot");
-    let mut left = snapshot.clone();
-    let mut right = back.clone();
-    left.canonicalize();
-    right.canonicalize();
-    assert_eq!(left, right);
+    let back = store.read().unwrap().expect("a stored revision");
+    assert_eq!(&back.snapshot, snapshot);
+    // The snapshot of a run is canonical.
+    let mut canonical = snapshot.clone();
+    canonical.canonicalize();
+    assert_eq!(&canonical, snapshot);
 }

@@ -1,8 +1,6 @@
 //! The rebinding engine: give each declaration of a new run an old entity id or a new id.
 //!
-//! It is the engine of the identity store of `scippy-metalayer`, and it reads the canonical
-//! [`Snapshot`]. Both engines write the same rows, so either one can bind a store that the other
-//! one bound.
+//! It reads the canonical [`Snapshot`].
 //!
 //! The engine is generic over the family of the entities. A family supplies its items (the
 //! declarations of the new run), and its tier list. The code family has tiers T1, T1h, T2f, T2,
@@ -38,7 +36,7 @@ pub(crate) const ORPHAN_GC_PUBLISHES: usize = 100;
 const META_RECENT_DIGESTS: &str = "recent_digests";
 
 /// The `meta` key of the items digest of a family.
-fn items_meta_key(family: Family) -> &'static str {
+pub(super) fn items_meta_key(family: Family) -> &'static str {
     match family {
         Family::Code => "bound_items_digest",
         Family::Note => "bound_items_digest_note",

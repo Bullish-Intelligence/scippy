@@ -1,13 +1,9 @@
-//! Tests of the rebinding engine. They publish snapshots and read the identity tables.
+//! Tests of the binding of code declarations. They bind snapshots and read the identity tables.
 
-use std::path::PathBuf;
+use scippy_model::{Declaration, Digests, Snapshot};
 
-use rusqlite::Connection;
-use scippy_core::{AnalysisDocument, AnalysisResult, AnalysisSymbol, DeclRecord};
-
-use crate::identity::{IdentityOptions, IdentityStore};
-use crate::publish::sha256_hex;
-use crate::rebind::{MIN_BODY_TOKENS, RebindInput, min_body_tokens, rebind, symbol_key};
+use super::bind_test_world::{Row, World as Base, entity, file_facts, snapshot};
+use super::rebind::symbol_key;
 use crate::*;
 
 /// One declaration of a test file.
@@ -109,149 +105,82 @@ fn key(desc: &str) -> String {
 }
 
 struct World {
-    dir: tempfile::TempDir,
-    layer: Metalayer,
-    ids: FixedIds,
+    base: Base,
     ver: String,
     tag: String,
     /// The version is part of the options of the run. A test turns it off.
     ver_in_options: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Row {
-    id: String,
-    kind: String,
-    path: String,
-    name: String,
-    key: String,
-    outcome: Option<String>,
-    tier: Option<String>,
+impl std::ops::Deref for World {
+    type Target = Base;
+    fn deref(&self) -> &Base {
+        &self.base
+    }
 }
 
 impl World {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
         Self {
-            dir,
-            layer,
-            ids: FixedIds::default(),
+            base: Base::new(),
             ver: "1.0".into(),
             tag: String::new(),
             ver_in_options: true,
         }
     }
 
-    fn identity_path(&self) -> PathBuf {
-        self.dir.path().join("layer.identity.db")
-    }
-
-    fn snapshot(&self, files: &[File]) -> AnalysisResult {
-        let documents = files
-            .iter()
-            .map(|f| {
-                // The text of a file follows its declarations, unless a test sets it.
-                let source = if f.source.is_empty() {
-                    f.syms
-                        .iter()
-                        .map(|s| {
-                            format!(
-                                "{} {} {:?} {:?} {:?} {:?} {:?}\n",
-                                s.desc, s.name, s.container, s.sig, s.body, s.tokens, s.parent
-                            )
-                        })
-                        .collect()
-                } else {
-                    f.source.clone()
-                };
-                (f, source)
-            })
-            .map(|(f, source)| AnalysisDocument {
-                path: crate::tests::path_of(&f.path),
-                language: "Python".into(),
-                pack: Some("python".into()),
-                identity: scippy_core::IdentityFamily::Code,
-                real_path: None,
-                sha256: Some(sha256_hex(source.as_bytes())),
-                source: source.into(),
-                stale: false,
-                occurrences: Vec::new(),
-                symbols: f
-                    .syms
+    fn snapshot(&self, files: &[File]) -> Snapshot {
+        let mut facts = Vec::new();
+        let mut entities = Vec::new();
+        for (at, f) in files.iter().enumerate() {
+            // The text of a file follows its declarations, unless a test sets it.
+            let source = if f.source.is_empty() {
+                f.syms
                     .iter()
                     .map(|s| {
-                        let mut decl = DeclRecord::default();
-                        decl.container = s.container.clone();
-                        decl.parent = s
-                            .parent
-                            .as_ref()
-                            .map(|p| format!("scip-python python pkg {} {p}", self.ver));
-                        decl.sig_digest = s.sig.clone();
-                        decl.body_digest = s.body.clone();
-                        decl.body_tokens = s.tokens;
-                        AnalysisSymbol {
-                            symbol: crate::tests::sym(&format!(
-                                "scip-python python pkg {} {}",
-                                self.ver, s.desc
-                            )),
-                            kind: crate::tests::kind_of(s.kind),
-                            display_name: s.name.clone(),
-                            implements: Vec::new(),
-                            references: Vec::new(),
-                            decl: Some(decl),
-                        }
+                        format!(
+                            "{} {} {:?} {:?} {:?} {:?} {:?}\n",
+                            s.desc, s.name, s.container, s.sig, s.body, s.tokens, s.parent
+                        )
                     })
-                    .collect(),
-                sites: Vec::new(),
-            })
-            .collect();
-        {
-            let mut s = AnalysisResult::synthetic();
-            *s.documents_mut() = documents;
-            *s.options_mut() = if self.ver_in_options {
-                format!("{}/{}", self.ver, self.tag)
+                    .collect()
             } else {
-                self.tag.clone()
+                f.source.clone()
             };
-            s
+            facts.push(file_facts(&f.path, &source));
+            for s in &f.syms {
+                let symbol = |desc: &str| format!("scip-python python pkg {} {desc}", self.ver);
+                let mut declared = entity(
+                    "code",
+                    at,
+                    s.kind,
+                    &s.name,
+                    symbol(&s.desc),
+                    Declaration {
+                        container: s.container.clone(),
+                        parent: s.parent.as_deref().map(symbol),
+                        outline: None,
+                    },
+                );
+                declared.digests = Some(Digests {
+                    signature: s.sig.clone(),
+                    body: s.body.clone(),
+                    body_tokens: s.tokens,
+                });
+                entities.push(declared);
+            }
         }
+        let options = if self.ver_in_options {
+            format!("{}/{}", self.ver, self.tag)
+        } else {
+            self.tag.clone()
+        };
+        snapshot(facts, entities, &options)
     }
 
-    fn publish(&mut self, files: &[File]) -> RebindReport {
+    fn publish(&mut self, files: &[File]) -> BindReport {
         let snapshot = self.snapshot(files);
-        let identity = self.identity_path();
-        let facts = self.dir.path().join("layer.sqlite");
-        crate::differential::publish(&mut self.layer, &snapshot, &facts, &identity, &self.ids)
-    }
-
-    fn db(&self) -> Connection {
-        Connection::open(self.identity_path()).unwrap()
-    }
-
-    fn rows(&self) -> Vec<Row> {
-        let db = self.db();
-        let mut st = db
-            .prepare(
-                "SELECT e.id, e.kind, l.path, l.name, l.key, o.outcome, o.tier
-                 FROM entity e JOIN locator l ON l.entity_id = e.id AND l.seq = 0
-                 LEFT JOIN outcome o ON o.entity_id = e.id ORDER BY e.id",
-            )
-            .unwrap();
-        st.query_map([], |r| {
-            Ok(Row {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                path: r.get(2)?,
-                name: r.get(3)?,
-                key: r.get(4)?,
-                outcome: r.get(5)?,
-                tier: r.get(6)?,
-            })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+        self.base.bind(&snapshot)
     }
 
     /// The row of the declaration with this descriptor.
@@ -273,7 +202,7 @@ impl World {
 
     /// `matched`, `moved:T3`, `ambiguous:T2`, or `orphaned`.
     fn state(&self, desc: &str) -> String {
-        state_of(&self.row(desc))
+        self.row(desc).state()
     }
 
     fn count(&self, table: &str) -> i64 {
@@ -316,30 +245,12 @@ impl World {
     }
 
     fn candidates(&self, desc: &str) -> Vec<String> {
-        let id = self.row(desc).id;
-        let text: Option<String> = self
-            .db()
-            .query_row(
-                "SELECT candidates FROM outcome WHERE entity_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        text.map(|t| serde_json::from_str(&t).unwrap())
-            .unwrap_or_default()
-    }
-
-    fn store(&self) -> IdentityStore {
-        IdentityStore::open(self.identity_path(), &IdentityOptions::default()).unwrap()
+        self.candidates_of(&self.row(desc).id)
     }
 }
 
 fn state_of(row: &Row) -> String {
-    match (&row.outcome, &row.tier) {
-        (None, _) => "matched".into(),
-        (Some(o), Some(t)) => format!("{o}:{t}"),
-        (Some(o), None) => o.clone(),
-    }
+    row.state()
 }
 
 fn ids_of(world: &World) -> Vec<String> {
@@ -412,14 +323,11 @@ fn publishing_the_same_input_twice_changes_nothing() {
     )];
     w.publish(&files);
     let before = w.dump();
-    let facts = crate::tests::dump_facts(&w.layer);
-    assert!(!facts.is_empty());
-    // A republish clears and writes every fact again. The identities and the facts stay.
+    // The identities stay.
     for _ in 0..2 {
         let again = w.publish(&files);
         assert!(again.skipped);
         assert_eq!(w.dump(), before);
-        assert_eq!(crate::tests::dump_facts(&w.layer), facts);
     }
 }
 
@@ -719,7 +627,7 @@ fn a_veto_blocks_t1_too() {
 }
 
 #[test]
-fn t3_binds_a_declaration_that_moves_to_another_file() {
+fn t3_keeps_for_review_a_moved_declaration_with_another_body() {
     let mut w = World::new();
     w.publish(&[
         file("a.py", vec![func("a/f().", "f"), func("a/g().", "g")]),
@@ -733,11 +641,12 @@ fn t3_binds_a_declaration_that_moves_to_another_file() {
             vec![func("b/f().", "f").body("edited"), func("b/h().", "h")],
         ),
     ]);
-    assert_eq!(report.bound.get("T3"), Some(&1));
-    let row = w.row("b/f().");
-    assert_eq!(row.id, id);
-    assert_eq!(state_of(&row), "moved:T3");
-    assert_eq!(row.path, "b.py");
+    assert_eq!(report.bound.get("T3"), None);
+    assert_eq!(report.ambiguous, 1);
+    assert_eq!(report.minted, 1);
+    assert_eq!(w.state("a/f()."), "ambiguous:T3");
+    assert_eq!(w.candidates("a/f()."), vec![key("b/f().")]);
+    assert_ne!(w.row("b/f().").id, id);
 }
 
 fn class(desc: &str, name: &str) -> Sym {
@@ -1152,9 +1061,8 @@ fn the_engine_restores_the_ids_after_a_failure_between_the_two_commits() {
     w.ver = "2.0".into();
     let two = vec![file("a.py", vec![func("a/f().", "f"), func("a/g().", "g")])];
     let snapshot = w.snapshot(&two);
-    let digest = "lost-facts-digest";
-    let input = RebindInput::from_snapshot(&snapshot, digest, None);
-    rebind(&mut w.store(), &input, &w.ids).unwrap();
+    let options = w.options(&snapshot);
+    w.store().bind(&snapshot, &options, &w.ids).unwrap();
     // The next publish still holds the old facts. The first run publishes again with the
     // old input: every entity binds by T1, and no id changes.
     w.ver = "1.0".into();
@@ -1162,43 +1070,6 @@ fn the_engine_restores_the_ids_after_a_failure_between_the_two_commits() {
     assert_eq!(again.bound.get("T1"), Some(&1));
     assert_eq!(w.row("a/f().").id, id);
     assert_eq!(w.state("a/f()."), "matched");
-}
-
-#[test]
-fn the_identity_store_has_its_own_root_set_guard() {
-    let mut w = World::new();
-    w.publish(&[file("a.py", vec![func("a/f().", "f")])]);
-    let id = w.row("a/f().").id;
-    // A second facts database of another project, and the same identity store.
-    let mut other = Metalayer::open(w.dir.path().join("other.sqlite")).unwrap();
-    let mut s = w.snapshot(&[file("a.py", vec![func("a/f().", "f")])]);
-    s.set_project_root("/elsewhere");
-    let path = w.identity_path();
-    let refused = other.publish_with_identity_ids(&s, &PublishOptions::default(), &path, &w.ids);
-    assert!(matches!(
-        refused,
-        Err(scippy_core::ScippyError::RootSetMismatch { .. })
-    ));
-    let options = PublishOptions {
-        replace_root_set: true,
-        ..PublishOptions::default()
-    };
-    let report = other
-        .publish_with_identity_ids(&s, &options, &path, &w.ids)
-        .unwrap()
-        .rebind
-        .unwrap();
-    assert_eq!(report.bound.get("T1"), Some(&1));
-    assert_eq!(w.row("a/f().").id, id);
-}
-
-#[test]
-fn a_publish_without_an_identity_store_makes_none() {
-    let mut w = World::new();
-    let s = w.snapshot(&[file("a.py", vec![func("a/f().", "f")])]);
-    let published = w.layer.publish(&s, &PublishOptions::default()).unwrap();
-    assert!(published.rebind.is_none());
-    assert!(!w.identity_path().exists());
 }
 
 #[test]
@@ -1280,32 +1151,51 @@ fn a_version_only_bump_rebinds_and_updates_the_symbol_in_place() {
 }
 
 #[test]
-fn the_minimum_body_size_reads_the_environment() {
-    // The variable is read when a run starts. Only a whole number counts.
-    assert_eq!(min_body_tokens(), MIN_BODY_TOKENS);
-}
-
-#[test]
 fn the_bound_digest_is_set_only_after_both_families_commit() {
     let mut w = World::new();
     let one = vec![file("a.py", vec![func("a/f().", "f")])];
     w.publish(&one);
     let first = w.store().bound_input_digest().unwrap().unwrap();
-    assert_ne!(first, "second");
-    // The publish commits the code family, then the notes family. Stop after the first commit.
-    let snapshot = w.snapshot(&one);
-    let code = RebindInput::from_snapshot(&snapshot, "second", None);
-    let notes = RebindInput::notes_from_snapshot(&snapshot, "second");
-    crate::rebind::rebind_not_last(&mut w.store(), &code, &w.ids).unwrap();
+    let before = w.dump();
+    // A note run stops the bind after the code family has written its rows.
+    w.db()
+        .execute_batch(
+            "CREATE TRIGGER trap BEFORE INSERT ON entity WHEN NEW.family = 'note'
+             BEGIN SELECT RAISE(ABORT, 'stopped here'); END;",
+        )
+        .unwrap();
+    let mut two = w.snapshot(&[file("a.py", vec![func("a/f().", "f"), func("a/g().", "g")])]);
+    two.files.push(file_facts("n.md", "note"));
+    two.entities.push(note_entity(1, "n.md"));
+    let options = w.options(&two);
+    assert!(w.store().bind(&two, &options, &w.ids).is_err());
     assert_eq!(
         w.store().bound_input_digest().unwrap().as_deref(),
         Some(first.as_str()),
         "a reader must not see the new digest while the notes are unbound"
     );
-    // The second commit binds the notes and sets the digest in one transaction.
-    rebind(&mut w.store(), &notes, &w.ids).unwrap();
+    assert_eq!(w.dump(), before);
+    // The next run binds both families and sets the digest.
+    w.db().execute_batch("DROP TRIGGER trap;").unwrap();
+    w.store().bind(&two, &options, &w.ids).unwrap();
     assert_eq!(
-        w.store().bound_input_digest().unwrap().as_deref(),
-        Some("second")
+        w.store().bound_input_digest().unwrap(),
+        Some(options.input_digest)
     );
+}
+
+/// The record of a note with no text.
+fn note_entity(file: usize, path: &str) -> scippy_model::Entity {
+    entity(
+        "notes",
+        file,
+        "File",
+        path,
+        format!("scip-loci loci vault . {path}/"),
+        Declaration {
+            container: Vec::new(),
+            parent: None,
+            outline: Some(scippy_model::OutlineRecord::default()),
+        },
+    )
 }

@@ -1,15 +1,11 @@
-//! Tests of the note family of the rebinding engine (tiers M2 to M5 and the duplicate rule).
+//! Tests of the binding of notes (tiers M2 to M5 and the duplicate rule).
 //!
 //! The tests write notes as Markdown text. A small reader in this file makes the records that
-//! the Loci pack makes: the real pack has its own tests, which use the same engine.
+//! the Loci pack makes.
 
-use rusqlite::Connection;
-use scippy_core::{
-    AnalysisDocument, AnalysisResult, AnalysisSymbol, DeclRecord, IdentityFamily, OutlineKind,
-    OutlineRecord,
-};
+use scippy_model::{Declaration, Entity, OutlineKind, OutlineRecord, Snapshot, sha256_hex};
 
-use crate::publish::sha256_hex;
+use super::bind_test_world::{Row, World as Base, entity, file_facts, snapshot};
 use crate::*;
 
 /// One note of a test run.
@@ -46,22 +42,26 @@ fn digest(text: &str) -> (String, u32) {
     )
 }
 
-fn symbol(desc: &str, name: &str, kind: &str, record: OutlineRecord) -> AnalysisSymbol {
-    let mut decl = DeclRecord::default();
-    decl.outline = Some(record);
-    AnalysisSymbol {
-        symbol: crate::tests::sym(&format!("scip-loci loci vault . {desc}")),
-        kind: crate::tests::kind_of(kind),
-        display_name: name.into(),
-        implements: Vec::new(),
-        references: Vec::new(),
-        decl: Some(decl),
-    }
+/// One record of a note as a declared entity of file `at`.
+fn declared(at: usize, desc: &str, name: &str, kind: &str, record: OutlineRecord) -> Entity {
+    entity(
+        "notes",
+        at,
+        kind,
+        name,
+        format!("scip-loci loci vault . {desc}"),
+        Declaration {
+            container: Vec::new(),
+            parent: None,
+            outline: Some(record),
+        },
+    )
 }
 
-/// The document of a note, as the Loci pack gives it.
-fn document(n: &Note) -> AnalysisDocument {
-    let mut symbols = vec![symbol(
+/// The entities of the note in file `at`, as the Loci pack gives them.
+fn records(at: usize, n: &Note) -> Vec<Entity> {
+    let mut symbols = vec![declared(
+        at,
         &format!("{}/", n.path),
         &n.path,
         "File",
@@ -100,7 +100,8 @@ fn document(n: &Note) -> AnalysisDocument {
             .find(|h| h.1 <= *level)
             .map_or(lines.len(), |h| h.0);
         let (section, tokens) = digest(&lines[line + 1..end].join("\n"));
-        symbols.push(symbol(
+        symbols.push(declared(
+            at,
             &format!("{}/`{text}-{k}`.", n.path),
             text,
             "Namespace",
@@ -118,7 +119,8 @@ fn document(n: &Note) -> AnalysisDocument {
     }
     for l in &lines {
         if let Some((_, id)) = l.rsplit_once(" ^") {
-            symbols.push(symbol(
+            symbols.push(declared(
+                at,
                 &format!("{}/`^{id}`.", n.path),
                 &format!("^{id}"),
                 "Key",
@@ -130,105 +132,36 @@ fn document(n: &Note) -> AnalysisDocument {
             ));
         }
     }
-    AnalysisDocument {
-        path: crate::tests::path_of(&n.path),
-        language: "Markdown".into(),
-        pack: Some("loci".into()),
-        identity: IdentityFamily::Notes,
-        real_path: None,
-        sha256: Some(sha256_hex(n.text.as_bytes())),
-        source: n.text.as_str().into(),
-        stale: false,
-        occurrences: Vec::new(),
-        symbols,
-        sites: Vec::new(),
+    symbols
+}
+
+/// A snapshot of the vault with these notes.
+fn vault(notes: &[Note]) -> Snapshot {
+    let files = notes.iter().map(|n| file_facts(&n.path, &n.text)).collect();
+    let entities = notes
+        .iter()
+        .enumerate()
+        .flat_map(|(at, n)| records(at, n))
+        .collect();
+    snapshot(files, entities, "")
+}
+
+struct World(Base);
+
+impl std::ops::Deref for World {
+    type Target = Base;
+    fn deref(&self) -> &Base {
+        &self.0
     }
-}
-
-#[derive(Debug, Clone)]
-struct Row {
-    id: String,
-    kind: String,
-    path: String,
-    name: String,
-    container: String,
-    key: String,
-    parent: Option<String>,
-    outcome: Option<String>,
-    tier: Option<String>,
-}
-
-impl Row {
-    /// `matched`, `moved:M2`, `ambiguous:M5`, or `orphaned`.
-    fn state(&self) -> String {
-        match (&self.outcome, &self.tier) {
-            (None, _) => "matched".into(),
-            (Some(o), Some(t)) => format!("{o}:{t}"),
-            (Some(o), None) => o.clone(),
-        }
-    }
-}
-
-/// A result of the vault with these documents.
-fn synthetic(documents: Vec<AnalysisDocument>) -> AnalysisResult {
-    let mut s = AnalysisResult::synthetic();
-    *s.documents_mut() = documents;
-    s.set_project_root("/vault");
-    s.options_mut().clear();
-    s
-}
-
-struct World {
-    dir: tempfile::TempDir,
-    layer: Metalayer,
-    ids: FixedIds,
 }
 
 impl World {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
-        Self {
-            dir,
-            layer,
-            ids: FixedIds::default(),
-        }
+        Self(Base::new())
     }
 
-    fn publish(&mut self, notes: &[Note]) -> RebindReport {
-        let snapshot = synthetic(notes.iter().map(document).collect());
-        let identity = self.dir.path().join("layer.identity.db");
-        let facts = self.dir.path().join("layer.sqlite");
-        crate::differential::publish(&mut self.layer, &snapshot, &facts, &identity, &self.ids)
-    }
-
-    fn rows(&self) -> Vec<Row> {
-        let db = Connection::open(self.dir.path().join("layer.identity.db")).unwrap();
-        let mut st = db
-            .prepare(
-                "SELECT e.id, e.kind, l.path, l.name, l.container, l.key, e.parent_id,
-                        o.outcome, o.tier
-                 FROM entity e JOIN locator l ON l.entity_id = e.id AND l.seq = 0
-                 LEFT JOIN outcome o ON o.entity_id = e.id
-                 WHERE e.family = 'note' ORDER BY e.id",
-            )
-            .unwrap();
-        st.query_map([], |r| {
-            Ok(Row {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                path: r.get(2)?,
-                name: r.get(3)?,
-                container: r.get(4)?,
-                key: r.get(5)?,
-                parent: r.get(6)?,
-                outcome: r.get(7)?,
-                tier: r.get(8)?,
-            })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+    fn publish(&mut self, notes: &[Note]) -> BindReport {
+        self.0.bind(&vault(notes))
     }
 
     /// The one row of a kind and a name. The name of a heading is its text.
@@ -263,16 +196,7 @@ impl World {
     }
 
     fn candidates(&self, id: &str) -> Vec<String> {
-        let db = Connection::open(self.dir.path().join("layer.identity.db")).unwrap();
-        let text: Option<String> = db
-            .query_row(
-                "SELECT candidates FROM outcome WHERE entity_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        text.map(|t| serde_json::from_str(&t).unwrap())
-            .unwrap_or_default()
+        self.candidates_of(id)
     }
 
     fn count(&self) -> usize {
@@ -490,7 +414,7 @@ fn m3_leaves_a_block_id_that_two_notes_claim_ambiguous() {
 }
 
 #[test]
-fn a_heading_moves_under_another_parent_by_m4() {
+fn a_heading_that_moves_under_another_parent_with_another_section_waits_for_review() {
     let mut w = World::new();
     w.publish(&[note("a.md", "# One\n\n## Item\n\nfoo\n\n# Two\n\nbar\n")]);
     let old = w.row("heading", "Item");
@@ -499,11 +423,19 @@ fn a_heading_moves_under_another_parent_by_m4() {
         "a.md",
         "# One\n\nfoo\n\n# Two\n\nbar\n\n## Item\n\nchanged\n",
     )]);
-    assert_eq!(report.bound.get("M4"), Some(&1));
-    let moved = w.row("heading", "Item");
-    assert_eq!(moved.id, old.id);
-    assert_eq!(moved.state(), "moved:M4");
-    assert_eq!(moved.container, "Two");
+    assert_eq!(report.bound.get("M4"), None);
+    assert_eq!(report.minted, 1);
+    let kept = w.by_id(&old.id);
+    assert_eq!(kept.state(), "ambiguous:M4");
+    assert_eq!(kept.container, "One");
+    let new: Vec<Row> = w
+        .rows()
+        .into_iter()
+        .filter(|r| r.name == "Item" && r.id != old.id)
+        .collect();
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].container, "Two");
+    assert_eq!(w.candidates(&old.id), [new[0].key.clone()]);
 }
 
 #[test]
@@ -636,7 +568,7 @@ fn an_ambiguous_heading_whose_candidates_all_bind_stays_flagged() {
         let row = w.rows().into_iter().find(|r| r.id == o.id).unwrap();
         assert_eq!(row.state(), "ambiguous:M5");
     }
-    // Run 3: an edit binds the three headings to the minted entities. No candidate is left.
+    // Run 3: an edit binds the three headings to the minted entities. The candidates stay for review.
     let three = "# Notes\n\nan intro\n\n## Item\n\ngamma gamma\n\n## Item\n\nalpha edited\n\n## Item\n\nbeta edited\n";
     let report = w.publish(&[note("a.md", three)]);
     assert_eq!(report.minted, 0);
@@ -645,8 +577,9 @@ fn an_ambiguous_heading_whose_candidates_all_bind_stays_flagged() {
     for run in 3..=4 {
         for o in &old {
             let row = w.rows().into_iter().find(|r| r.id == o.id).unwrap();
-            assert_eq!(row.state(), "ambiguous", "run {run}: {row:?}");
-            assert!(w.candidates(&o.id).is_empty());
+            // The review keeps its candidates.
+            assert_eq!(row.state(), "ambiguous:M5", "run {run}: {row:?}");
+            assert_eq!(w.candidates(&o.id).len(), 3);
         }
         // Run 4: the same input again keeps the flag.
         w.publish(&[note("a.md", three)]);
@@ -654,21 +587,17 @@ fn an_ambiguous_heading_whose_candidates_all_bind_stays_flagged() {
 }
 
 #[test]
-fn a_duplicate_group_of_the_same_size_binds_by_ordinal_after_an_edit() {
+fn a_duplicate_group_of_the_same_size_waits_for_review_after_an_edit_of_both() {
     let mut w = World::new();
     w.publish(&[note("a.md", &dup("alpha alpha", "beta beta"))]);
-    let old: Vec<Row> = {
-        let mut v: Vec<Row> = w.rows().into_iter().filter(|r| r.name == "Item").collect();
-        v.sort_by(|a, b| a.key.cmp(&b.key));
-        v
-    };
-    // Both sections change. The ordinal decides.
+    let old: Vec<Row> = w.rows().into_iter().filter(|r| r.name == "Item").collect();
+    // Both sections change, so the two headings can have changed places.
     let report = w.publish(&[note("a.md", &dup("alpha edited", "beta edited"))]);
-    assert_eq!(report.minted, 0);
+    assert_eq!(report.minted, 2);
+    assert_eq!(report.ambiguous, 2);
     for o in &old {
-        let row = w.rows().into_iter().find(|r| r.id == o.id).unwrap();
-        assert_eq!(row.key, o.key);
-        assert_eq!(row.state(), "matched");
+        assert_eq!(w.by_id(&o.id).state(), "ambiguous:M5");
+        assert_eq!(w.candidates(&o.id).len(), 2);
     }
 }
 
@@ -729,12 +658,9 @@ fn the_children_of_a_removed_note_are_orphaned() {
 fn code_and_notes_publish_together() {
     // A note document does not make a code entity.
     let mut w = World::new();
-    let snapshot = synthetic(vec![document(&note("a.md", "# A\n"))]);
-    let identity = w.dir.path().join("layer.identity.db");
-    let facts = w.dir.path().join("layer.sqlite");
-    crate::differential::publish(&mut w.layer, &snapshot, &facts, &identity, &w.ids);
-    let db = Connection::open(identity).unwrap();
-    let code: i64 = db
+    w.publish(&[note("a.md", "# A\n")]);
+    let code: i64 = w
+        .db()
         .query_row(
             "SELECT count(*) FROM entity WHERE family = 'code'",
             [],
@@ -746,34 +672,26 @@ fn code_and_notes_publish_together() {
 
 #[test]
 fn the_rebind_selects_the_family_by_the_declared_identity() {
-    use crate::identity::Family;
-    use crate::rebind::RebindInput;
-
-    let notes = [note("a.md", &long_text("intro"))];
-    let snapshot = |identity: IdentityFamily| {
-        let mut documents: Vec<AnalysisDocument> = notes.iter().map(document).collect();
-        for doc in &mut documents {
-            doc.identity = identity;
+    // The count of the entities of a family after one run over the same records.
+    let count = |declared: &str, family: &str| -> i64 {
+        let mut snapshot = vault(&[note("a.md", &long_text("intro"))]);
+        for e in &mut snapshot.entities {
+            e.family = declared.into();
         }
-        synthetic(documents)
+        let mut w = World::new();
+        w.0.bind(&snapshot);
+        w.db()
+            .query_row(
+                "SELECT count(*) FROM entity WHERE family = ?1",
+                [family],
+                |r| r.get(0),
+            )
+            .unwrap()
     };
-    // A document of the notes family feeds the notes input and not the code input.
-    let declared = snapshot(IdentityFamily::Notes);
-    let code = RebindInput::from_snapshot(&declared, "d", None);
-    let from_notes = RebindInput::notes_from_snapshot(&declared, "d");
-    assert!(code.items.is_empty());
-    assert_eq!(from_notes.family, Family::Note);
-    assert_eq!(from_notes.items.len(), 4);
-    // The same records under the code family feed the code input and not the notes input.
-    let other = snapshot(IdentityFamily::Code);
-    assert!(
-        RebindInput::notes_from_snapshot(&other, "d")
-            .items
-            .is_empty()
-    );
-    assert!(
-        !RebindInput::from_snapshot(&other, "d", None)
-            .items
-            .is_empty()
-    );
+    // A record of the notes family feeds the notes and not the code.
+    assert_eq!(count("notes", "code"), 0);
+    assert_eq!(count("notes", "note"), 4);
+    // The same records under the code family feed the code and not the notes.
+    assert_eq!(count("code", "note"), 0);
+    assert!(count("code", "code") > 0);
 }

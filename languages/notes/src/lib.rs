@@ -16,11 +16,7 @@ use scippy_core::{
 use scippy_model::{SourceAnchor, sha256_hex};
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct NotesPack {
-    /// Give a digest of each section and block. With it, `scippy-store` finds a renamed heading and
-    /// sees that two equal headings changed places. The `metalayer` commands do not have it yet.
-    pub section_digests: bool,
-}
+pub struct NotesPack;
 
 #[derive(Default, Clone)]
 struct Ignores {
@@ -80,13 +76,10 @@ impl LanguagePack for NotesPack {
                 patterns.extend(text.lines().map(str::to_owned));
             }
         }
-        Ok(Box::new(Prepared(
-            *self,
-            PreparedNotes {
-                root: root.to_path_buf(),
-                ignores: Ignores { patterns },
-            },
-        )))
+        Ok(Box::new(PreparedNotes {
+            root: root.to_path_buf(),
+            ignores: Ignores { patterns },
+        }))
     }
 }
 
@@ -182,9 +175,7 @@ impl ProjectModel for NotesModel {
     }
 }
 
-struct Prepared(NotesPack, PreparedNotes);
-
-impl PreparedPack for Prepared {
+impl PreparedPack for PreparedNotes {
     /// Notes are cheap to read, and a folder of notes is often larger than a project of code.
     fn input_limits(&self) -> Option<InputLimits> {
         Some(InputLimits {
@@ -193,14 +184,14 @@ impl PreparedPack for Prepared {
         })
     }
     fn walk_rules(&self) -> WalkRules {
-        let ignores = self.1.ignores.clone();
+        let ignores = self.ignores.clone();
         WalkRules {
             enter_ignored: None,
             hidden: Some(Box::new(move |path| ignores.hidden(path))),
         }
     }
     fn analyze(&self, input: &NativeInput) -> NativeOutput {
-        analyze_notes(&self.1, input, self.0.section_digests)
+        analyze_notes(self, input)
     }
 }
 
@@ -727,7 +718,7 @@ fn block_above<'t>(lines: &[&'t str], line: usize, at: usize) -> Vec<&'t str> {
     block
 }
 
-fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput, digests: bool) -> NativeOutput {
+fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput {
     let mut output = NativeOutput::default();
     for source in input.sources {
         let text = source.text.as_ref();
@@ -788,7 +779,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput, digests: bool) -
                 let at = line_text.find(heading.as_str()).unwrap_or(0) as u32;
                 (line_start + at, line_start + at + heading.len() as u32)
             };
-            let section = digests.then(|| words_digest(&lines[*line + 1..next_line]));
+            let (section_digest, section_tokens) = words_digest(&lines[*line + 1..next_line]);
             declarations.push(NativeDeclaration {
                 local: None,
                 span: (name_start, name_end),
@@ -803,8 +794,8 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput, digests: bool) -
                     ancestors,
                     text: Some(heading.clone()),
                     ordinal: Some(ordinal),
-                    section_digest: section.as_ref().map(|s| s.0.clone()),
-                    section_tokens: section.map(|s| s.1),
+                    section_digest: Some(section_digest),
+                    section_tokens: Some(section_tokens),
                     block_id: None,
                 }),
                 extent: Some((start, end)),
@@ -825,7 +816,8 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput, digests: bool) -
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
                 {
                     let line_start = starts[i];
-                    let block = digests.then(|| words_digest(&block_above(&lines, i, at)));
+                    let (section_digest, section_tokens) =
+                        words_digest(&block_above(&lines, i, at));
                     let start = line_start + at as u32;
                     let end = start + 1 + id.len() as u32;
                     declarations.push(NativeDeclaration {
@@ -838,8 +830,8 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput, digests: bool) -
                         outline: Some(OutlineRecord {
                             kind: OutlineKind::Block,
                             block_id: Some(id.to_owned()),
-                            section_digest: block.as_ref().map(|b| b.0.clone()),
-                            section_tokens: block.map(|b| b.1),
+                            section_digest: Some(section_digest),
+                            section_tokens: Some(section_tokens),
                             ..OutlineRecord::default()
                         }),
                         extent: Some((start, end)),
@@ -1051,9 +1043,7 @@ mod tests {
 
     #[test]
     fn notes_have_a_larger_total_than_code() {
-        let prepared = NotesPack::default()
-            .prepare(Path::new("."), RootMode::All)
-            .unwrap();
+        let prepared = NotesPack.prepare(Path::new("."), RootMode::All).unwrap();
         let limits = prepared.input_limits().unwrap();
         let default = InputLimits::default();
         assert_eq!(limits.max_total_bytes, 8 * default.max_total_bytes);

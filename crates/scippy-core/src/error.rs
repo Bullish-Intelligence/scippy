@@ -32,16 +32,10 @@ pub enum ScippyError {
     Io { path: PathBuf, source: io::Error },
     /// Protobuf serialization failed.
     Serialize(String),
-    /// The graph cache or metalayer database failed.
-    Storage(String),
-    /// The input is incomplete, and a strict run refuses to go on.
-    Incomplete,
     /// The request has options that exclude each other.
     InvalidRequest(String),
     /// A language pack could not read a required configuration. The run reads and writes nothing.
     Prepare(PrepareError),
-    /// The metalayer database holds another root set. Use `--replace-root-set` to replace it.
-    RootSetMismatch { stored: String, requested: String },
 }
 
 impl fmt::Display for ScippyError {
@@ -70,14 +64,8 @@ impl fmt::Display for ScippyError {
             Self::Pack { pack, reason } => write!(f, "language pack {pack}: {reason}"),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Serialize(message) => write!(f, "serialization failed: {message}"),
-            Self::Storage(message) => write!(f, "storage failed: {message}"),
-            Self::Incomplete => write!(f, "the analysis is incomplete: it lost input"),
             Self::InvalidRequest(message) => write!(f, "invalid request: {message}"),
             Self::Prepare(error) => write!(f, "{error}"),
-            Self::RootSetMismatch { stored, requested } => write!(
-                f,
-                "the metalayer database holds the root set {stored}, not {requested}"
-            ),
         }
     }
 }

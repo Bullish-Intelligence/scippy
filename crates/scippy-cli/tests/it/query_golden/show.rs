@@ -8,14 +8,14 @@ fn default() {
 }
 
 /// The golden files hide the version of the database. This test is the one place that names it.
-/// Change the number here when `SCHEMA_VERSION` changes.
+/// Change the number here when `FACTS_VERSION` changes.
 #[test]
 fn schema_version_is_current() {
     let db = fixture_db().to_str().unwrap();
     let out = run(&["show", "--db", db, "--json"]);
     assert_eq!(out.status, 0, "stderr: {}", out.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(envelope["schema_version"], 17);
+    assert_eq!(envelope["schema_version"], 18);
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn database_is_missing() {
 #[test]
 fn database_has_no_revision() {
     let db = scratch_db("no-revision");
-    scippy_metalayer::Metalayer::open(&db).unwrap();
+    scippy::store::FactsStore::open(&db).unwrap();
     golden_db("no-revision", &db, &["show"], 4);
 }
 
@@ -48,7 +48,7 @@ fn database_has_another_format_version() {
 
 #[test]
 fn database_has_a_newer_format_version() {
-    // A rebuild cannot help: `scippy index` refuses a newer database too.
+    // A reader refuses a newer database too. `scippy index` rebuilds it.
     let db = scratch_db("newer-version");
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch("PRAGMA application_id = 1396920409; PRAGMA user_version = 99;")

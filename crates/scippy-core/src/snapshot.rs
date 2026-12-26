@@ -8,8 +8,8 @@ use scippy_model::{
     InputLoss, LossReason, ReferenceOutcome, Severity,
 };
 
+use crate::RootMode;
 use crate::emit::SymbolInfo;
-use crate::language::RootMode;
 use crate::reconcile::{BindingOutcome, Reconciled};
 use crate::report::IndexReport;
 

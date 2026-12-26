@@ -35,15 +35,11 @@ mod stagelog;
 /// The shared vocabulary lives in `scippy-model`. These re-exports keep the paths of this crate.
 pub use scippy_model::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSymbol, BaseKind, Bound,
-    Candidates, Code, DeclKind, DeclRecord, Diagnostic, Digests, Entity as FactEntity, EntityId,
-    EntityKey, EntityOriginKey, FactSpan, FileFacts as CanonicalFileFacts, FileIx, FileStatus,
-    IdentityFamily, InputLoss, InputProblem, KeptBound, KeyPart, Kind as FactKind, LossReason,
-    LossScope, LostFile, Outcome as FactOutcome, OutlineKind, OutlineRecord, OutsideEntity,
-    OutsideId, PackageKey, ProjectRelativePath, Reference as FactReference, ReferenceKind,
-    ReferenceOutcome, Relation, RelationEnd, RelationKind, Role, RunInfo, Scope, SearchWork,
-    Severity, Site as FactSite, Snapshot, Stage, SymbolId, SymbolKind, Target as FactTarget,
-    TooFewCandidates, Unit, input_complete, lost_inside,
+    AnalysisOccurrence, AnalysisReference, AnalysisSite, AnalysisSymbol, Bound, Candidates,
+    DeclKind, DeclRecord, Diagnostic, IdentityFamily, InputLoss, InputProblem, KeptBound,
+    LossReason, LossScope, LostFile, OutlineKind, OutlineRecord, ProjectRelativePath,
+    ReferenceKind, ReferenceOutcome, Role, RootMode, Scope, SearchWork, Severity, Snapshot, Stage,
+    SymbolId, SymbolKind, TooFewCandidates, input_complete, lost_inside,
 };
 
 pub use cross_links::{MENTION_KIND, NOTE_LINK, NOTE_MENTION};
@@ -57,14 +53,14 @@ pub use language::{
     Identity, LanguagePack, Manifest, NativeAnalysis, NativeDeclaration, NativeDocument,
     NativeInput, NativeLink, NativeManifest, NativeOutput, NativeReference, NativeSource,
     NativeSupertype, NativeTarget, PreparedPack, ProjectModel, Reach, Redeclaration, ReferenceRole,
-    RootMode, VirtualSymbol, WalkRules,
+    VirtualSymbol, WalkRules,
 };
 pub use pipeline::{PreparedWorkspace, analyze, discover_files};
 pub use project::{ExtraFile, InputLimits, LimitOverrides, ProjectFile};
 pub use report::{BoundedCounts, IndexReport, MultiTargetStats, RootReuse};
+pub use result::AnalysisResult;
 #[cfg(feature = "test-support")]
 pub use result::encode_calls;
-pub use result::{AnalysisParts, AnalysisResult};
 #[doc(hidden)]
 pub use source::ReadHook;
 /// The stage timers, for the other crates of the workspace. They print only when

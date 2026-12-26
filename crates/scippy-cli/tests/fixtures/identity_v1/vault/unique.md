@@ -1,7 +1,0 @@
-# Alpha
-
-## Beta
-
-### Gamma
-
-## Delta

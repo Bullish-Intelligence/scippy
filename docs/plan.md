@@ -279,7 +279,7 @@ facts, and any differences from the step 1 corpus are explained.
    [SCIP emitter](../crates/scippy-core/src/emit.rs). Derive symbol strings
    from entity keys and the pack's `[symbols]` table, with the `name` hook for
    exceptions. Switch
-   [facts publishing](../crates/scippy-metalayer/src/publish.rs) to the
+   [facts publishing](../crates/scippy-store/src/facts.rs) to the
    canonical result, remove legacy columns, and version the disposable
    facts schema. Check both projections before removing the old result paths.
    Inspect the standalone store dependency tree to verify the model boundary
@@ -414,7 +414,7 @@ was in progress.
 | 1 | Done | Baseline `d0cd21f` detached; working tree uncommitted | Binary `~/.local/state/scippy/step1/scippy-d0cd21f` (SHA-256 `6dc50b23…`; recipe `devenv shell -- cargo build --locked --release -p scippy-cli --bin scippy`). Reference set `~/.local/state/scippy/step1/reference-d0cd21f/` (48 cases: 27 Python fixtures, 18 CLI identity fixtures, CLI export/query, rich; inputs snapshotted, `SHA256SUMS`; self-check 0 diffs in `reference-selfcheck.txt`). Scores and link differences in `scripts/oracle/RESULTS.md` (Run 2026-12-25), runs in `~/.local/state/scippy/step1/runs-new-engine/` and `runs-baseline-engine/`, per-kind report `link-reports/all.md` + `all.json`. Consumer smoke `~/.local/state/scippy/step1/consumer-smoke/` (fixture `packages`, `ast-summary run --dry-run`, wrapper adds `--engine scippy` only to `index`; 15 planned units, 8 pages; exported 22 definition sites and 23 references; `input_complete=true`, `analysis_exact=true`). Checks: `python3 -I scripts/oracle/test_oracle.py` (46 OK), bash -n and py_compile on new scripts, `git diff --check`. No active code lane touched resolver/packs/scripts; `project-meta` carries metadata/proposals only and the testee worktree was clean at `d0cd21f`. |
 | 2 | Done (2a–2e) | `d0cd21f` + working tree uncommitted | 2a: Python data copied to `languages/python/pack/data`, own model/manifest/repair/naming, pack embedded once; reference compare 0 diffs (`step2a-reference.txt`). 2b: new engine sole Python path, `--engine` and other packs removed; `reference_set` diff only expected `input_digest` change from removed TypeScript support inputs and dropped mixed-package outputs. 2c: Stack Graphs core path, fork deps, cache/memo/session/limits and flags removed; `cargo tree -p scippy-cli` has no `stack-graphs`, `controlled-option` or `zstd`; Rust lines `81019 -> 48453` (core `18090 -> 10672`), clean release build `7m22s -> 2m42s` (`build-release.log`, `step2-clean-build.log`). 2d: tree-sitter 0.27.3 + tree-sitter-python 0.25.0; receiver queries updated for leading comments; unknown predicate/directive load error and grammar ABI load error added; `cargo test -p scippy-engine` 228 passed. 2e: README replaced with design concept/current usage, `PORTFOLIO.md` removed, `.siteman` Loci/TypeScript parts removed, stale document refs removed, CHANGELOG entry added, `.gitignore` covers `target*/`. Final checks: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (all pass, 3 ignored), reference compare `~/.local/state/scippy/step1/step2-final-compare.json`: pure-Python cases have same SCIP bytes/report/export value except all `revision.input_digest` values (removed TypeScript support inputs and request option string) and `py314` report diagnostics `4 -> 1` (new grammar parses `except` lists and t-strings natively; `typeparams.py` still repaired); mixed `fixtures/cli/export` and `query` differ because Loci notes are no longer claimed (export declarations 38 -> 30; query `latin1.md` no longer lost, exit 3 -> 0). Consumer smoke `step1/consumer-smoke-step2`: `ast-summary run --dry-run` with current binary passed, same 15 units/8 pages, input complete/exact. |
 | 3 | Done ([review](#step-3)) | `d0cd21f` + working tree uncommitted (kernel lane) | Cycle-aware query store (`crates/scippy-engine/src/store.rs`), type fixed-point without depth, central evaluator budget (`MAX_EVAL_DEPTH=256`, `MAX_EVAL_WORK=4_000_000`) with cached costs and limit clearing, no depth arguments in resolver/typing/values/references/order; public `FileFacts`/`Drafts` input contract, `ParsedFiles::from_facts`, and hand-written facts test (`tests/hand_facts.rs`); forward strings/embedded code represented as expression facts and names stored on refs. Tests: `cargo test --workspace` (engine 230 + memo_order 6 + hand_facts 1), `memo_order.rs` adapted from spike; reference comparison saved in `~/.local/state/scippy/step3/reference/` and `compare-vs-step2.json`. Versus Step 2: only `corpus/rich` has 14 references (10 net report counts) change between `receiver-unknown` and `member-not-found`, from forward-annotation facts and the larger budget; no resolved/ambiguous target changes. Pure alias cycle reason is now `cyclic` (`Reason::Cyclic`). Licence still open. |
-| 4 | Done, not in use yet ([review](#step-4)) | `d0cd21f` + working tree uncommitted | Built: `Snapshot` in `crates/scippy-model/src/canonical.rs`, `AnalysisResult::snapshot()`, `crates/scippy-scip`, `crates/scippy-store` (facts schema 2, identity copy, `IdentityStore::bind`) and the facade `crates/scippy`. The command line uses none of them: it still encodes the legacy result and publishes through `scippy-metalayer`. Tests: `crates/scippy/tests/it/{annotations,scip,facade}.rs`, `crates/scippy-store/src/identity/`, `crates/scippy-metalayer/src/differential.rs`, and the scenarios of `crates/scippy-cli/tests/it/identity_scenarios.rs`, which run with both publishers. |
+| 4 | Done ([review](#step-4)) | `main` | `Snapshot` in `crates/scippy-model/src/canonical.rs`, `crates/scippy-scip`, `crates/scippy-store` (facts format 18, identity format 2) and the library `crates/scippy`. The command line publishes and reads through them, and `scippy-metalayer` is deleted. Tests: `crates/scippy/tests/it/{annotations,scip,facade}.rs`, `crates/scippy-store/src/identity/`, `crates/scippy-store/tests/it/`, and `crates/scippy-cli/tests/it/`. |
 | 5 | Partly: the two fixtures run, items 2, 3 and 5 to 8 are open ([review](#step-5)) | `d0cd21f` + working tree uncommitted | `crates/scippy/tests/it/{mixed,rust_pack}.rs`. Namespaces are a value and type split. Markdown links resolve in `crates/scippy-core/src/cross_links.rs`, after the kernel and not in it. No cost report was written: `packs/rust/RESOLUTION.md` lists the files only. |
 | 6 | Partly: Python and Rust are in use, Notes has gaps ([review](#step-6)) | `d0cd21f` + working tree uncommitted | Packs `packs/{python,rust,notes}` and `languages/{python,rust,notes}`, all in the registry of the command line. Reference compare `~/.local/state/scippy/step6/compare-vs-step1.json`: `fixtures/cli/export` and `query` differ because Notes claims `.md` files again, and `latin1.md` is a recorded loss (exit 3). Reproductions: `~/.local/state/scippy/step7/review-repros/{rust,notes}/`. |
 | 7 | Done | `d0cd21f` + working tree uncommitted | Binary `~/.local/state/scippy/step7/bin/scippy` (SHA-256 `a47b2088…`). All scores of the six corpora equal step 1 (94.0814% strict recall, 97.9963% strict precision). SCIP is byte-identical for five; stdlib differs because its step 1 answer was random. pydantic-ai takes 13.4 s and 302 MB (step 1: 13.6 s, 449 MB). Fresh index of this repository 7.2 s, after an edit 4.5 s: no incremental index now. Reference compare: 4 of 48 cases differ, see the log. Consumer smoke passes with no difference. Results in `scripts/oracle/RESULTS.md` (Run 2026-12-25, step 7), artifacts in `~/.local/state/scippy/step7/`. Full gate `devenv shell -- testee verify`: GREEN, 4 of 4 checks, 777 tests passed and 3 slow ones skipped (run `20261226T010758Z-302a0a89c405`). After it, only this entry and its log line changed. |
@@ -467,16 +467,19 @@ that day, with a regression test unless the entry says otherwise. All other entr
 
 ### Step 4
 
-`scippy-store` holds annotations safely now. No command uses it yet: the command line and `ast-summary`
-still use `scippy-metalayer`. The switch is the next decision.
+The command line publishes and reads through `scippy-store`, and `scippy-metalayer` is gone. There is one
+format of each database and no code for an older one.
 
+- The facts database holds the `Snapshot` itself, one JSON text for each value, in place of 20 tables with
+  views, publish keys and incremental deletes. A read command loads the snapshot and asks it. For
+  `pydantic-ai`, the largest project of the corpora, that takes 0.7 s; `check`, `show` and `files` took
+  0.02 to 0.2 s before. The other commands take as long as before.
+- A run writes the facts, commits the identity, and commits the facts, under one lock.
 - Fixed: the first binder moved annotations to unrelated declarations, never read the vetoes, and lost
   annotations on normal moves. It is gone. `crates/scippy-store/src/identity/rebind/` has the tiers of
-  `scippy-metalayer` over the `Snapshot`, and both families bind in one transaction. The database format is
-  the same, so either engine can open a database of the other one. All 17 annotations of the version 1
-  fixture stay on their headings.
-- The store is stricter than `scippy-metalayer` on purpose. That engine binds an equal name in another
-  file, or an equal heading under another parent, also when the content is another one. It flags this as
+  `scippy-metalayer` over the `Snapshot`, and both families bind in one transaction.
+- The store is stricter than `scippy-metalayer` was, on purpose. That engine bound an equal name in another
+  file, or an equal heading under another parent, also when the content was another one, with the flag
   `moved`. The store leaves the annotation where it was, `ambiguous`, with the new place as a candidate.
   The same holds for two empty files, for a new declaration at an old address, and for equal headings that
   both changed. A review keeps its candidates until they are gone, taken or rejected.
@@ -487,13 +490,10 @@ still use `scippy-metalayer`. The switch is the next decision.
   `crates/scippy/tests/it/annotations.rs` has a test for each. Two stay, by choice. A function that is defined
   twice in a file is one entity, because it has one symbol. And when two or more functions show that a file
   was renamed, a third one that was rewritten in the same step follows with the flag `moved`.
-- Fixed in the engine, for both stores: the digest of a body left out the text of a Python string around an
+- Fixed in the engine: the digest of a body left out the text of a Python string around an
   escape such as `\n`. The digests of such bodies change once, at the first run with the new version.
-- `scippy-metalayer` attaches without any flag in one case: two equal headings of a note change places.
-  The notes pack gives section digests to the library, and the store then sees it. They also find a
-  renamed heading. The command line runs the pack without them, so that its commands keep their meaning.
-- `crates/scippy-metalayer/src/differential.rs` runs each rebinding test on both engines and compares every
-  row. Four tests differ, and it lists the reason of each.
+- The notes pack gives a digest of each section. With it, the store finds a renamed heading and sees that two
+  equal headings changed places.
 - Fixed: `Snapshot::canonicalize` did not change the indexes when it sorted files and outside entities.
 - Fixed: publishing a Rust project failed on a foreign key, and replacing the facts took quadratic time.
 - Fixed: the SCIP output of the facade made one global symbol of the local names of different files (`scip
@@ -572,9 +572,6 @@ still use `scippy-metalayer`. The switch is the next decision.
 
 Old and new paths that exist side by side:
 
-- `crates/scippy-metalayer` is the whole store and query path of the command line: `index --metalayer`
-  and every `metalayer` command, and with them `ast-summary`. `crates/scippy-store` has its own copy of
-  the identity code and no user outside the facade and tests.
 - One SCIP encoder is left: `AnalysisResult::scip_bytes()`, for the command line and the facade. It reads
   the legacy result and not the `Snapshot`. `scippy-core/src/{emit,identity}.rs` only pass on to `scippy-scip`.
 - `crates/scippy-core/src/canonical_result.rs` builds the `Snapshot` out of the legacy
@@ -722,3 +719,7 @@ one capture into named spans, extension scopes, and the `Semantics` hooks with p
   each process loads the packs again, which takes 0.3 s. The same 1,240 tests take 212 s of processor time
   (451 s before). A light optimization of our own crates was measured and not taken: the rebuild after an edit
   costs more than the tests gain.
+- 2026-12-26: the command line uses the new store, and `scippy-metalayer` is deleted, with its old formats,
+  its migration and the second binder. On nine projects (`rich`, `scrapy`, `celery`, `mypy`, `pydantic-ai`,
+  three Rust crates and the documents of this repository), `index`, `export`, `show`, `files`, `relations`,
+  `edges` and `check` print the same values as before. Only the digest and the format version differ.

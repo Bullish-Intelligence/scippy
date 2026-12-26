@@ -46,7 +46,7 @@ impl<T> Candidates<T> {
     }
 
     /// The same candidates, each one changed by `f`. The count stays.
-    pub fn map<U>(&self, f: impl FnMut(&T) -> U) -> Candidates<U> {
+    pub fn map<'a, U>(&'a self, f: impl FnMut(&'a T) -> U) -> Candidates<U> {
         Candidates(self.0.iter().map(f).collect())
     }
 

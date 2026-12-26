@@ -6,16 +6,18 @@
 //! structural container path, and the namespace, name and optional structural discriminator of
 //! the entity. Run-local ids never enter a key.
 
+use std::cmp::Reverse;
 use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::candidates::Candidates;
-use crate::kind::{DeclKind, Role};
-use crate::loss::{InputLoss, LossReason};
+use crate::kind::{DeclKind, ReferenceKind};
+use crate::loss::{InputLoss, LossReason, input_complete};
 use crate::path::ProjectRelativePath;
-use crate::records::{AmbiguityKind, AnalysisDiagnostic, OutlineRecord};
+use crate::records::{AmbiguityKind, AnalysisDiagnostic, AnalysisInput, Outcome, OutlineRecord};
+use crate::root::RootMode;
 
 /// A stable text supplied by a pack or by the kernel's closed vocabulary.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -222,8 +224,6 @@ pub struct Digests {
 /// rename. The store reads it. It is not part of the entity key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declaration {
-    /// The file that declares the entity.
-    pub file: FileIx,
     /// The display names of the enclosing declarations, from the outermost to the innermost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub container: Vec<String>,
@@ -241,9 +241,10 @@ pub struct Entity {
     pub key: EntityKey,
     pub kind: Kind,
     pub name: String,
-    /// The symbol string of the entity. `None` for a local entity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub symbol: Option<String>,
+    /// The symbol string of the entity. A `local N` symbol is unique inside its file only.
+    pub symbol: String,
+    /// The file that declares the entity.
+    pub file: FileIx,
     /// Present when the pack gave a declaration record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declaration: Option<Declaration>,
@@ -255,12 +256,22 @@ pub struct Entity {
     pub family: Code,
 }
 
+impl Entity {
+    /// The symbol is a `local N` symbol: it means nothing outside its file.
+    pub fn is_local(&self) -> bool {
+        self.symbol.starts_with("local ")
+    }
+}
+
 /// An entity that no file of the project declares: a builtin, an external module, or a virtual
 /// symbol such as a tag.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutsideEntity {
+    /// The symbol string.
     pub key: String,
+    /// The kind. It has no label when no record describes the entity.
     pub kind: Kind,
+    /// The name. It is empty when no record describes the entity.
     pub name: String,
 }
 
@@ -268,38 +279,56 @@ pub struct OutsideEntity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Site {
     pub entity: EntityId,
+    /// The kind of the declaration at the site. It describes the syntax of the site: an
+    /// assignment site of a method is a `variable` or a `field`.
+    pub kind: DeclKind,
+    /// The span of the declared identifier.
     pub name: Span,
+    /// The span that a summary of the site covers.
     pub extent: Span,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Span>,
+    /// The index, in the sites of the file, of the innermost site that holds this one. It is
+    /// `None` for a module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<u32>,
 }
 
-/// What a reference resolved to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a reference names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Target {
     Entity(EntityId),
     Outside(OutsideId),
 }
 
-/// The one outcome of a reference.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Outcome {
-    Resolved(Target),
-    Ambiguous {
-        candidates: Candidates<Target>,
-        kind: AmbiguityKind,
-    },
-    Unresolved {
-        reason: Code,
-        exact: bool,
-    },
+/// How a reference uses its target.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ReferenceUse {
+    /// The reference stands at a place that also defines its target, so it is no dependency.
+    Definition,
+    Embed,
+    Import,
+    Link,
+    #[default]
+    Use,
 }
 
-impl Outcome {
-    pub fn unresolved(reason: impl Into<Code>) -> Self {
-        Self::Unresolved {
-            reason: reason.into(),
-            exact: true,
+impl ReferenceUse {
+    pub fn is_use(&self) -> bool {
+        *self == Self::Use
+    }
+
+    /// The stable text.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Definition => "definition",
+            Self::Embed => "embed",
+            Self::Import => "import",
+            Self::Link => "link",
+            Self::Use => "use",
         }
     }
 }
@@ -308,100 +337,175 @@ impl Outcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reference {
     pub span: Span,
-    pub role: Role,
-    pub outcome: Outcome,
+    #[serde(rename = "use", default, skip_serializing_if = "ReferenceUse::is_use")]
+    pub usage: ReferenceUse,
+    /// How the reference names its target in the source, when the pack tells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route: Option<Code>,
+    pub kind: Option<ReferenceKind>,
+    pub outcome: Outcome<Target>,
 }
 
-/// How a relation starts.
+/// The kind of an edge. The order is the order of the texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RelationEnd {
-    Entity(EntityId),
-    Outside(OutsideId),
-    File(FileIx),
-}
-
-/// The kind of a relation: closed core kinds plus an open pack kind.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RelationKind {
-    Inherits,
-    Overrides,
-    Link,
+#[serde(rename_all = "lowercase")]
+pub enum EdgeKind {
+    Alias,
     Embed,
-    Other(Code),
+    Import,
+    Inheritance,
+    Link,
+    Override,
 }
 
-/// A typed relation between entities or files.
+impl EdgeKind {
+    pub const ALL: [Self; 6] = [
+        Self::Alias,
+        Self::Embed,
+        Self::Import,
+        Self::Inheritance,
+        Self::Link,
+        Self::Override,
+    ];
+
+    /// The stable text.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Alias => "alias",
+            Self::Embed => "embed",
+            Self::Import => "import",
+            Self::Inheritance => "inheritance",
+            Self::Link => "link",
+            Self::Override => "override",
+        }
+    }
+
+    /// The kind with this stable text, or `None` for an unknown text.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == code)
+    }
+}
+
+/// What a link or an embed says besides its target.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Link {
+    /// The kind of link in the language of the pack, such as `wikilink`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// `resolved`, `missing`, `ambiguous`, or `skipped-target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// `resolved`, `missing`, or `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_state: Option<String>,
+    /// The heading or the block that the link names, when it resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Target>,
+}
+
+/// A typed edge from a file, or from an entity in it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Relation {
-    pub kind: RelationKind,
-    pub from: RelationEnd,
-    pub to: Outcome,
+pub struct Edge {
+    pub kind: EdgeKind,
+    /// The file that holds the source of the edge.
+    pub file: FileIx,
+    /// The place of the edge in the file. An edge between two declarations has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<(FileIx, Span)>,
+    pub span: Option<Span>,
+    /// The entity that the edge starts from. `None` for an edge of the file itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<Code>,
+    pub from: Option<Target>,
+    pub to: Outcome<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
 }
 
 /// What the run did with one file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FileStatus {
-    Indexed { repaired: bool, partial: bool },
+    Indexed,
+    /// The file has no facts, or the facts of an empty document.
     Lost(LossReason),
+}
+
+impl FileStatus {
+    /// The stable text: `indexed`, `skipped`, `failed`, or `shadowed`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Indexed => "indexed",
+            Self::Lost(reason) => reason.file_status(),
+        }
+    }
+
+    /// The code of the reason of a lost file.
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Indexed => None,
+            Self::Lost(reason) => Some(reason.code()),
+        }
+    }
 }
 
 /// The facts of one accepted file: its status and its references and sites.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFacts {
     pub path: ProjectRelativePath,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pack: Option<String>,
     pub status: FileStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    /// The text that the byte spans refer to, when a projection needs line positions. It is
-    /// not persisted in a fact key.
+    pub pack: Option<String>,
+    /// The language of the file, when a pack set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<Arc<str>>,
+    pub language: Option<String>,
+    /// The path that the run read, when the file lies outside the project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// The file on disk differed from the indexed content at the end of the run. The facts
+    /// come from the indexed content. The file is not lost.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<Reference>,
+    /// The definition sites, in a fixed order: by extent start, extent end (longest first),
+    /// name, kind, and symbol.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<Site>,
 }
 
 /// The identity and options of one run.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunInfo {
     pub tool_version: String,
     pub project_root: String,
+    /// The settings of the run that change the analysis, as text with a fixed order.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub options: String,
-}
-
-/// One root or package unit of the snapshot, with its content digest.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Unit {
-    pub root: String,
-    pub digest: String,
+    /// Which roots the run read.
+    #[serde(default)]
+    pub root_mode: RootMode,
+    /// The virtual folders of the extra roots, sorted. The project root is not in the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shards: Vec<String>,
+    /// The support files that the run read, such as `pyproject.toml`, sorted by path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<AnalysisInput>,
 }
 
 /// The one canonical result of a run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub run: RunInfo,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub units: Vec<Unit>,
     pub files: Vec<FileFacts>,
     pub entities: Vec<Entity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside: Vec<OutsideEntity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub relations: Vec<Relation>,
+    pub edges: Vec<Edge>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub losses: Vec<InputLoss>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -409,12 +513,25 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// False when the run lost input. A shadowed file and a stopped search do not change it.
+    pub fn input_complete(&self) -> bool {
+        input_complete(&self.losses)
+    }
+
+    /// False when a reference search stopped at a limit, or when a reference needs the order of
+    /// a class that has none.
+    pub fn analysis_exact(&self) -> bool {
+        !self
+            .files
+            .iter()
+            .flat_map(|file| &file.references)
+            .any(|r| r.outcome.is_inexact() || r.outcome.is_unordered())
+    }
+
     /// Put the facts in their canonical order. The order depends only on the values, never on
     /// the order in which an allocation produced them. Every index that names a file, an entity,
     /// or an outside entity follows its value.
     pub fn canonicalize(&mut self) {
-        self.units.sort();
-
         let order = sorted_order(&self.files, |a, b| a.path.cmp(&b.path));
         let file_at = inverse(&order);
         reorder(&mut self.files, &order);
@@ -424,9 +541,7 @@ impl Snapshot {
                 .map_or(ix, |new| FileIx(*new as u32))
         };
         for entity in &mut self.entities {
-            if let Some(declaration) = &mut entity.declaration {
-                declaration.file = file(declaration.file);
-            }
+            entity.file = file(entity.file);
         }
 
         let order = sorted_order(&self.outside, |a, b| {
@@ -436,15 +551,8 @@ impl Snapshot {
         reorder(&mut self.outside, &order);
 
         let order = sorted_order(&self.entities, |a, b| {
-            let at = |e: &Entity| e.declaration.as_ref().map(|d| d.file);
-            (&a.key, &a.symbol, at(a), &a.name, &a.kind, &a.digests).cmp(&(
-                &b.key,
-                &b.symbol,
-                at(b),
-                &b.name,
-                &b.kind,
-                &b.digests,
-            ))
+            (&a.key, &a.symbol, a.file, &a.name, &a.kind, &a.digests)
+                .cmp(&(&b.key, &b.symbol, b.file, &b.name, &b.kind, &b.digests))
         });
         let remap = Remap {
             entity: inverse(&order),
@@ -463,29 +571,37 @@ impl Snapshot {
                 remap.outcome(&mut reference.outcome);
             }
             facts.references.sort_by(|a, b| {
-                (a.span, a.role, &a.route)
-                    .cmp(&(b.span, b.role, &b.route))
+                (a.span, a.usage)
+                    .cmp(&(b.span, b.usage))
                     .then_with(|| outcome_order(&a.outcome, &b.outcome))
             });
-            facts
-                .sites
-                .sort_by_key(|s| (s.name, s.entity, s.extent, s.body));
-        }
-        for relation in &mut self.relations {
-            match &mut relation.from {
-                RelationEnd::Entity(id) => *id = remap.entity(*id),
-                RelationEnd::Outside(id) => *id = remap.outside(*id),
-                RelationEnd::File(ix) => *ix = file(*ix),
+            let entities = &self.entities;
+            let order = sorted_order(&facts.sites, |a, b| {
+                let at = |s: &Site| (s.extent.start, Reverse(s.extent.end), s.name, s.kind.code());
+                let symbol = |s: &Site| entities.get(s.entity.0 as usize).map(|e| &e.symbol);
+                at(a).cmp(&at(b)).then_with(|| symbol(a).cmp(&symbol(b)))
+            });
+            let site_at = inverse(&order);
+            reorder(&mut facts.sites, &order);
+            for site in &mut facts.sites {
+                site.container = site
+                    .container
+                    .and_then(|c| site_at.get(c as usize).map(|new| *new as u32));
             }
-            if let Some((ix, _)) = &mut relation.at {
-                *ix = file(*ix);
-            }
-            remap.outcome(&mut relation.to);
         }
-        self.relations.sort_by(|a, b| {
-            (&a.kind, a.from, &a.at, &a.state)
-                .cmp(&(&b.kind, b.from, &b.at, &b.state))
+        for edge in &mut self.edges {
+            edge.file = file(edge.file);
+            edge.from = edge.from.map(|target| remap.target(target));
+            remap.outcome(&mut edge.to);
+            if let Some(link) = &mut edge.link {
+                link.anchor = link.anchor.map(|target| remap.target(target));
+            }
+        }
+        self.edges.sort_by(|a, b| {
+            (a.file, a.span, a.kind, a.from)
+                .cmp(&(b.file, b.span, b.kind, b.from))
                 .then_with(|| outcome_order(&a.to, &b.to))
+                .then_with(|| a.link.cmp(&b.link))
         });
         self.losses.sort();
         self.losses.dedup();
@@ -532,48 +648,42 @@ impl Remap {
             .map_or(id, |new| OutsideId(*new as u32))
     }
 
-    fn target(&self, target: &Target) -> Target {
+    fn target(&self, target: Target) -> Target {
         match target {
-            Target::Entity(id) => Target::Entity(self.entity(*id)),
-            Target::Outside(id) => Target::Outside(self.outside(*id)),
+            Target::Entity(id) => Target::Entity(self.entity(id)),
+            Target::Outside(id) => Target::Outside(self.outside(id)),
         }
     }
 
-    fn outcome(&self, outcome: &mut Outcome) {
-        match outcome {
-            Outcome::Resolved(target) => *target = self.target(target),
-            Outcome::Ambiguous { candidates, .. } => {
-                let mut targets: Vec<Target> = candidates.iter().map(|t| self.target(t)).collect();
-                targets.sort_by_key(target_order);
-                if let Ok(sorted) = Candidates::new(targets) {
-                    *candidates = sorted;
-                }
+    fn outcome(&self, outcome: &mut Outcome<Target>) {
+        *outcome = outcome.map(|target| self.target(*target));
+        if let Outcome::Ambiguous { candidates, .. } = outcome {
+            let mut sorted = candidates.to_vec();
+            sorted.sort();
+            if let Ok(sorted) = Candidates::new(sorted) {
+                *candidates = sorted;
             }
-            Outcome::Unresolved { .. } => {}
         }
-    }
-}
-
-fn target_order(target: &Target) -> (u8, u32) {
-    match target {
-        Target::Entity(id) => (0, id.0),
-        Target::Outside(id) => (1, id.0),
     }
 }
 
 /// A total order of outcomes whose ids are canonical.
-fn outcome_order(a: &Outcome, b: &Outcome) -> std::cmp::Ordering {
-    fn parts(o: &Outcome) -> (u8, Vec<(u8, u32)>, &str, bool) {
-        match o {
-            Outcome::Resolved(t) => (0, vec![target_order(t)], "", false),
-            Outcome::Ambiguous { candidates, kind } => (
-                1,
-                candidates.iter().map(target_order).collect(),
-                "",
-                matches!(kind, AmbiguityKind::Union),
-            ),
-            Outcome::Unresolved { reason, exact } => (2, Vec::new(), reason.as_str(), *exact),
-        }
+fn outcome_order(a: &Outcome<Target>, b: &Outcome<Target>) -> std::cmp::Ordering {
+    fn parts(o: &Outcome<Target>) -> (&str, &[Target], Option<Target>, &str, bool, bool) {
+        let (text, union) = match o {
+            Outcome::Resolved { limit, .. } => (limit.map_or("", |l| l.code()), false),
+            Outcome::Ambiguous { kind, .. } => ("", *kind == AmbiguityKind::Union),
+            Outcome::Unresolved { reason } => (reason.as_str(), false),
+            Outcome::Bounded { bound } => (bound.code(), false),
+        };
+        (
+            o.code(),
+            o.candidates(),
+            o.target().copied(),
+            text,
+            union,
+            o.is_unordered(),
+        )
     }
     parts(a).cmp(&parts(b))
 }
@@ -601,7 +711,8 @@ mod tests {
                 kind: Kind::new(BaseKind::Class),
                 name: "alpha".into(),
                 container: None,
-                symbol: None,
+                symbol: "alpha".into(),
+                file: FileIx(0),
                 declaration: None,
                 digests: None,
                 family: "code".into(),
@@ -611,7 +722,8 @@ mod tests {
                 kind: Kind::new(BaseKind::Method),
                 name: "method".into(),
                 container: Some(EntityId(0)),
-                symbol: None,
+                symbol: String::new(),
+                file: FileIx(0),
                 declaration: None,
                 digests: Some(Digests {
                     signature: Some("0001".into()),
@@ -625,7 +737,8 @@ mod tests {
                 kind: Kind::new(BaseKind::Function),
                 name: "beta".into(),
                 container: None,
-                symbol: None,
+                symbol: String::new(),
+                file: FileIx(0),
                 declaration: None,
                 digests: None,
                 family: "code".into(),
@@ -644,29 +757,20 @@ mod tests {
             run: RunInfo {
                 tool_version: "t".into(),
                 project_root: "/p".into(),
-                options: String::new(),
+                ..RunInfo::default()
             },
-            units: Vec::new(),
             files: vec![FileFacts {
-                path: ProjectRelativePath::new("a.py").unwrap(),
-                pack: Some("python".into()),
-                status: FileStatus::Indexed {
-                    repaired: false,
-                    partial: false,
-                },
-                sha256: None,
-                source: None,
-                stale: false,
                 references: vec![
                     Reference {
                         span: Span::new(0, 3),
-                        role: Role::Reference,
-                        outcome: Outcome::Resolved(Target::Entity(old_to_new[1])),
-                        route: Some("scope".into()),
+                        usage: ReferenceUse::Import,
+                        kind: None,
+                        outcome: Outcome::resolved(Target::Entity(old_to_new[1])),
                     },
                     Reference {
                         span: Span::new(4, 8),
-                        role: Role::Reference,
+                        usage: ReferenceUse::Use,
+                        kind: None,
                         outcome: Outcome::Ambiguous {
                             candidates: Candidates::new(vec![
                                 Target::Entity(old_to_new[0]),
@@ -674,20 +778,23 @@ mod tests {
                             ])
                             .unwrap(),
                             kind: AmbiguityKind::Competing,
+                            unordered: false,
                         },
-                        route: None,
                     },
                 ],
                 sites: vec![Site {
                     entity: old_to_new[0],
+                    kind: DeclKind::Class,
                     name: Span::new(6, 11),
                     extent: Span::new(0, 20),
                     body: None,
+                    container: None,
                 }],
+                ..file("a.py", FileStatus::Indexed)
             }],
             entities,
             outside: Vec::new(),
-            relations: Vec::new(),
+            edges: Vec::new(),
             losses: Vec::new(),
             diagnostics: Vec::new(),
         };
@@ -729,24 +836,22 @@ mod tests {
     fn file(path: &str, status: FileStatus) -> FileFacts {
         FileFacts {
             path: ProjectRelativePath::new(path).unwrap(),
-            pack: None,
             status,
+            pack: None,
+            language: None,
+            real_path: None,
             sha256: None,
-            source: None,
+            size: None,
             stale: false,
             references: Vec::new(),
             sites: Vec::new(),
         }
     }
 
-    /// A snapshot whose files, entities, outside entities, and relations are allocated in a
+    /// A snapshot whose files, entities, outside entities, sites, and edges are allocated in a
     /// shuffled order.
     fn shuffled(seed: u64) -> Snapshot {
         let mut seed = seed;
-        let indexed = FileStatus::Indexed {
-            repaired: false,
-            partial: false,
-        };
         let paths = ["d.py", "a.py", "c.py", "b.py"];
         let names = ["delta", "alpha", "echo", "bravo", "charlie"];
         let outsides = ["len", "abs"];
@@ -762,14 +867,11 @@ mod tests {
         let fx = |old: usize| FileIx(file_at[old] as u32);
         let ex = |old: usize| EntityId(entity_at[old] as u32);
         let ox = |old: usize| OutsideId(outside_at[old] as u32);
+        let first = a_first(seed);
         let either = |a: Target, b: Target| Outcome::Ambiguous {
-            candidates: Candidates::new(if a_first(seed) {
-                vec![a, b]
-            } else {
-                vec![b, a]
-            })
-            .unwrap(),
+            candidates: Candidates::new(if first { vec![a, b] } else { vec![b, a] }).unwrap(),
             kind: AmbiguityKind::Competing,
+            unordered: false,
         };
 
         let mut files: Vec<FileFacts> = file_order
@@ -778,7 +880,7 @@ mod tests {
                 let status = if *old == 2 {
                     FileStatus::Lost(LossReason::FileTooLarge)
                 } else {
-                    indexed.clone()
+                    FileStatus::Indexed
                 };
                 file(paths[*old], status)
             })
@@ -790,13 +892,9 @@ mod tests {
                 key: key(paths[old % 2], &[], names[*old], "term"),
                 kind: Kind::new(BaseKind::Function),
                 name: names[*old].into(),
-                symbol: Some(format!("symbol {}", names[*old])),
-                declaration: Some(Declaration {
-                    file: fx(old % 2),
-                    container: Vec::new(),
-                    parent: None,
-                    outline: None,
-                }),
+                symbol: format!("symbol {}", names[*old]),
+                file: fx(old % 2),
+                declaration: None,
                 container: old.checked_sub(1).map(ex),
                 digests: None,
                 family: "code".into(),
@@ -804,74 +902,87 @@ mod tests {
             .collect();
         for old in [0, 1] {
             let facts = &mut files[file_at[old]];
-            facts.sites = (0..names.len())
-                .filter(|e| e % 2 == old)
-                .map(|e| Site {
+            // The first site holds the others. Their place in the list depends on the seed.
+            let declared: Vec<usize> = (0..names.len()).filter(|e| e % 2 == old).collect();
+            let site_order = shuffle(declared.len(), &mut seed);
+            let holder = inverse(&site_order)[0] as u32;
+            facts.sites = site_order
+                .iter()
+                .map(|i| (*i, declared[*i]))
+                .map(|(i, e)| Site {
                     entity: ex(e),
+                    kind: DeclKind::Function,
                     name: Span::new(e as u32 * 10, e as u32 * 10 + 3),
-                    extent: Span::new(e as u32 * 10, e as u32 * 10 + 9),
+                    extent: Span::new(e as u32 * 10, if i == 0 { 99 } else { e as u32 * 10 + 9 }),
                     body: None,
+                    container: (i > 0).then_some(holder),
                 })
                 .collect();
             facts.references = vec![
                 Reference {
                     span: Span::new(100, 103),
-                    role: Role::Reference,
-                    outcome: Outcome::Resolved(Target::Entity(ex(old + 2))),
-                    route: None,
+                    usage: ReferenceUse::Use,
+                    kind: None,
+                    outcome: Outcome::resolved(Target::Entity(ex(old + 2))),
                 },
                 Reference {
                     span: Span::new(110, 113),
-                    role: Role::Reference,
+                    usage: ReferenceUse::Use,
+                    kind: None,
                     outcome: either(Target::Entity(ex(old)), Target::Outside(ox(old))),
-                    route: None,
                 },
                 Reference {
                     span: Span::new(120, 123),
-                    role: Role::Reference,
+                    usage: ReferenceUse::Use,
+                    kind: None,
                     outcome: either(Target::Outside(ox(0)), Target::Outside(ox(1))),
-                    route: None,
                 },
             ];
         }
-        let relations = [
-            Relation {
-                kind: RelationKind::Inherits,
-                from: RelationEnd::Entity(ex(4)),
-                to: Outcome::Resolved(Target::Outside(ox(1))),
-                at: Some((fx(1), Span::new(1, 2))),
-                state: None,
+        let edges = [
+            Edge {
+                kind: EdgeKind::Inheritance,
+                file: fx(1),
+                span: Some(Span::new(1, 2)),
+                from: Some(Target::Entity(ex(4))),
+                to: Outcome::resolved(Target::Outside(ox(1))),
+                link: None,
             },
-            Relation {
-                kind: RelationKind::Link,
-                from: RelationEnd::File(fx(3)),
-                to: Outcome::Resolved(Target::Entity(ex(2))),
-                at: Some((fx(3), Span::new(5, 6))),
-                state: None,
+            Edge {
+                kind: EdgeKind::Link,
+                file: fx(3),
+                span: Some(Span::new(5, 6)),
+                from: None,
+                to: Outcome::resolved(Target::Entity(ex(2))),
+                link: Some(Link {
+                    anchor: Some(Target::Entity(ex(3))),
+                    ..Link::default()
+                }),
             },
-            Relation {
-                kind: RelationKind::Link,
-                from: RelationEnd::File(fx(2)),
+            Edge {
+                kind: EdgeKind::Link,
+                file: fx(2),
+                span: None,
+                from: None,
                 to: either(Target::Entity(ex(3)), Target::Entity(ex(1))),
-                at: None,
-                state: None,
+                link: None,
             },
-            Relation {
-                kind: RelationKind::Overrides,
-                from: RelationEnd::Outside(ox(0)),
-                to: Outcome::Resolved(Target::Entity(ex(0))),
-                at: None,
-                state: None,
+            Edge {
+                kind: EdgeKind::Override,
+                file: fx(0),
+                span: None,
+                from: Some(Target::Outside(ox(0))),
+                to: Outcome::resolved(Target::Entity(ex(0))),
+                link: None,
             },
         ];
-        let relation_order = shuffle(relations.len(), &mut seed);
+        let edge_order = shuffle(edges.len(), &mut seed);
         Snapshot {
             run: RunInfo {
                 tool_version: "t".into(),
                 project_root: "/p".into(),
-                options: String::new(),
+                ..RunInfo::default()
             },
-            units: Vec::new(),
             files,
             entities,
             outside: outside_order
@@ -882,10 +993,7 @@ mod tests {
                     name: outsides[*old].into(),
                 })
                 .collect(),
-            relations: relation_order
-                .iter()
-                .map(|i| relations[*i].clone())
-                .collect(),
+            edges: edge_order.iter().map(|i| edges[*i].clone()).collect(),
             losses: Vec::new(),
             diagnostics: Vec::new(),
         }
@@ -904,14 +1012,15 @@ mod tests {
             Target::Entity(id) => entity(*id),
             Target::Outside(id) => outside(*id),
         };
-        let outcome = |o: &Outcome| match o {
-            Outcome::Resolved(t) => target(t),
+        let outcome = |o: &Outcome<Target>| match o {
+            Outcome::Resolved { target: t, .. } => target(t),
             Outcome::Ambiguous { candidates, .. } => {
                 let mut names: Vec<String> = candidates.as_slice().iter().map(target).collect();
                 names.sort();
                 names.join(" or ")
             }
-            Outcome::Unresolved { reason, .. } => reason.to_string(),
+            Outcome::Unresolved { reason } => reason.clone(),
+            Outcome::Bounded { bound } => bound.code().to_owned(),
         };
         let mut out = Vec::new();
         for e in &s.entities {
@@ -919,14 +1028,15 @@ mod tests {
                 "entity {} in {:?} of {}",
                 e.name,
                 e.container.map(entity),
-                path(e.declaration.as_ref().unwrap().file)
+                path(e.file)
             ));
         }
         for f in &s.files {
             out.push(format!("file {} {:?}", f.path, f.status));
             for site in &f.sites {
+                let holder = site.container.map(|c| f.sites[c as usize].name);
                 out.push(format!(
-                    "site {} {:?} {}",
+                    "site {} {:?} {} in {holder:?}",
                     f.path,
                     site.name,
                     entity(site.entity)
@@ -941,17 +1051,15 @@ mod tests {
                 ));
             }
         }
-        for r in &s.relations {
-            let from = match r.from {
-                RelationEnd::Entity(id) => entity(id),
-                RelationEnd::Outside(id) => outside(id),
-                RelationEnd::File(ix) => path(ix),
-            };
-            let at = r.at.map(|(ix, span)| (path(ix), span));
+        for e in &s.edges {
             out.push(format!(
-                "relation {:?} {from} {} {at:?}",
-                r.kind,
-                outcome(&r.to)
+                "edge {:?} {} {:?} {:?} {} {:?}",
+                e.kind,
+                path(e.file),
+                e.span,
+                e.from.as_ref().map(target),
+                outcome(&e.to),
+                e.link.as_ref().map(|l| l.anchor.as_ref().map(target)),
             ));
         }
         out.sort();

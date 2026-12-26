@@ -1,711 +1,426 @@
-//! The facts SQLite projection of the canonical snapshot.
+//! The facts database: one published [`Snapshot`] and its revision.
+//!
+//! The database is disposable. A run makes it again, and a file with another format version is
+//! dropped and rebuilt. Each value of the snapshot is one row with its JSON text. A reader loads
+//! the snapshot and asks it: see [`Facts`].
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use scippy_model::{Code, EntityId, FileIx, FileStatus, Outcome, RelationEnd, Snapshot};
-use std::io::{BufWriter, Write};
-
-use sha2::{Digest, Sha256};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use scippy_model::{FileFacts, Reference, Site, Snapshot, sha256_hex};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::error::StoreError;
 use crate::identity::PreviousFiles;
-use crate::schema::{self, open_read_only, storage};
+use crate::query::Facts;
+use crate::schema::{Format, OtherVersion, storage};
+
+/// The format version of the facts database.
+pub const FACTS_VERSION: i32 = 18;
+
+const FORMAT: Format = Format {
+    // The bytes spell "SCPY".
+    application_id: 0x5343_5059,
+    version: FACTS_VERSION,
+    name: "facts database",
+    advice: "run `scippy index` to rebuild it",
+    tables: "
+-- The one published revision. The id grows with each publish and is never used again.
+CREATE TABLE revision (
+  id INTEGER PRIMARY KEY,
+  digest TEXT NOT NULL,
+  project_root TEXT NOT NULL,
+  strict INTEGER NOT NULL CHECK (strict IN (0,1)),
+  scip_sha256 TEXT NOT NULL,
+  scip_size INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+-- The parts of the snapshot that are one value each: run, losses, and diagnostics.
+CREATE TABLE part (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+-- `value` is the file without its references and sites. `facts` holds these two lists.
+CREATE TABLE file (
+  ix INTEGER PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  sha256 TEXT,
+  value TEXT NOT NULL,
+  facts TEXT NOT NULL
+);
+CREATE TABLE entity (ix INTEGER PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE outside (ix INTEGER PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE edge (ix INTEGER PRIMARY KEY, value TEXT NOT NULL);
+",
+    other_version: OtherVersion::Rebuild,
+};
+
+/// What a publish records beside the snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishOptions {
+    /// The run refused lost input. A publish with lost input and this flag is refused.
+    pub strict: bool,
+    /// Replace the facts of another project root.
+    pub replace_root_set: bool,
+    /// The SHA-256 and the size of the SCIP file of the run.
+    pub scip_sha256: String,
+    pub scip_size: u64,
+}
+
+/// One published revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revision {
+    pub id: i64,
+    /// The [`snapshot_digest`] of the facts.
+    pub digest: String,
+    pub strict: bool,
+    pub scip_sha256: String,
+    pub scip_size: u64,
+    pub created_at: String,
+}
 
 /// What a publish committed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublishedSnapshot {
-    pub revision: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublishedFacts {
+    /// The id of the revision that holds the facts.
+    pub revision: i64,
+    /// The stored revision held the same facts, so the publish kept it.
     pub skipped: bool,
 }
 
-/// The digest of a canonical snapshot: the revision that a facts database records for it.
-pub fn snapshot_digest(snapshot: &Snapshot) -> String {
-    let mut hasher = BufWriter::new(HashWriter(Sha256::new()));
-    let written = serde_json::to_writer(&mut hasher, snapshot);
-    debug_assert!(written.is_ok(), "a snapshot always serializes");
-    let hasher = match hasher.into_inner() {
-        Ok(writer) => writer.0,
-        Err(_) => unreachable!("a hasher never fails a write"),
-    };
-    hasher
-        .finalize()
-        .iter()
-        .fold(String::with_capacity(64), |mut out, b| {
-            use std::fmt::Write;
-            let _ = write!(out, "{b:02x}");
-            out
+/// The rows of a snapshot. They are the input of its digest and what a publish writes.
+struct Rows<'a> {
+    snapshot: &'a Snapshot,
+    parts: [(&'static str, String); 3],
+    files: Vec<(String, String)>,
+    entities: Vec<String>,
+    outside: Vec<String>,
+    edges: Vec<String>,
+}
+
+fn json(value: &impl Serialize) -> Result<String, StoreError> {
+    serde_json::to_string(value)
+        .map_err(|e| StoreError::Storage(format!("cannot write a fact as JSON: {e}")))
+}
+
+fn value<T: DeserializeOwned>(text: &str) -> Result<T, StoreError> {
+    serde_json::from_str(text)
+        .map_err(|e| StoreError::Storage(format!("a stored fact does not read: {e}")))
+}
+
+fn list<T: Serialize>(items: &[T]) -> Result<Vec<String>, StoreError> {
+    items.iter().map(json).collect()
+}
+
+impl<'a> Rows<'a> {
+    fn new(snapshot: &'a Snapshot) -> Result<Self, StoreError> {
+        // The pattern has no `..`: a new field of the snapshot stops the build here.
+        let Snapshot {
+            run,
+            files,
+            entities,
+            outside,
+            edges,
+            losses,
+            diagnostics,
+        } = snapshot;
+        Ok(Self {
+            snapshot,
+            parts: [
+                ("diagnostics", json(diagnostics)?),
+                ("losses", json(losses)?),
+                ("run", json(run)?),
+            ],
+            files: files
+                .iter()
+                .map(|file| {
+                    let head = FileFacts {
+                        path: file.path.clone(),
+                        status: file.status,
+                        pack: file.pack.clone(),
+                        language: file.language.clone(),
+                        real_path: file.real_path.clone(),
+                        sha256: file.sha256.clone(),
+                        size: file.size,
+                        stale: file.stale,
+                        references: Vec::new(),
+                        sites: Vec::new(),
+                    };
+                    Ok((json(&head)?, json(&(&file.references, &file.sites))?))
+                })
+                .collect::<Result<_, StoreError>>()?,
+            entities: list(entities)?,
+            outside: list(outside)?,
+            edges: list(edges)?,
         })
-}
-
-/// Feed serialized bytes to the hasher without a copy of the whole text.
-struct HashWriter(Sha256);
-
-impl Write for HashWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+    fn digest(&self) -> String {
+        let mut text = String::new();
+        // A new line ends each row. JSON text holds none. A name starts each table.
+        let mut table = |name: &str, rows: &mut dyn Iterator<Item = &String>| {
+            text.push_str(name);
+            text.push('\n');
+            for row in rows {
+                text.push_str(row);
+                text.push('\n');
+            }
+        };
+        for (name, value) in &self.parts {
+            table(name, &mut std::iter::once(value));
+        }
+        table("file", &mut self.files.iter().flat_map(|(a, b)| [a, b]));
+        table("entity", &mut self.entities.iter());
+        table("outside", &mut self.outside.iter());
+        table("edge", &mut self.edges.iter());
+        sha256_hex(text.as_bytes())
+    }
+
+    /// Replace the stored rows.
+    fn write(&self, tx: &Transaction<'_>) -> Result<(), StoreError> {
+        let insert = |sql: &str, rows: &[String]| -> Result<(), StoreError> {
+            let mut st = tx.prepare(sql).map_err(storage)?;
+            for (ix, row) in rows.iter().enumerate() {
+                st.execute(params![ix as i64, row]).map_err(storage)?;
+            }
+            Ok(())
+        };
+        tx.execute_batch(
+            "DELETE FROM part; DELETE FROM file; DELETE FROM entity; DELETE FROM outside;
+             DELETE FROM edge;",
+        )
+        .map_err(storage)?;
+        for (name, value) in &self.parts {
+            tx.execute(
+                "INSERT INTO part (name, value) VALUES (?1, ?2)",
+                params![name, value],
+            )
+            .map_err(storage)?;
+        }
+        let mut st = tx
+            .prepare(
+                "INSERT INTO file (ix, path, status, sha256, value, facts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(storage)?;
+        for (ix, (file, (value, facts))) in self.snapshot.files.iter().zip(&self.files).enumerate()
+        {
+            st.execute(params![
+                ix as i64,
+                file.path.as_str(),
+                file.status.code(),
+                file.sha256,
+                value,
+                facts
+            ])
+            .map_err(storage)?;
+        }
+        insert(
+            "INSERT INTO entity (ix, value) VALUES (?1, ?2)",
+            &self.entities,
+        )?;
+        insert(
+            "INSERT INTO outside (ix, value) VALUES (?1, ?2)",
+            &self.outside,
+        )?;
+        insert("INSERT INTO edge (ix, value) VALUES (?1, ?2)", &self.edges)
     }
 }
 
-/// The canonical facts database. One database holds one published snapshot.
+/// The digest of a canonical snapshot. Equal facts have an equal digest.
+pub fn snapshot_digest(snapshot: &Snapshot) -> Result<String, StoreError> {
+    Ok(Rows::new(snapshot)?.digest())
+}
+
+/// The facts database. It holds one published snapshot.
 pub struct FactsStore {
     db: Connection,
 }
 
 impl FactsStore {
+    /// Open the database for writing. Create it, or rebuild one with another format version.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         Ok(Self {
-            db: schema::open_facts(path.as_ref())?,
+            db: FORMAT.open(path.as_ref())?,
         })
     }
 
+    /// Open the database for reading. It never writes, creates, or rebuilds the file.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         Ok(Self {
-            db: open_read_only(path.as_ref())?,
+            db: FORMAT.open_read_only(path.as_ref())?,
         })
     }
 
-    /// Replace the stored facts with `snapshot`. The snapshot is canonicalized first, so two
-    /// allocation orders publish the same bytes and revision.
-    pub fn publish(&mut self, snapshot: &Snapshot) -> Result<PublishedSnapshot, StoreError> {
-        let mut snapshot = snapshot.clone();
-        snapshot.canonicalize();
-        let revision = snapshot_digest(&snapshot);
-        self.publish_canonical(&snapshot, revision)
-    }
-
-    /// [`FactsStore::publish`] for a snapshot that is canonical already, with its
-    /// [`snapshot_digest`].
-    pub fn publish_canonical(
+    /// Replace the stored facts with `snapshot`, which must be canonical. A publish of the facts
+    /// that are stored keeps the revision.
+    pub fn publish(
         &mut self,
         snapshot: &Snapshot,
-        revision: String,
-    ) -> Result<PublishedSnapshot, StoreError> {
-        let previous: Option<String> = self
-            .db
-            .query_row("SELECT value FROM meta WHERE key = 'revision'", [], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(storage)?;
-        if previous.as_deref() == Some(revision.as_str()) {
-            return Ok(PublishedSnapshot {
-                revision,
-                skipped: true,
-            });
+        options: &PublishOptions,
+    ) -> Result<PublishedFacts, StoreError> {
+        self.publish_with(snapshot, options, |_, _| Ok(()))
+            .map(|(published, ())| published)
+    }
+
+    /// [`FactsStore::publish`], with work that must succeed before the facts commit.
+    ///
+    /// `before_commit` gets the digest of the facts and the files of the revision that the
+    /// publish replaces. It runs under the write lock, so two publishes take turns.
+    pub fn publish_with<T>(
+        &mut self,
+        snapshot: &Snapshot,
+        options: &PublishOptions,
+        before_commit: impl FnOnce(&str, Option<PreviousFiles>) -> Result<T, StoreError>,
+    ) -> Result<(PublishedFacts, T), StoreError> {
+        if options.strict && !snapshot.input_complete() {
+            return Err(StoreError::Incomplete);
         }
+        let rows = Rows::new(snapshot)?;
+        let digest = rows.digest();
         let tx = self
             .db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        write_snapshot(&tx, snapshot, &revision)?;
-        tx.commit().map_err(storage)?;
-        Ok(PublishedSnapshot {
-            revision,
-            skipped: false,
-        })
-    }
-
-    pub fn snapshot(&mut self) -> Result<Option<Snapshot>, StoreError> {
-        let Some(revision): Option<String> = self
-            .db
-            .query_row("SELECT value FROM meta WHERE key = 'revision'", [], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(storage)?
-        else {
-            return Ok(None);
-        };
-        read_snapshot(&self.db, revision).map(Some)
-    }
-
-    pub fn revision(&self) -> Result<Option<String>, StoreError> {
-        self.db
-            .query_row("SELECT value FROM meta WHERE key = 'revision'", [], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(storage)
-    }
-
-    /// The revision of the stored facts and the hash of each indexed file. A rebinding reads
-    /// them to pair a renamed file.
-    pub fn previous_files(&self) -> Result<Option<PreviousFiles>, StoreError> {
-        let Some(input_digest) = self.revision()? else {
-            return Ok(None);
-        };
-        let mut st = self
-            .db
-            .prepare(
-                "SELECT path, sha256 FROM file WHERE status = 'indexed' AND sha256 IS NOT NULL",
-            )
-            .map_err(storage)?;
-        let files = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(storage)?
-            .collect::<Result<_, _>>()
-            .map_err(storage)?;
-        Ok(Some(PreviousFiles {
-            input_digest,
-            files,
-        }))
-    }
-
-    /// Export the stored snapshot as JSON.
-    pub fn export_json(&mut self) -> Result<serde_json::Value, StoreError> {
-        let snapshot = self.snapshot()?.unwrap_or_else(empty_snapshot);
-        serde_json::to_value(snapshot)
-            .map_err(|e| StoreError::Storage(format!("cannot serialize facts: {e}")))
-    }
-}
-
-fn empty_snapshot() -> Snapshot {
-    Snapshot {
-        run: scippy_model::RunInfo {
-            tool_version: env!("CARGO_PKG_VERSION").to_owned(),
-            project_root: String::new(),
-            options: String::new(),
-        },
-        units: Vec::new(),
-        files: Vec::new(),
-        entities: Vec::new(),
-        outside: Vec::new(),
-        relations: Vec::new(),
-        losses: Vec::new(),
-        diagnostics: Vec::new(),
-    }
-}
-
-fn write_snapshot(
-    tx: &Transaction<'_>,
-    snapshot: &Snapshot,
-    revision: &str,
-) -> Result<(), StoreError> {
-    // An entity can come before its container, as a Rust parameter does before its function.
-    // The commit checks the foreign keys.
-    tx.execute_batch("PRAGMA defer_foreign_keys=ON;")
-        .map_err(storage)?;
-    for table in [
-        "diagnostic",
-        "loss",
-        "relation",
-        "reference",
-        "site",
-        "outside",
-        "entity",
-        "file",
-        "meta",
-    ] {
-        tx.execute(&format!("DELETE FROM {table}"), [])
-            .map_err(storage)?;
-    }
-    tx.execute(
-        "INSERT INTO meta (key, value) VALUES ('revision', ?1), ('run', ?2)",
-        params![
-            revision,
-            serde_json::to_string(&snapshot.run).unwrap_or_default()
-        ],
-    )
-    .map_err(storage)?;
-    let units = serde_json::to_string(&snapshot.units).unwrap_or_default();
-    tx.execute(
-        "INSERT INTO meta (key, value) VALUES ('units', ?1)",
-        [units],
-    )
-    .map_err(storage)?;
-    // Files first, then entities, then the rows that reference both.
-    for (ix, file) in snapshot.files.iter().enumerate() {
-        let (status, reason) = match &file.status {
-            FileStatus::Indexed { repaired, partial } => (
-                "indexed",
-                Some(format!("repaired={repaired};partial={partial}")),
-            ),
-            FileStatus::Lost(reason) => ("lost", Some(reason.code().to_owned())),
-        };
-        tx.execute(
-            "INSERT INTO file (ix, path, pack, status, reason, sha256, stale, source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                ix as i64,
-                file.path.as_str(),
-                file.pack,
-                status,
-                reason,
-                file.sha256,
-                file.stale as i64,
-                file.source.as_deref()
-            ],
-        )
-        .map_err(storage)?;
-    }
-    for (id, entity) in snapshot.entities.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO entity (id, key, kind, name, container, family, digests, symbol,
-             declaration) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                id as i64,
-                serde_json::to_string(&entity.key).unwrap_or_default(),
-                serde_json::to_string(&entity.kind).unwrap_or_default(),
-                entity.name,
-                entity.container.map(|c| c.0 as i64),
-                entity.family.as_str(),
-                entity
-                    .digests
-                    .as_ref()
-                    .map(|d| serde_json::to_string(d).unwrap_or_default()),
-                entity.symbol,
-                entity
-                    .declaration
-                    .as_ref()
-                    .map(|d| serde_json::to_string(d).unwrap_or_default())
-            ],
-        )
-        .map_err(storage)?;
-    }
-    for (ix, file) in snapshot.files.iter().enumerate() {
-        for (ordinal, site) in file.sites.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO site (file_ix, ordinal, entity, name_start, name_end,
-                 extent_start, extent_end, body_start, body_end)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    ix as i64,
-                    ordinal as i64,
-                    site.entity.0 as i64,
-                    site.name.start,
-                    site.name.end,
-                    site.extent.start,
-                    site.extent.end,
-                    site.body.map(|b| b.start),
-                    site.body.map(|b| b.end)
-                ],
-            )
-            .map_err(storage)?;
-        }
-        for (ordinal, reference) in file.references.iter().enumerate() {
-            let outcome = serde_json::to_string(&reference.outcome).unwrap_or_default();
-            tx.execute(
-                "INSERT INTO reference (file_ix, ordinal, start, end, role, outcome, route)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    ix as i64,
-                    ordinal as i64,
-                    reference.span.start,
-                    reference.span.end,
-                    reference.role.code(),
-                    outcome,
-                    reference.route.as_ref().map(Code::as_str)
-                ],
-            )
-            .map_err(storage)?;
-        }
-    }
-    for (id, outside) in snapshot.outside.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO outside (id, key, kind, name) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                id as i64,
-                outside.key,
-                serde_json::to_string(&outside.kind).unwrap_or_default(),
-                outside.name
-            ],
-        )
-        .map_err(storage)?;
-    }
-    for (ordinal, relation) in snapshot.relations.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO relation (ordinal, kind, from_end, to_outcome, file_ix, start, end, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                ordinal as i64,
-                serde_json::to_string(&relation.kind).unwrap_or_default(),
-                serde_json::to_string(&relation.from).unwrap_or_default(),
-                serde_json::to_string(&relation.to).unwrap_or_default(),
-                relation.at.map(|(f, _)| f.0 as i64),
-                relation.at.map(|(_, s)| s.start),
-                relation.at.map(|(_, s)| s.end),
-                relation.state.as_ref().map(Code::as_str)
-            ],
-        )
-        .map_err(storage)?;
-    }
-    for (ordinal, loss) in snapshot.losses.iter().enumerate() {
-        let (scope, path) = match &loss.scope {
-            scippy_model::LossScope::Path(path) => ("path", Some(path.as_str())),
-            scippy_model::LossScope::Run => ("run", None),
-        };
-        tx.execute(
-            "INSERT INTO loss (ordinal, scope, path, reason) VALUES (?1, ?2, ?3, ?4)",
-            params![ordinal as i64, scope, path, loss.reason.code()],
-        )
-        .map_err(storage)?;
-    }
-    for (ordinal, diagnostic) in snapshot.diagnostics.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO diagnostic (ordinal, severity, stage, file, start, end, code, message)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                ordinal as i64,
-                format!("{:?}", diagnostic.severity),
-                format!("{:?}", diagnostic.stage),
-                diagnostic.file,
-                diagnostic.range.map(|r| r.0),
-                diagnostic.range.map(|r| r.1),
-                diagnostic.code,
-                diagnostic.message
-            ],
-        )
-        .map_err(storage)?;
-    }
-    let _ = (
-        SystemTime::now(),
-        UNIX_EPOCH,
-        EntityId(0),
-        FileIx(0),
-        RelationEnd::File(FileIx(0)),
-        Outcome::unresolved("none"),
-    );
-    Ok(())
-}
-
-fn read_snapshot(db: &Connection, _revision: String) -> Result<Snapshot, StoreError> {
-    let run: String = db
-        .query_row("SELECT value FROM meta WHERE key = 'run'", [], |r| r.get(0))
-        .map_err(storage)?;
-    let units: String = db
-        .query_row("SELECT value FROM meta WHERE key = 'units'", [], |r| {
-            r.get(0)
-        })
-        .map_err(storage)?;
-    let mut snapshot = empty_snapshot();
-    snapshot.run = serde_json::from_str(&run)
-        .map_err(|e| StoreError::Storage(format!("bad run record: {e}")))?;
-    snapshot.units = serde_json::from_str(&units)
-        .map_err(|e| StoreError::Storage(format!("bad units record: {e}")))?;
-    // Rebuild the snapshot from the canonical tables. Lost file reasons are preserved by code.
-    let mut files = Vec::new();
-    {
-        let mut stmt = db
-            .prepare("SELECT ix, path, pack, status, reason, sha256, stale, source FROM file ORDER BY ix")
-            .map_err(storage)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                ))
-            })
-            .map_err(storage)?;
-        for row in rows {
-            let (ix, path, pack, status, reason, sha256, stale, source) = row.map_err(storage)?;
-            let path = scippy_model::ProjectRelativePath::new(&path)
-                .map_err(|e| StoreError::Storage(e.to_string()))?;
-            let status = if status == "indexed" {
-                let repaired = reason
-                    .as_deref()
-                    .is_some_and(|r| r.contains("repaired=true"));
-                let partial = reason
-                    .as_deref()
-                    .is_some_and(|r| r.contains("partial=true"));
-                FileStatus::Indexed { repaired, partial }
-            } else {
-                let reason = reason
-                    .as_deref()
-                    .and_then(scippy_model::LossReason::from_code)
-                    .unwrap_or(scippy_model::LossReason::UnclassifiedError);
-                FileStatus::Lost(reason)
-            };
-            files.push((
-                ix,
-                scippy_model::FileFacts {
-                    path,
-                    pack,
-                    status,
-                    sha256,
-                    source: source.map(Into::into),
-                    stale: stale != 0,
-                    references: Vec::new(),
-                    sites: Vec::new(),
-                },
-            ));
-        }
-    }
-    let mut entities = Vec::new();
-    {
-        let mut stmt = db
-            .prepare(
-                "SELECT id, key, kind, name, container, family, digests, symbol, declaration
-                 FROM entity ORDER BY id",
-            )
-            .map_err(storage)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<i64>>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                ))
-            })
-            .map_err(storage)?;
-        let mut slots = std::collections::BTreeMap::new();
-        for row in rows {
-            let (id, key, kind, name, container, family, digests, symbol, declaration) =
-                row.map_err(storage)?;
-            slots.insert(
-                id,
-                (
-                    key,
-                    kind,
-                    name,
-                    container,
-                    family,
-                    digests,
-                    symbol,
-                    declaration,
-                ),
-            );
-        }
-        for id in 0..slots.len() as i64 {
-            let (key, kind, name, container, family, digests, symbol, declaration) = slots
-                .remove(&id)
-                .ok_or_else(|| StoreError::Storage("missing entity row".into()))?;
-            entities.push(scippy_model::Entity {
-                key: serde_json::from_str(&key)
-                    .map_err(|e| StoreError::Storage(format!("bad entity key: {e}")))?,
-                kind: serde_json::from_str(&kind)
-                    .map_err(|e| StoreError::Storage(format!("bad entity kind: {e}")))?,
-                name,
-                container: container.map(|c| EntityId(c as u32)),
-                digests: digests
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()
-                    .map_err(|e| StoreError::Storage(format!("bad digests: {e}")))?,
-                family: family.into(),
-                symbol,
-                declaration: declaration
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()
-                    .map_err(|e| StoreError::Storage(format!("bad declaration: {e}")))?,
-            });
-        }
-    }
-    let mut outside = Vec::new();
-    {
-        let mut stmt = db
-            .prepare("SELECT key, kind, name FROM outside ORDER BY id")
-            .map_err(storage)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(storage)?;
-        for row in rows {
-            let (key, kind, name) = row.map_err(storage)?;
-            outside.push(scippy_model::OutsideEntity {
-                key,
-                kind: serde_json::from_str(&kind)
-                    .map_err(|e| StoreError::Storage(format!("bad outside kind: {e}")))?,
-                name,
-            });
-        }
-    }
-    for (ix, mut file) in files {
-        {
-            let mut stmt = db
-                .prepare(
-                    "SELECT entity, name_start, name_end, extent_start, extent_end, body_start, body_end
-                     FROM site WHERE file_ix = ?1 ORDER BY ordinal",
-                )
-                .map_err(storage)?;
-            let rows = stmt
-                .query_map([ix], |r| {
-                    Ok(scippy_model::Site {
-                        entity: EntityId(r.get::<_, i64>(0)? as u32),
-                        name: scippy_model::FactSpan::new(r.get(1)?, r.get(2)?),
-                        extent: scippy_model::FactSpan::new(r.get(3)?, r.get(4)?),
-                        body: match (r.get::<_, Option<u32>>(5)?, r.get::<_, Option<u32>>(6)?) {
-                            (Some(a), Some(b)) => Some(scippy_model::FactSpan::new(a, b)),
-                            _ => None,
-                        },
-                    })
-                })
-                .map_err(storage)?;
-            for site in rows {
-                file.sites.push(site.map_err(storage)?);
-            }
-        }
-        {
-            let mut stmt = db
-                .prepare(
-                    "SELECT start, end, role, outcome, route FROM reference
-                     WHERE file_ix = ?1 ORDER BY ordinal",
-                )
-                .map_err(storage)?;
-            let rows = stmt
-                .query_map([ix], |r| {
-                    Ok((
-                        r.get::<_, u32>(0)?,
-                        r.get::<_, u32>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                    ))
-                })
-                .map_err(storage)?;
-            for row in rows {
-                let (start, end, role, outcome, route) = row.map_err(storage)?;
-                let role = match role.as_str() {
-                    "definition" => scippy_model::Role::Definition,
-                    "import" => scippy_model::Role::Import,
-                    "read" => scippy_model::Role::ReadAccess,
-                    _ => scippy_model::Role::Reference,
-                };
-                file.references.push(scippy_model::Reference {
-                    span: scippy_model::FactSpan::new(start, end),
-                    role,
-                    outcome: serde_json::from_str(&outcome)
-                        .map_err(|e| StoreError::Storage(format!("bad outcome: {e}")))?,
-                    route: route.map(Into::into),
+        let stored = read_revision(&tx)?;
+        let mut previous = None;
+        if let Some((revision, project_root)) = &stored {
+            if *project_root != snapshot.run.project_root && !options.replace_root_set {
+                return Err(StoreError::RootSetMismatch {
+                    stored: project_root.clone(),
+                    requested: snapshot.run.project_root.clone(),
                 });
             }
-        }
-        snapshot.files.push(file);
-    }
-    snapshot.entities = entities;
-    snapshot.outside = outside;
-    // Relations, losses, and diagnostics.
-    {
-        let mut stmt = db
-            .prepare("SELECT kind, from_end, to_outcome, file_ix, start, end, state FROM relation ORDER BY ordinal")
-            .map_err(storage)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                    r.get::<_, Option<u32>>(4)?,
-                    r.get::<_, Option<u32>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                ))
-            })
-            .map_err(storage)?;
-        for row in rows {
-            let (kind, from, to, file_ix, start, end, state) = row.map_err(storage)?;
-            snapshot.relations.push(scippy_model::Relation {
-                kind: serde_json::from_str(&kind)
-                    .map_err(|e| StoreError::Storage(format!("bad relation kind: {e}")))?,
-                from: serde_json::from_str(&from)
-                    .map_err(|e| StoreError::Storage(format!("bad relation from: {e}")))?,
-                to: serde_json::from_str(&to)
-                    .map_err(|e| StoreError::Storage(format!("bad relation to: {e}")))?,
-                at: match (file_ix, start, end) {
-                    (Some(f), Some(s), Some(e)) => {
-                        Some((FileIx(f as u32), scippy_model::FactSpan::new(s, e)))
-                    }
-                    _ => None,
-                },
-                state: state.map(Into::into),
+            previous = Some(PreviousFiles {
+                input_digest: revision.digest.clone(),
+                files: read_hashes(&tx)?,
             });
         }
+        let kept = stored.as_ref().map(|(r, _)| r).filter(|r| {
+            r.digest == digest
+                && r.strict == options.strict
+                && r.scip_sha256 == options.scip_sha256
+                && r.scip_size == options.scip_size
+        });
+        let published = match kept {
+            Some(revision) => PublishedFacts {
+                revision: revision.id,
+                skipped: true,
+            },
+            None => {
+                let id = stored.as_ref().map_or(1, |(r, _)| r.id + 1);
+                rows.write(&tx)?;
+                tx.execute("DELETE FROM revision", []).map_err(storage)?;
+                tx.execute(
+                    "INSERT INTO revision (id, digest, project_root, strict, scip_sha256, scip_size)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        id,
+                        digest,
+                        snapshot.run.project_root,
+                        options.strict,
+                        options.scip_sha256,
+                        options.scip_size
+                    ],
+                )
+                .map_err(storage)?;
+                PublishedFacts {
+                    revision: id,
+                    skipped: false,
+                }
+            }
+        };
+        let done = before_commit(&digest, previous)?;
+        tx.commit().map_err(storage)?;
+        Ok((published, done))
     }
-    {
-        let mut stmt = db
-            .prepare("SELECT scope, path, reason FROM loss ORDER BY ordinal")
-            .map_err(storage)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(storage)?;
-        for row in rows {
-            let (scope, path, reason) = row.map_err(storage)?;
-            let reason = scippy_model::LossReason::from_code(&reason)
-                .unwrap_or(scippy_model::LossReason::UnclassifiedError);
-            let loss = if scope == "path" {
-                let path = path.unwrap_or_default();
-                scippy_model::InputLoss::at_text(&path, reason)
-            } else {
-                scippy_model::InputLoss::run(reason)
-            };
-            snapshot.losses.push(loss);
+
+    /// Read the published revision. `None` when nothing is published.
+    pub fn read(&mut self) -> Result<Option<Facts>, StoreError> {
+        // One transaction, so a publish of another process cannot change the facts between
+        // two tables.
+        let tx = self.db.transaction().map_err(storage)?;
+        let Some((revision, _)) = read_revision(&tx)? else {
+            return Ok(None);
+        };
+        let part = |name: &str| texts(&tx, "SELECT value FROM part WHERE name = ?1", [name]);
+        let table = |sql: &str| texts(&tx, sql, []);
+        let (run, losses, diagnostics) = (part("run")?, part("losses")?, part("diagnostics")?);
+        let heads = table("SELECT value FROM file ORDER BY ix")?;
+        let facts = table("SELECT facts FROM file ORDER BY ix")?;
+        let entities = table("SELECT value FROM entity ORDER BY ix")?;
+        let outside = table("SELECT value FROM outside ORDER BY ix")?;
+        let edges = table("SELECT value FROM edge ORDER BY ix")?;
+        let mut files: Vec<FileFacts> = values(&heads)?;
+        let facts: Vec<(Vec<Reference>, Vec<Site>)> = values(&facts)?;
+        for (file, (references, sites)) in files.iter_mut().zip(facts) {
+            file.references = references;
+            file.sites = sites;
         }
+        let snapshot = Snapshot {
+            run: one(&run)?,
+            files,
+            entities: values(&entities)?,
+            outside: values(&outside)?,
+            edges: values(&edges)?,
+            losses: one(&losses)?,
+            diagnostics: one(&diagnostics)?,
+        };
+        Ok(Some(Facts { revision, snapshot }))
     }
-    {
-        let mut stmt = db
-            .prepare("SELECT severity, stage, file, start, end, code, message FROM diagnostic ORDER BY ordinal")
-            .map_err(storage)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<u32>>(3)?,
-                    r.get::<_, Option<u32>>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                ))
-            })
-            .map_err(storage)?;
-        for row in rows {
-            let (severity, stage, file, start, end, code, message) = row.map_err(storage)?;
-            let severity = match severity.as_str() {
-                "Error" => scippy_model::Severity::Error,
-                "Warning" => scippy_model::Severity::Warning,
-                _ => scippy_model::Severity::Info,
-            };
-            let stage = match stage.as_str() {
-                "Discover" => scippy_model::Stage::Discover,
-                "Parse" => scippy_model::Stage::Parse,
-                "Extract" => scippy_model::Stage::Extract,
-                "Bind" => scippy_model::Stage::Bind,
-                "Reconcile" => scippy_model::Stage::Reconcile,
-                "Identity" => scippy_model::Stage::Identity,
-                _ => scippy_model::Stage::Emit,
-            };
-            snapshot.diagnostics.push(scippy_model::AnalysisDiagnostic {
-                severity,
-                stage,
-                file,
-                range: match (start, end) {
-                    (Some(a), Some(b)) => Some((a, b)),
-                    _ => None,
+}
+
+/// The text of each row of a query.
+fn texts(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<String>, StoreError> {
+    tx.prepare(sql)
+        .and_then(|mut st| st.query_map(params, |r| r.get(0))?.collect())
+        .map_err(storage)
+}
+
+/// The value of a query with one row.
+fn one<T: DeserializeOwned>(rows: &[String]) -> Result<T, StoreError> {
+    value(rows.first().map_or("", String::as_str))
+}
+
+/// The value of each row.
+fn values<T: DeserializeOwned>(rows: &[String]) -> Result<Vec<T>, StoreError> {
+    rows.iter().map(|row| value(row)).collect()
+}
+
+/// The stored revision and its project root.
+fn read_revision(tx: &Transaction<'_>) -> Result<Option<(Revision, String)>, StoreError> {
+    tx.query_row(
+        "SELECT id, digest, strict, scip_sha256, scip_size, created_at, project_root FROM revision",
+        [],
+        |r| {
+            Ok((
+                Revision {
+                    id: r.get(0)?,
+                    digest: r.get(1)?,
+                    strict: r.get(2)?,
+                    scip_sha256: r.get(3)?,
+                    scip_size: r.get(4)?,
+                    created_at: r.get(5)?,
                 },
-                code,
-                message,
-            });
-        }
-    }
-    Ok(snapshot)
+                r.get(6)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(storage)
+}
+
+/// The path and the hash of each indexed file.
+fn read_hashes(
+    tx: &Transaction<'_>,
+) -> Result<std::collections::BTreeMap<String, String>, StoreError> {
+    tx.prepare("SELECT path, sha256 FROM file WHERE status = 'indexed' AND sha256 IS NOT NULL")
+        .and_then(|mut st| {
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()
+        })
+        .map_err(storage)
 }

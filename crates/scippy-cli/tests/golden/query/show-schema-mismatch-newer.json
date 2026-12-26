@@ -8,6 +8,6 @@
   "ok": false,
   "error": {
     "kind": "schema-mismatch",
-    "message": "the metalayer database has format version 99, but this build reads version 17; use a newer scippy, or delete the database"
+    "message": "the facts database <tmp>/scratch/newer-version.sqlite has format version 99, but this build reads version 18; run `scippy index` to rebuild it"
   }
 }

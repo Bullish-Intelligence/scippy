@@ -1,7 +1,7 @@
 use std::fs;
 
 use scippy::Scippy;
-use scippy_model::{Outcome, Target};
+use scippy_model::Target;
 
 #[test]
 fn a_mixed_project_resolves_markdown_to_python_and_headings() {
@@ -44,15 +44,15 @@ fn a_mixed_project_resolves_markdown_to_python_and_headings() {
     assert!(
         home.references
             .iter()
-            .any(|r| matches!(r.outcome, Outcome::Resolved(Target::Entity(_)))),
+            .any(|r| matches!(r.outcome.target(), Some(Target::Entity(_)))),
         "note reference resolves: {:?}",
         home.references
     );
     let resolved: Vec<_> = home
         .references
         .iter()
-        .filter_map(|r| match &r.outcome {
-            Outcome::Resolved(Target::Entity(id)) => snapshot.entities.get(id.0 as usize),
+        .filter_map(|r| match r.outcome.target() {
+            Some(Target::Entity(id)) => snapshot.entities.get(id.0 as usize),
             _ => None,
         })
         .collect();
@@ -69,17 +69,11 @@ fn a_mixed_project_resolves_markdown_to_python_and_headings() {
         "heading anchor resolves: {resolved:?}"
     );
     // The query embed is not a link reference.
+    let source = fs::read_to_string(root.join("notes/Home.md")).unwrap();
     let query_hits = home
         .references
         .iter()
-        .filter(|r| {
-            let text = home
-                .source
-                .as_deref()
-                .and_then(|s| s.get(r.span.start as usize..r.span.end as usize))
-                .unwrap_or("");
-            text.contains("@pinned")
-        })
+        .filter(|r| source[r.span.start as usize..r.span.end as usize].contains("@pinned"))
         .count();
     assert_eq!(query_hits, 0);
 }

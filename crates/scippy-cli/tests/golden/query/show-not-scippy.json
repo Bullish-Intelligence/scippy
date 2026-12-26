@@ -8,6 +8,6 @@
   "ok": false,
   "error": {
     "kind": "schema-mismatch",
-    "message": "<tmp>/scratch/not-a-database.sqlite is not a Scippy metalayer database"
+    "message": "<tmp>/scratch/not-a-database.sqlite is not a Scippy facts database"
   }
 }

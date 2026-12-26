@@ -9,17 +9,15 @@ name = "scippy"
 path = "src/main.rs"
 
 [dependencies]
+scippy = { path = "../scippy" }
 scippy-core = { path = "../scippy-core" }
-scippy-metalayer = { path = "../scippy-metalayer" }
-scippy-python = { path = "../../languages/python" }
-scippy-notes = { path = "../../languages/notes" }
-scippy-rust = { path = "../../languages/rust" }
 clap.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-scippy = { path = "../scippy" }
+scippy-python = { path = "../../languages/python" }
+scippy-notes = { path = "../../languages/notes" }
 protobuf.workspace = true
 scip.workspace = true
 tempfile.workspace = true

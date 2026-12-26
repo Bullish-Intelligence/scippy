@@ -8,8 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use scippy::store::{Facts, FactsStore, PublishOptions, RelationQuery};
 use scippy_core::{AnalysisResult, IndexReport, IndexRequest, PreparedWorkspace, analyze};
-use scippy_metalayer::{FileStatus, Metalayer, PublishOptions};
 use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
@@ -29,6 +29,31 @@ fn snapshot(
         .and_then(|workspace| analyze(&workspace))
         .map(|result| (result.report().clone(), result))
         .unwrap()
+}
+
+fn facts_of(database: &Path) -> Facts {
+    let mut store = FactsStore::open_read_only(database).unwrap();
+    store.read().unwrap().unwrap()
+}
+
+/// Publish a run into a new database, and read it back.
+fn published(database: &Path, result: &AnalysisResult) -> Facts {
+    FactsStore::open(database)
+        .unwrap()
+        .publish(&result.snapshot(), &PublishOptions::default())
+        .unwrap();
+    facts_of(database)
+}
+
+/// The paths of the files with this status, such as `indexed`.
+fn with_status<'a>(facts: &'a Facts, status: &str) -> Vec<&'a str> {
+    facts
+        .snapshot
+        .files
+        .iter()
+        .filter(|f| f.status.code() == status)
+        .map(|f| f.path.as_str())
+        .collect()
 }
 
 /// The rows as (path, status, reason).
@@ -80,25 +105,14 @@ fn every_loss_has_a_file_row_and_the_counts_agree() {
     assert_eq!(report.files_shadowed, 1);
 
     // The database holds the same rows, and the input is incomplete.
-    let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
-    layer
-        .publish(&snapshot, &PublishOptions::default())
-        .unwrap();
-    let view = layer.view().unwrap().unwrap();
-    assert!(!view.revision().input_complete);
-    let status = |s| -> Vec<String> {
-        view.files(Some(s))
-            .unwrap()
-            .into_iter()
-            .map(|f| f.path)
-            .collect()
-    };
-    assert_eq!(status(FileStatus::Shadowed), ["a.py"]);
+    let facts = published(&dir.path().join("layer.sqlite"), &snapshot);
+    assert!(!facts.snapshot.input_complete());
+    assert_eq!(with_status(&facts, "shadowed"), ["a.py"]);
     assert_eq!(
-        status(FileStatus::Indexed),
+        with_status(&facts, "indexed"),
         ["a/__init__.py", "bad.py", "good.py"]
     );
-    assert!(status(FileStatus::Skipped).contains(&"link.py".to_owned()));
+    assert!(with_status(&facts, "skipped").contains(&"link.py"));
 }
 
 #[test]
@@ -111,11 +125,8 @@ fn a_shadowed_file_leaves_the_input_complete() {
     assert_eq!(rows(&snapshot), [("a.py", "shadowed", "shadowed-file")]);
     assert_eq!((report.files_skipped, report.files_shadowed), (0, 1));
     assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
-    let mut layer = Metalayer::open(dir.path().join("layer.sqlite")).unwrap();
-    layer
-        .publish(&snapshot, &PublishOptions::default())
-        .unwrap();
-    assert!(layer.view().unwrap().unwrap().revision().input_complete);
+    let facts = published(&dir.path().join("layer.sqlite"), &snapshot);
+    assert!(facts.snapshot.input_complete());
 }
 
 #[test]
@@ -164,12 +175,11 @@ fn a_syntax_error_publishes_and_strict_rejects_it_and_keeps_every_file() {
     assert!(index(true).status.success());
     let kept_scip = fs::read(&output).unwrap();
     let revision = |db: &Path| {
-        let mut layer = Metalayer::open_read_only(db).unwrap();
-        let view = layer.view().unwrap().unwrap();
+        let facts = facts_of(db);
         (
-            view.revision().id,
-            view.revision().input_complete,
-            view.revision().strict,
+            facts.revision.id,
+            facts.snapshot.input_complete(),
+            facts.revision.strict,
         )
     };
     assert_eq!(revision(&database), (1, true, true));
@@ -199,14 +209,13 @@ fn a_syntax_error_publishes_and_strict_rejects_it_and_keeps_every_file() {
     );
     assert!(String::from_utf8_lossy(&lax.stderr).contains("syntax-error"));
     assert_eq!(revision(&database), (2, false, false));
-    let mut layer = Metalayer::open_read_only(&database).unwrap();
-    let view = layer.view().unwrap().unwrap();
-    let indexed = view.files(Some(FileStatus::Indexed)).unwrap();
+    let facts = facts_of(&database);
+    let indexed = with_status(&facts, "indexed");
     assert!(
-        indexed.iter().any(|f| f.path == "bad.py"),
+        indexed.contains(&"bad.py"),
         "the file with a syntax error keeps its facts: {indexed:?}"
     );
-    assert!(view.files(Some(FileStatus::Failed)).unwrap().is_empty());
+    assert!(with_status(&facts, "failed").is_empty());
 }
 
 #[test]
@@ -293,11 +302,9 @@ fn the_scippy_sources_publish() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let db = rusqlite::Connection::open(&database).unwrap();
-    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
-    assert!(count("SELECT count(*) FROM file WHERE status = 'indexed'") > 10);
-    assert!(count("SELECT count(*) FROM reference") > 100);
-    assert!(count("SELECT count(*) FROM file_reference") > 10);
-    assert_eq!(count("SELECT count(*) FROM revision"), 1);
+    let facts = facts_of(&database);
+    assert!(with_status(&facts, "indexed").len() > 10);
+    assert!(facts.counts().references.values().sum::<usize>() > 100);
+    assert!(facts.relations(&RelationQuery::default()).len() > 10);
+    assert_eq!(facts.revision.id, 1);
 }

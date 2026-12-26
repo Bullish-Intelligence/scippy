@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use scippy_metalayer::FileRecord;
+use scippy::model::FileFacts;
 use serde_json::{Value, json};
 
 use super::common::{CliError, Common, Output, execute, list_value};
@@ -28,11 +28,12 @@ pub struct Args {
     prefix: Option<String>,
 }
 
-fn item(file: &FileRecord) -> Value {
+/// One file as `files` and `explain` print it.
+pub(super) fn item(file: &FileFacts) -> Value {
     json!({
-        "path": file.path,
-        "status": file.status.as_str(),
-        "reason": file.reason,
+        "path": file.path.as_str(),
+        "status": file.status.code(),
+        "reason": file.status.reason(),
         "pack": file.pack,
         "language": file.language,
         "sha256": file.sha256,
@@ -52,7 +53,7 @@ fn under(path: &str, prefix: &str) -> bool {
 }
 
 pub fn run(args: Args) -> ExitCode {
-    execute("files", &args.common, |view| {
+    execute("files", &args.common, |facts| {
         if let Some(status) = &args.status
             && !STATUSES.contains(&status.as_str())
         {
@@ -61,22 +62,23 @@ pub fn run(args: Args) -> ExitCode {
                 STATUSES.join(", ")
             )));
         }
-        let files: Vec<FileRecord> = view
-            .files(None)?
-            .into_iter()
-            .filter(|f| {
-                args.status
-                    .as_deref()
-                    .is_none_or(|s| f.status.as_str() == s)
-            })
+        let files: Vec<&FileFacts> = facts
+            .snapshot
+            .files
+            .iter()
+            .filter(|f| args.status.as_deref().is_none_or(|s| f.status.code() == s))
             .filter(|f| {
                 args.language
                     .as_deref()
                     .is_none_or(|l| f.language.as_deref() == Some(l))
             })
-            .filter(|f| args.prefix.as_deref().is_none_or(|p| under(&f.path, p)))
+            .filter(|f| {
+                args.prefix
+                    .as_deref()
+                    .is_none_or(|p| under(f.path.as_str(), p))
+            })
             .collect();
-        let value = list_value(files.iter().map(item).collect(), args.common.limit);
+        let value = list_value(files.iter().map(|f| item(f)).collect(), args.common.limit);
         let kept = value["items"].as_array().map_or(0, Vec::len);
         let mut text = String::new();
         for file in files.iter().take(kept) {
@@ -84,7 +86,7 @@ pub fn run(args: Args) -> ExitCode {
                 text,
                 "{}  {}  {}  {}",
                 file.path,
-                file.status.as_str(),
+                file.status.code(),
                 file.language.as_deref().unwrap_or("-"),
                 file.size.map_or("-".to_owned(), |n| n.to_string()),
             )
@@ -92,7 +94,7 @@ pub fn run(args: Args) -> ExitCode {
                 if file.stale {
                     write!(text, "  stale")?;
                 }
-                if let Some(reason) = &file.reason {
+                if let Some(reason) = file.status.reason() {
                     write!(text, "  {reason}")?;
                 }
                 writeln!(text)

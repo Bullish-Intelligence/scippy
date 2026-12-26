@@ -1,7 +1,7 @@
 //! Strict by selection: which lost input overlaps a selection of paths.
 //!
 //! `input_complete` stays one bit for the whole run. A reader that needs only some paths asks a
-//! narrower question: did the run lose input that its selection needs? The core function
+//! narrower question: did the run lose input that its selection needs? The function
 //! `lost_inside` answers it for a list of losses. A loss at a path overlaps the selection when
 //! either path is a prefix of the other, by whole segments. A loss of the whole run overlaps
 //! every selection, so the check refuses. A silent pass would hide a loss that might lie inside
@@ -10,10 +10,7 @@
 //! A selection is a list of path prefixes. A prefix matches whole path segments: `1_Projects`
 //! matches `1_Projects/a.md` and does not match `1_Projects2/a.md`.
 
-use scippy_core::{AnalysisResult, InputLoss, ScippyError, lost_inside};
-
-use crate::View;
-use crate::records::FileStatus;
+use scippy_model::{Snapshot, lost_inside};
 
 /// A selection of project-relative path prefixes. It is never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,122 +175,116 @@ fn explains(loss_path: &Option<String>, loss_reason: &str, path: Option<&str>, c
     loss_reason == code && path == loss_path.as_deref()
 }
 
-/// One diagnostic as the check reads it.
-struct Diag<'a> {
-    code: &'a str,
-    path: Option<&'a str>,
-    message: &'a str,
-}
-
-/// Ask the one completeness function of the core which losses overlap the selection. Then name
-/// the file rows (`lost`: path, status, reason) and the diagnostics that explain them.
-fn evaluate<'a>(
-    scope: &Scope,
-    losses: &[InputLoss],
-    lost: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-    diagnostics: impl IntoIterator<Item = Diag<'a>>,
-) -> ScopeResult {
-    let mut inside: Vec<ScopeLoss> = lost_inside(losses, scope.prefixes())
-        .into_iter()
-        .map(|l| ScopeLoss {
-            path: l.path().map(str::to_owned),
-            reason: l.reason.code().to_owned(),
-        })
-        .collect();
-    inside.sort_by(|a, b| (&a.path, &a.reason).cmp(&(&b.path, &b.reason)));
-    let covered = |path: Option<&str>, code: &str| {
-        inside
+impl Scope {
+    /// Which lost input of a snapshot overlaps the selection. The one completeness function of
+    /// the model gives the losses. The lost files and the diagnostics explain them.
+    pub fn check(&self, snapshot: &Snapshot) -> ScopeResult {
+        let mut losses: Vec<ScopeLoss> = lost_inside(&snapshot.losses, &self.prefixes)
+            .into_iter()
+            .map(|l| ScopeLoss {
+                path: l.path().map(str::to_owned),
+                reason: l.reason.code().to_owned(),
+            })
+            .collect();
+        losses.sort_by(|a, b| (&a.path, &a.reason).cmp(&(&b.path, &b.reason)));
+        let covered = |path: Option<&str>, code: &str| {
+            losses
+                .iter()
+                .any(|l| explains(&l.path, &l.reason, path, code))
+        };
+        let lost_files = snapshot
+            .files
             .iter()
-            .any(|l| explains(&l.path, &l.reason, path, code))
-    };
-    let mut lost_files: Vec<ScopeFile> = lost
-        .into_iter()
-        .filter(|(path, status, reason)| {
-            matches!(*status, "skipped" | "failed") && covered(Some(path), reason)
-        })
-        .map(|(path, status, reason)| ScopeFile {
-            path: path.to_string(),
-            status: status.to_string(),
-            reason: reason.to_string(),
-        })
-        .collect();
-    lost_files.sort_by(|a, b| a.path.cmp(&b.path));
-    let diagnostics = diagnostics
-        .into_iter()
-        .filter(|d| covered(d.path, d.code))
-        .map(|d| ScopeDiagnostic {
-            code: d.code.to_string(),
-            path: d.path.map(str::to_string),
-            message: d.message.to_string(),
-        })
-        .collect();
-    ScopeResult {
-        prefixes: scope.prefixes.clone(),
-        losses: inside,
-        lost_files,
-        diagnostics,
+            .filter(|f| matches!(f.status.code(), "skipped" | "failed"))
+            .filter_map(|f| Some((f, f.status.reason()?)))
+            .filter(|(f, reason)| covered(Some(f.path.as_str()), reason))
+            .map(|(f, reason)| ScopeFile {
+                path: f.path.to_string(),
+                status: f.status.code().to_owned(),
+                reason: reason.to_owned(),
+            })
+            .collect();
+        let diagnostics = snapshot
+            .diagnostics
+            .iter()
+            .filter(|d| covered(d.file.as_deref(), &d.code))
+            .map(|d| ScopeDiagnostic {
+                code: d.code.clone(),
+                path: d.file.clone(),
+                message: d.message.clone(),
+            })
+            .collect();
+        ScopeResult {
+            prefixes: self.prefixes.clone(),
+            losses,
+            lost_files,
+            diagnostics,
+        }
     }
-}
-
-/// Check a snapshot of one run against a selection.
-pub fn check_result(scope: &Scope, snapshot: &AnalysisResult) -> ScopeResult {
-    evaluate(
-        scope,
-        snapshot.lost_input(),
-        snapshot
-            .lost_files()
-            .iter()
-            .map(|f| (f.path.as_str(), f.status.as_str(), f.reason.as_str())),
-        snapshot.diagnostics().iter().map(|d| Diag {
-            code: &d.code,
-            path: d.file.as_deref(),
-            message: &d.message,
-        }),
-    )
-}
-
-/// Check the published revision that a view reads against a selection.
-pub fn check_view(scope: &Scope, view: &View<'_>) -> Result<ScopeResult, ScippyError> {
-    let files = view.files(None)?;
-    let diagnostics = view.diagnostics()?;
-    Ok(evaluate(
-        scope,
-        &view.lost_input()?,
-        files
-            .iter()
-            .filter(|f| matches!(f.status, FileStatus::Skipped | FileStatus::Failed))
-            .map(|f| {
-                (
-                    f.path.as_str(),
-                    f.status.as_str(),
-                    f.reason.as_deref().unwrap_or(""),
-                )
-            }),
-        diagnostics.iter().map(|d| Diag {
-            code: &d.code,
-            path: d.path.as_deref(),
-            message: &d.message,
-        }),
-    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use scippy_core::LossReason;
+    use scippy_model::{
+        AnalysisDiagnostic, FileFacts, FileStatus, InputLoss, LossReason, ProjectRelativePath,
+        RunInfo, Severity, Stage,
+    };
 
     use super::*;
+
+    /// A snapshot with these losses, lost files, and diagnostics (code and path).
+    fn snapshot(
+        losses: &[InputLoss],
+        lost: &[(&str, LossReason)],
+        diagnostics: &[(&str, Option<&str>)],
+    ) -> Snapshot {
+        Snapshot {
+            run: RunInfo::default(),
+            files: lost
+                .iter()
+                .map(|(path, reason)| FileFacts {
+                    path: ProjectRelativePath::new(path).unwrap(),
+                    status: FileStatus::Lost(*reason),
+                    pack: None,
+                    language: None,
+                    real_path: None,
+                    sha256: None,
+                    size: None,
+                    stale: false,
+                    references: Vec::new(),
+                    sites: Vec::new(),
+                })
+                .collect(),
+            entities: Vec::new(),
+            outside: Vec::new(),
+            edges: Vec::new(),
+            losses: losses.to_vec(),
+            diagnostics: diagnostics
+                .iter()
+                .map(|(code, path)| AnalysisDiagnostic {
+                    severity: Severity::Error,
+                    stage: Stage::Discover,
+                    file: path.map(str::to_owned),
+                    range: None,
+                    code: (*code).to_owned(),
+                    message: "m".to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    fn check(scope: &str, losses: &[InputLoss]) -> ScopeResult {
+        Scope::new(&[scope])
+            .unwrap()
+            .check(&snapshot(losses, &[], &[]))
+    }
 
     #[test]
     fn a_prefix_matches_whole_segments() {
         let scope = Scope::new(&["1_Projects/", "./notes"]).unwrap();
         let hit = |path: &str| {
-            !evaluate(
-                &scope,
-                &[InputLoss::at_text(path, LossReason::FileTooLarge)],
-                [],
-                [],
-            )
-            .complete()
+            let loss = InputLoss::at_text(path, LossReason::FileTooLarge);
+            !scope.check(&snapshot(&[loss], &[], &[])).complete()
         };
         assert!(hit("1_Projects/a.md"));
         assert!(hit("1_Projects"));
@@ -320,43 +311,25 @@ mod tests {
         assert!(Scope::new(&["/abs"]).is_err());
         assert!(Scope::new(&["a/../b"]).is_err());
         assert!(Scope::new(&["a//b"]).is_err());
-        let whole = Scope::new(&["."]).unwrap();
-        assert!(
-            !evaluate(
-                &whole,
-                &[InputLoss::at_text("any/path", LossReason::FileTooLarge)],
-                [],
-                []
-            )
-            .complete()
-        );
+        let loss = [InputLoss::at_text("any/path", LossReason::FileTooLarge)];
+        assert!(!check(".", &loss).complete());
     }
 
     #[test]
     fn a_run_loss_applies_to_every_selection() {
-        let scope = Scope::new(&["a"]).unwrap();
-        let result = evaluate(
-            &scope,
+        let result = Scope::new(&["a"]).unwrap().check(&snapshot(
             &[
                 InputLoss::run(LossReason::NonUtf8Path),
                 InputLoss::at_text("b/pyproject.toml", LossReason::ManifestError),
                 InputLoss::at_text("a/pyproject.toml", LossReason::ManifestError),
                 InputLoss::at_text("b/x.py", LossReason::FileTooLarge),
             ],
-            [("b/x.py", "skipped", "file-too-large")],
-            [
-                Diag {
-                    code: "non-utf8-path",
-                    path: None,
-                    message: "m",
-                },
-                Diag {
-                    code: "manifest-error",
-                    path: Some("a/pyproject.toml"),
-                    message: "m",
-                },
+            &[("b/x.py", LossReason::FileTooLarge)],
+            &[
+                ("non-utf8-path", None),
+                ("manifest-error", Some("a/pyproject.toml")),
             ],
-        );
+        ));
         // The file outside the selection stays out. The two diagnostics explain two losses.
         assert!(result.lost_files.is_empty());
         assert_eq!(result.diagnostics.len(), 2);
@@ -373,13 +346,9 @@ mod tests {
             InputLoss::at_text("a", LossReason::NonUtf8Path),
             InputLoss::at_text("c", LossReason::NonUtf8Path),
         ];
-        let pathless = || Diag {
-            code: "non-utf8-path",
-            path: None,
-            message: "m",
-        };
-        let scope = Scope::new(&["a"]).unwrap();
-        let result = evaluate(&scope, &losses, [], [pathless(), pathless()]);
+        let pathless = ("non-utf8-path", None);
+        let snapshot = snapshot(&losses, &[], &[pathless, pathless]);
+        let result = Scope::new(&["a"]).unwrap().check(&snapshot);
         // The decision does not change: the loss at `a` refuses the selection `a`.
         assert!(!result.complete());
         assert_eq!(result.losses.len(), 1);
@@ -387,8 +356,7 @@ mod tests {
         assert!(result.diagnostics.is_empty());
         assert_eq!(result.lines(), ["lost input at a (non-utf8-path)"]);
         // The selection `b` has no loss: it passes, and it lists nothing.
-        let other = Scope::new(&["b"]).unwrap();
-        let result = evaluate(&other, &losses, [], [pathless()]);
+        let result = Scope::new(&["b"]).unwrap().check(&snapshot);
         assert!(result.complete());
         assert!(result.diagnostics.is_empty());
     }
@@ -397,12 +365,10 @@ mod tests {
     fn a_selection_inside_a_lost_root_overlaps_it() {
         let loss = [InputLoss::at_text("repo", LossReason::RootUnavailable)];
         for inside in ["repo", "repo/src", "repo/src/a.py"] {
-            let scope = Scope::new(&[inside]).unwrap();
-            assert!(!evaluate(&scope, &loss, [], []).complete(), "{inside}");
+            assert!(!check(inside, &loss).complete(), "{inside}");
         }
         for outside in ["repo2", "other"] {
-            let scope = Scope::new(&[outside]).unwrap();
-            assert!(evaluate(&scope, &loss, [], []).complete(), "{outside}");
+            assert!(check(outside, &loss).complete(), "{outside}");
         }
     }
 }

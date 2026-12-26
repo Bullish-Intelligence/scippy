@@ -64,12 +64,12 @@ fn declared(snapshot: &Snapshot, notes: bool) -> Vec<Declared<'_>> {
         .iter()
         .filter(|entity| (entity.family.as_str() == "notes") == notes)
         .filter_map(|entity| {
-            let declaration = entity.declaration.as_ref()?;
-            let file = snapshot.files.get(declaration.file.0 as usize)?;
+            entity.declaration.as_ref()?;
+            let file = snapshot.files.get(entity.file.0 as usize)?;
             Some(Declared {
                 path: file.path.as_str(),
                 sha256: file.sha256.as_deref(),
-                symbol: entity.symbol.as_deref()?,
+                symbol: &entity.symbol,
                 entity,
             })
         })

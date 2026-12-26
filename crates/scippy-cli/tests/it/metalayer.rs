@@ -5,8 +5,8 @@ use crate::common;
 use std::fs;
 use std::path::Path;
 
+use scippy::store::{Facts, FactsStore, PublishOptions, RelationQuery};
 use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, ReferenceOutcome, analyze};
-use scippy_metalayer::{Metalayer, PublishOptions, RelationQuery};
 use scippy_notes::NotesPack;
 use scippy_python::PythonScippyPack;
 
@@ -19,7 +19,7 @@ fn write(root: &Path, path: &str, text: &str) {
 fn run(root: &Path) -> AnalysisResult {
     let mut request = IndexRequest::new(root, "");
     request.jobs = 4;
-    PreparedWorkspace::new(&request, &[&PythonScippyPack, &NotesPack::default()])
+    PreparedWorkspace::new(&request, &[&PythonScippyPack, &NotesPack])
         .and_then(|workspace| analyze(&workspace))
         .unwrap()
 }
@@ -74,40 +74,38 @@ fn cli_publishes_each_run_and_a_parse_failure_gives_a_failed_file() {
     );
     assert!(String::from_utf8_lossy(&failed.stderr).contains("syntax-error"));
     assert!(String::from_utf8_lossy(&failed.stdout).contains("metalayer revision: 2\n"));
-    let mut layer = Metalayer::open(database).unwrap();
-    let view = layer.view().unwrap().unwrap();
-    assert_eq!(view.revision().id, 2);
-    assert!(!view.revision().input_complete);
-    assert_eq!(view.files(None).unwrap()[0].path, "module.py");
+    let facts = facts_of(&database);
+    assert_eq!(facts.revision.id, 2);
+    assert!(!facts.snapshot.input_complete());
+    assert_eq!(facts.snapshot.files[0].path.as_str(), "module.py");
+}
+
+fn facts_of(database: &Path) -> Facts {
+    let mut store = FactsStore::open_read_only(database).unwrap();
+    store.read().unwrap().unwrap()
 }
 
 fn revision_of(database: &Path) -> i64 {
-    Metalayer::open(database)
-        .unwrap()
-        .view()
-        .unwrap()
-        .unwrap()
-        .revision()
-        .id
+    facts_of(database).revision.id
 }
 
 /// The count of supports that `path` has for a target that contains `part`.
-fn supports(layer: &mut Metalayer, path: &str, part: &str) -> Option<u32> {
-    let view = layer.view().unwrap().unwrap();
+fn supports(store: &mut FactsStore, path: &str, part: &str) -> Option<usize> {
+    let facts = store.read().unwrap().unwrap();
     let query = RelationQuery {
-        path: Some(path.to_owned()),
+        path: Some(path),
         ..Default::default()
     };
-    view.relations(query)
-        .unwrap()
+    facts
+        .relations(&query)
         .into_iter()
-        .find(|r| r.target.symbol.symbol.contains(part))
+        .find(|r| r.target.symbol.contains(part))
         .map(|r| r.supports)
 }
 
-fn publish(layer: &mut Metalayer, snapshot: &AnalysisResult) -> i64 {
-    layer
-        .publish(snapshot, &PublishOptions::default())
+fn publish(store: &mut FactsStore, result: &AnalysisResult) -> i64 {
+    store
+        .publish(&result.snapshot(), &PublishOptions::default())
         .unwrap()
         .revision
 }
@@ -141,7 +139,7 @@ fn published_relations_follow_the_edits() {
     let root = scratch.path().join("project");
     fs::create_dir(&root).unwrap();
     let database = scratch.path().join("metalayer.sqlite");
-    let mut layer = Metalayer::open(&database).unwrap();
+    let mut store = FactsStore::open(&database).unwrap();
     write(
         &root,
         "lib.py",
@@ -174,22 +172,18 @@ fn published_relations_follow_the_edits() {
     assert!(
         matches!(outcome(&initial, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved { target: s, .. } if s.contains("A#value"))
     );
-    assert_eq!(publish(&mut layer, &initial), 1);
-    assert_eq!(supports(&mut layer, "use.py", "A#value"), Some(2));
+    assert_eq!(publish(&mut store, &initial), 1);
+    assert_eq!(supports(&mut store, "use.py", "A#value"), Some(2));
 
     // A second run gives the same facts, and the publication keeps the revision.
     let unchanged = run(&root);
     assert_eq!(unchanged, initial);
-    assert_eq!(publish(&mut layer, &unchanged), 1);
+    assert_eq!(publish(&mut store, &unchanged), 1);
     {
-        let view = layer.view().unwrap().unwrap();
-        assert_eq!(view.revision().id, 1);
+        let facts = store.read().unwrap().unwrap();
+        assert_eq!(facts.revision.id, 1);
         // The facts of the published revision equal the facts of the second run.
-        assert_eq!(view.files(None).unwrap().len(), unchanged.documents().len());
-        assert_eq!(
-            view.references(Default::default()).unwrap().len(),
-            unchanged.references().len()
-        );
+        assert_eq!(facts.snapshot, unchanged.snapshot());
     }
 
     write(
@@ -205,8 +199,8 @@ fn published_relations_follow_the_edits() {
         outcome(&next, "use.py", "missing()", "missing"),
         ReferenceOutcome::Resolved { .. }
     ));
-    assert_eq!(publish(&mut layer, &next), 2);
-    assert_eq!(supports(&mut layer, "use.py", "A#value"), None);
+    assert_eq!(publish(&mut store, &next), 2);
+    assert_eq!(supports(&mut store, "use.py", "A#value"), None);
 
     write(
         &root,
@@ -214,8 +208,8 @@ fn published_relations_follow_the_edits() {
         "from lib import make, missing\nitem = make()\nprint(item.value)\nmissing()\n",
     );
     let one = run(&root);
-    publish(&mut layer, &one);
-    assert_eq!(supports(&mut layer, "use.py", "B#value"), Some(1));
+    publish(&mut store, &one);
+    assert_eq!(supports(&mut store, "use.py", "B#value"), Some(1));
 
     write(
         &root,
@@ -225,30 +219,32 @@ fn published_relations_follow_the_edits() {
     write(&root, "target.md", "# Renamed\n");
     fs::remove_file(root.join("b.py")).unwrap();
     let removed = run(&root);
-    publish(&mut layer, &removed);
-    assert_eq!(supports(&mut layer, "use.py", "B#value"), None);
-    assert_eq!(layer.view().unwrap().unwrap().revision().id, 4);
-    drop(layer);
+    publish(&mut store, &removed);
+    assert_eq!(supports(&mut store, "use.py", "B#value"), None);
+    drop(store);
     assert_eq!(revision_of(&database), 4);
-    let db = rusqlite::Connection::open(&database).unwrap();
-    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
-    assert_eq!(
-        count("SELECT count(*) FROM file"),
-        removed.documents().len() as i64
+    // The stored facts hold the last run only, with no rows of the removed file.
+    assert_eq!(facts_of(&database).snapshot, removed.snapshot());
+    // The database after all these edits gives the export of a fresh database.
+    let fresh = scratch.path().join("fresh.sqlite");
+    publish(&mut FactsStore::open(&fresh).unwrap(), &removed);
+    assert_eq!(export(&database), export(&fresh));
+}
+
+/// The value of `metalayer export`.
+fn export(database: &Path) -> serde_json::Value {
+    let output = common::scippy()
+        .args(["metalayer", "export", "--json", "--db"])
+        .arg(database)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        count("SELECT count(*) FROM reference"),
-        removed.references().len() as i64
-    );
-    assert_eq!(
-        count("SELECT count(*) FROM occurrence"),
-        removed
-            .documents()
-            .iter()
-            .map(|d| d.occurrences.len())
-            .sum::<usize>() as i64
-    );
+    let mut envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    envelope["value"].take()
 }
 
 #[test]
@@ -358,8 +354,11 @@ fn a_failed_publish_keeps_the_old_output_file() {
     write(&root, "module.py", "x = 1\n");
     let output = scratch.path().join("index.scip");
     fs::write(&output, b"old index").unwrap();
-    let missing = scratch.path().join("missing/layer.sqlite");
-    let failed = scippy_index(&root, &[("-o", &output), ("--metalayer", &missing)]);
-    assert!(!failed.status.success());
+    // The database cannot be made: its folder is a file.
+    let blocker = scratch.path().join("blocker");
+    fs::write(&blocker, "a file\n").unwrap();
+    let database = blocker.join("layer.sqlite");
+    let failed = scippy_index(&root, &[("-o", &output), ("--metalayer", &database)]);
+    assert!(!failed.status.success(), "{failed:?}");
     assert_eq!(fs::read(&output).unwrap(), b"old index");
 }

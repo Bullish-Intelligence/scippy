@@ -11,7 +11,8 @@ path = "src/lib.rs"
 # The store depends on the model and SQLite only. It sees no syntax runtime and no resolver.
 [dependencies]
 scippy-model = { path = "../scippy-model" }
-rusqlite = { version = "0.28", features = ["bundled", "backup"] }
+rusqlite = { version = "0.28", features = ["bundled"] }
+serde = "1"
 sha2 = "0.10"
 uuid.workspace = true
 serde_json.workspace = true

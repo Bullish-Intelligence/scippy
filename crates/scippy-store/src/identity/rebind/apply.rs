@@ -246,7 +246,7 @@ fn write_outcome(tx: &Transaction<'_>, row: &OutcomeRow) -> Result<(), StoreErro
     } else {
         Some(
             serde_json::to_string(&row.candidates)
-                .map_err(|e| StoreError::Serialize(e.to_string()))?,
+                .map_err(|e| StoreError::Storage(e.to_string()))?,
         )
     };
     tx.prepare_cached(

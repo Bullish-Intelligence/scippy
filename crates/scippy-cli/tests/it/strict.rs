@@ -7,8 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use scippy::store::{Facts, FactsStore};
 use scippy_core::{InputLoss, LossReason};
-use scippy_metalayer::Metalayer;
 use serde_json::Value;
 
 fn write(root: &Path, path: &str, text: &str) {
@@ -179,8 +179,7 @@ fn the_read_side_check_takes_the_same_selection() {
         "5_Archive/bad.py"
     );
     // The revision keeps its run-wide flag.
-    let mut layer = Metalayer::open_read_only(&db).unwrap();
-    assert!(!layer.view().unwrap().unwrap().revision().input_complete);
+    assert!(!facts_of(&db).snapshot.input_complete());
 }
 
 #[test]
@@ -348,10 +347,14 @@ fn a_selection_does_not_list_the_pathless_diagnostic_of_another_folder() {
     assert_eq!(scope["diagnostics"].as_array().unwrap().len(), 0, "{value}");
 }
 
+fn facts_of(database: &Path) -> Facts {
+    let mut store = FactsStore::open_read_only(database).unwrap();
+    store.read().unwrap().unwrap()
+}
+
 fn revision(database: &Path) -> (i64, bool) {
-    let mut layer = Metalayer::open_read_only(database).unwrap();
-    let view = layer.view().unwrap().unwrap();
-    (view.revision().id, view.revision().input_complete)
+    let facts = facts_of(database);
+    (facts.revision.id, facts.snapshot.input_complete())
 }
 
 #[test]
@@ -386,10 +389,8 @@ fn a_strict_run_after_a_publication_keeps_the_previous_revision_and_scip_file() 
     let value: Value = serde_json::from_slice(&third.stdout).unwrap();
     assert_eq!(value["input_complete"], false, "{value}");
     assert_eq!(revision(&database), (2, false));
-    let mut layer = Metalayer::open_read_only(&database).unwrap();
-    let stored = layer.view().unwrap().unwrap().lost_input().unwrap();
     assert_eq!(
-        stored,
+        facts_of(&database).snapshot.losses,
         [InputLoss::at_text("lib.py", LossReason::SyntaxError)]
     );
 }

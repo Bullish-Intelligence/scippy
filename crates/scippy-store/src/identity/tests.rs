@@ -4,8 +4,8 @@ use crate::StoreError;
 use rusqlite::Connection;
 
 use crate::identity::{
-    IDENTITY_APPLICATION_ID, IdSource, IdentityOptions, IdentityStore, LOCATOR_HISTORY, Migration,
-    backup_path, format_utc, join_container, split_container,
+    FORMAT, IdSource, IdentityOptions, IdentityStore, LOCATOR_HISTORY, format_utc, join_container,
+    split_container,
 };
 use crate::*;
 
@@ -48,9 +48,7 @@ fn error_text(result: Result<IdentityStore, StoreError>) -> String {
 fn open_creates_the_tables_and_stamps_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.identity.db");
-    let store = open(&path);
-    assert_eq!(store.version(), IDENTITY_VERSION);
-    drop(store);
+    drop(open(&path));
     let db = Connection::open(&path).unwrap();
     let id: i32 = db
         .query_row("PRAGMA application_id", [], |r| r.get(0))
@@ -58,8 +56,7 @@ fn open_creates_the_tables_and_stamps_the_file() {
     let version: i32 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!((id, version), (IDENTITY_APPLICATION_ID, IDENTITY_VERSION));
-    assert_ne!(IDENTITY_APPLICATION_ID, crate::schema::APPLICATION_ID);
+    assert_eq!((id, version), (FORMAT.application_id, IDENTITY_VERSION));
     let mut tables: Vec<String> = db
         .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         .unwrap()
@@ -72,11 +69,6 @@ fn open_creates_the_tables_and_stamps_the_file() {
         tables,
         ["annotation", "entity", "locator", "meta", "outcome", "veto"]
     );
-}
-
-#[test]
-fn the_identity_version_is_known() {
-    assert_eq!(IDENTITY_VERSION, 2);
 }
 
 #[test]
@@ -94,7 +86,6 @@ fn reopen_keeps_the_data() {
     drop(store);
     let reader = IdentityStore::open_read_only(&path).unwrap();
     assert_eq!(reader.get_entity(&e.id).unwrap(), Some(e));
-    assert_eq!(reader.version(), IDENTITY_VERSION);
 }
 
 #[test]
@@ -132,131 +123,37 @@ fn open_refuses_a_foreign_file() {
         .execute_batch("CREATE TABLE t (x)")
         .unwrap();
     assert!(
-        error_text(IdentityStore::open(&other, &IdentityOptions::default())).contains("has tables")
+        error_text(IdentityStore::open(&other, &IdentityOptions::default()))
+            .contains("not a Scippy")
     );
 }
 
 #[test]
-fn open_refuses_a_newer_version_and_leaves_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.identity.db");
-    let ids = FixedIds::default();
-    let e = entity(&ids, EntityKind::Class);
-    {
-        let mut store = open(&path);
-        store.insert_entity(&e).unwrap();
+fn open_refuses_another_version_and_leaves_the_file() {
+    for version in [1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.identity.db");
+        let ids = FixedIds::default();
+        open(&path)
+            .insert_entity(&entity(&ids, EntityKind::Class))
+            .unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA user_version={version}"))
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        for result in [
+            IdentityStore::open(&path, &IdentityOptions::default()),
+            IdentityStore::open_read_only(&path),
+        ] {
+            let text = error_text(result);
+            assert!(
+                text.contains(&format!("version {version}")) && text.contains("reads version 2"),
+                "{text}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch("PRAGMA user_version=3")
-        .unwrap();
-    let text = error_text(IdentityStore::open(&path, &IdentityOptions::default()));
-    assert!(
-        text.contains("version 3") && text.contains("reads version 2"),
-        "{text}"
-    );
-    assert!(IdentityStore::open_read_only(&path).is_err());
-    // No table is dropped and no backup exists.
-    assert!(!backup_path(&path, 3).exists());
-    let db = Connection::open(&path).unwrap();
-    let n: i64 = db
-        .query_row("SELECT count(*) FROM entity", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(n, 1);
-}
-
-/// The fake step of the migration tests: it adds a column.
-fn fake_v0_to_v1(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
-    tx.execute_batch("ALTER TABLE old ADD COLUMN extra TEXT")
-        .map_err(crate::schema::storage)
-}
-
-#[test]
-fn an_older_store_is_copied_then_migrated_forward() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.identity.db");
-    // A version 0 store: the application id is set, the version is 0, one table holds a row.
-    {
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(&format!(
-            "CREATE TABLE old (x TEXT); INSERT INTO old VALUES ('kept');
-             PRAGMA application_id={IDENTITY_APPLICATION_ID}; PRAGMA user_version=0;"
-        ))
-        .unwrap();
-    }
-    let steps: &[Migration] = &[fake_v0_to_v1];
-    let store = IdentityStore::open_with(&path, &IdentityOptions::default(), 1, steps).unwrap();
-    assert_eq!(store.version(), 1);
-    drop(store);
-
-    let db = Connection::open(&path).unwrap();
-    let version: i32 = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 1);
-    let kept: String = db
-        .query_row("SELECT x FROM old WHERE extra IS NULL", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(kept, "kept");
-
-    // The backup holds the old version, without the new column.
-    let backup = backup_path(&path, 0);
-    assert!(backup.ends_with("a.identity.db.bak-v0"), "{backup:?}");
-    let old = Connection::open(&backup).unwrap();
-    let old_version: i32 = old
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(old_version, 0);
-    assert!(old.prepare("SELECT extra FROM old").is_err());
-    let kept: String = old
-        .query_row("SELECT x FROM old", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(kept, "kept");
-}
-
-#[test]
-fn a_failed_migration_rolls_back_and_keeps_the_backup() {
-    fn fail(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
-        tx.execute_batch("INSERT INTO old VALUES ('half')")
-            .map_err(crate::schema::storage)?;
-        Err(StoreError::Storage("fake failure".into()))
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.identity.db");
-    {
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(&format!(
-            "CREATE TABLE old (x TEXT);
-             PRAGMA application_id={IDENTITY_APPLICATION_ID}; PRAGMA user_version=0;"
-        ))
-        .unwrap();
-    }
-    let steps: &[Migration] = &[fail];
-    assert!(IdentityStore::open_with(&path, &IdentityOptions::default(), 1, steps).is_err());
-    let db = Connection::open(&path).unwrap();
-    let rows: i64 = db
-        .query_row("SELECT count(*) FROM old", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(rows, 0);
-    assert!(backup_path(&path, 0).exists());
-}
-
-#[test]
-fn a_missing_migration_step_is_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.identity.db");
-    drop(open(&path));
-    // Version 2 to version 3 has no step in an empty list.
-    let text = error_text(IdentityStore::open_with(
-        &path,
-        &IdentityOptions::default(),
-        3,
-        &[],
-    ));
-    assert!(
-        text.contains("no migration from identity store version 2"),
-        "{text}"
-    );
 }
 
 #[test]
@@ -597,38 +494,16 @@ fn id_sources() {
     assert_eq!(format_utc(951_782_400), "2000-02-29T00:00:00Z");
 }
 
-/// The SHA-256 of each shipped identity DDL, by version. Add an entry with a migration when
-/// `IDENTITY_DDL` changes. Never edit an old entry.
-const IDENTITY_DDL_HISTORY: &[(i32, &str)] = &[
-    (
-        1,
-        "2b75755fb17a0d9d8c1ac8e0820b42ffbd719e6d5de6577386d39f38ffc26458",
-    ),
-    // Version 2 changed the heading locator keys, not the tables.
-    (
-        2,
-        "2b75755fb17a0d9d8c1ac8e0820b42ffbd719e6d5de6577386d39f38ffc26458",
-    ),
-];
+/// The SHA-256 of the tables at this version. Change both constants together.
+const TABLES: (i32, &str) = (
+    2,
+    "2b75755fb17a0d9d8c1ac8e0820b42ffbd719e6d5de6577386d39f38ffc26458",
+);
 
 #[test]
-fn the_identity_ddl_hash_follows_the_version() {
-    let (version, hash) = IDENTITY_DDL_HISTORY.last().copied().unwrap();
-    assert_eq!(
-        version, IDENTITY_VERSION,
-        "the last entry of IDENTITY_DDL_HISTORY must be IDENTITY_VERSION"
-    );
-    assert_eq!(
-        sha256_hex(crate::identity::IDENTITY_DDL.as_bytes()),
-        hash,
-        "IDENTITY_DDL changed but IDENTITY_VERSION did not: raise IDENTITY_VERSION, add a \
-         migration, and add an entry (new version, new hash) to IDENTITY_DDL_HISTORY"
-    );
-    assert_eq!(
-        crate::identity::MIGRATIONS.len() as i32,
-        IDENTITY_VERSION,
-        "entry n changes version n to version n + 1: each version needs one entry"
-    );
+fn the_version_changes_with_the_tables() {
+    let tables = sha256_hex(crate::identity::FORMAT.tables.as_bytes());
+    assert_eq!((IDENTITY_VERSION, tables.as_str()), TABLES);
 }
 
 #[test]
@@ -675,23 +550,4 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-/// The facts database of the command line has the same application id and a higher version. The
-/// library refuses it and leaves its tables alone.
-#[test]
-fn facts_open_refuses_a_newer_version_and_keeps_its_tables() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("facts.db");
-    drop(crate::FactsStore::open(&path).unwrap());
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch("PRAGMA user_version=17; CREATE TABLE kept (x); INSERT INTO kept VALUES (1)")
-        .unwrap();
-    assert!(crate::FactsStore::open(&path).is_err());
-    let count: i64 = Connection::open(&path)
-        .unwrap()
-        .query_row("SELECT count(*) FROM kept", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(count, 1);
 }

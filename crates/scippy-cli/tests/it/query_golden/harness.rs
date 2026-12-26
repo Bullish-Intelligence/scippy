@@ -504,7 +504,7 @@ pub fn identity_store(name: &str) -> PathBuf {
     let path = identity_path(name);
     let _ = fs::remove_file(&path);
     drop(
-        scippy_metalayer::IdentityStore::open(&path, &scippy_metalayer::IdentityOptions::default())
+        scippy::store::IdentityStore::open(&path, &scippy::store::IdentityOptions::default())
             .unwrap(),
     );
     let db = rusqlite::Connection::open(&path).unwrap();

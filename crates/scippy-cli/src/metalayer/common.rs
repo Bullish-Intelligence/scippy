@@ -1,19 +1,23 @@
 //! What every `metalayer` command shares: the common options, the envelope, and the error
-//! rules. A command module calls [`execute`] with a closure that reads one [`View`].
+//! rules. A command module calls [`execute`] with a closure that asks the [`Facts`].
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
-use scippy_core::ScippyError;
-use scippy_metalayer::{
-    FixedIds, IDENTITY_VERSION, IdSource, IdentityError, IdentityOptions, IdentityProbe,
-    IdentityStore, Metalayer, Probe, SCHEMA_VERSION, SystemIds, View, default_identity_path,
+use scippy::model::sha256_hex;
+use scippy::store::{
+    FACTS_VERSION, Facts, FactsStore, FixedIds, IDENTITY_VERSION, IdSource, IdentityError,
+    IdentityOptions, IdentityStore, StoreError, Symbol, SystemIds, default_identity_path,
 };
+use scippy_core::ScippyError;
 use serde_json::{Value, json};
 
 /// The version of the JSON contract. A breaking change bumps it.
 pub const FORMAT_VERSION: u64 = 1;
+
+/// The unit of every span: bytes of the UTF-8 text.
+pub const POSITION_ENCODING: &str = "utf8-byte";
 
 /// The options of every command. Flatten them into the arguments of a command.
 #[derive(Args, Clone, Debug)]
@@ -58,9 +62,9 @@ impl IdentityArgs {
 /// How a command uses the identity store.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Access {
-    /// Open the store read-only. A store with an older version is refused.
+    /// Open the store read-only.
     Read,
-    /// Open the store for writing. An older version migrates forward.
+    /// Open the store for writing.
     Write,
 }
 
@@ -121,13 +125,67 @@ impl From<ScippyError> for CliError {
     fn from(error: ScippyError) -> Self {
         let kind = match error {
             ScippyError::Io { .. } => "io",
-            ScippyError::Incomplete => "incomplete",
             ScippyError::InvalidRequest(_) => "invalid-request",
             ScippyError::Prepare(_) => "prepare",
-            ScippyError::RootSetMismatch { .. } => "root-set-mismatch",
-            _ => "storage",
+            _ => "index",
         };
         Self::new(kind, error.to_string())
+    }
+}
+
+impl From<StoreError> for CliError {
+    fn from(error: StoreError) -> Self {
+        let kind = match error {
+            StoreError::Io { .. } => "io",
+            StoreError::Format(_) => "schema-mismatch",
+            StoreError::RootSetMismatch { .. } => "root-set-mismatch",
+            StoreError::Incomplete => "incomplete",
+            StoreError::Storage(_) => "storage",
+        };
+        Self::new(kind, error.to_string())
+    }
+}
+
+impl From<scippy::Error> for CliError {
+    fn from(error: scippy::Error) -> Self {
+        let message = error.to_string();
+        let inner = match error {
+            scippy::Error::Index(error) | scippy::Error::ScipAfterPublish { error, .. } => {
+                Self::from(error)
+            }
+            scippy::Error::Store(error) => Self::from(error),
+        };
+        Self { message, ..inner }
+    }
+}
+
+/// A symbol as the contract names it: the symbol string, and the file for a local symbol.
+pub fn symbol_value(symbol: Symbol<'_>) -> Value {
+    json!({"symbol": symbol.symbol, "file": symbol.file})
+}
+
+/// A symbol with everything that the facts say about it.
+pub fn target_value(target: Symbol<'_>) -> Value {
+    json!({
+        "symbol": target.symbol,
+        "file": target.file,
+        "kind": target.kind,
+        "display_name": target.name,
+        "external": target.defined_in.is_none(),
+        "defined_in": target.defined_in,
+    })
+}
+
+/// The `--to` and `--to-file` options as the target of a query.
+pub fn target_option<'a>(
+    to: &'a Option<String>,
+    to_file: &'a Option<String>,
+) -> Result<Option<(&'a str, Option<&'a str>)>, CliError> {
+    match to {
+        Some(symbol) if symbol.starts_with("local ") && to_file.is_none() => Err(
+            CliError::bad_argument("a local symbol needs --to-file, the file that holds it"),
+        ),
+        _ => Ok(to.as_deref().map(|symbol| (symbol, to_file.as_deref()))),
     }
 }
 
@@ -148,7 +206,7 @@ pub fn list_value(mut items: Vec<Value>, limit: Option<usize>) -> Value {
 pub fn execute(
     command: &'static str,
     common: &Common,
-    run: impl FnOnce(&View<'_>) -> Result<Output, CliError>,
+    run: impl FnOnce(&Facts) -> Result<Output, CliError>,
 ) -> ExitCode {
     match read(command, common, run) {
         Ok((envelope, output)) => {
@@ -173,72 +231,48 @@ pub fn execute(
 fn read(
     command: &'static str,
     common: &Common,
-    run: impl FnOnce(&View<'_>) -> Result<Output, CliError>,
+    run: impl FnOnce(&Facts) -> Result<Output, CliError>,
 ) -> Result<(Value, Output), CliError> {
     let path = &common.db;
-    match Metalayer::probe(path)? {
-        Probe::Missing => {
-            return Err(CliError::new(
-                "database-missing",
-                format!(
-                    "no database at {}; run `scippy index --metalayer` first",
-                    path.display()
-                ),
-            ));
-        }
-        Probe::Version(version) if version == SCHEMA_VERSION => {}
-        Probe::Version(version) => {
-            // A rebuild cannot help with a database that a newer scippy wrote: `index` refuses it.
-            let advice = if version > SCHEMA_VERSION {
-                "use a newer scippy, or delete the database"
-            } else {
-                "run `scippy index` to rebuild it"
-            };
-            return Err(CliError::new(
-                "schema-mismatch",
-                format!(
-                    "the metalayer database has format version {version}, but this build reads version {SCHEMA_VERSION}; {advice}"
-                ),
-            ));
-        }
-        _ => {
-            return Err(CliError::new(
-                "schema-mismatch",
-                format!("{} is not a Scippy metalayer database", path.display()),
-            ));
-        }
+    if !path.exists() {
+        return Err(CliError::new(
+            "database-missing",
+            format!(
+                "no database at {}; run `scippy index --metalayer` first",
+                path.display()
+            ),
+        ));
     }
-    let mut layer = Metalayer::open_read_only(path)?;
-    let Some(view) = layer.view()? else {
+    let Some(facts) = FactsStore::open_read_only(path)?.read()? else {
         return Err(CliError {
             kind: "no-revision",
             message: "the database holds no revision; run `scippy index --metalayer` first".into(),
             exit: 4,
         });
     };
-    let output = run(&view)?;
-    let revision = view.revision();
-    let root_set = view.root_set()?;
+    let output = run(&facts)?;
+    let Facts { revision, snapshot } = &facts;
+    let run = &snapshot.run;
     let mut envelope = envelope_head(command, true);
     envelope.extend(
         json!({
             "revision": {
                 "id": revision.id,
-                "input_digest": revision.input_digest,
+                "input_digest": revision.digest,
                 "created_at": revision.created_at,
-                "tool_version": revision.tool_version,
+                "tool_version": run.tool_version,
                 "scip_sha256": revision.scip_sha256,
                 "scip_size": revision.scip_size,
             },
             "root_set": {
-                "key": root_set.key,
-                "project_root": root_set.project_root,
-                "shards": root_set.shards,
+                "key": sha256_hex(run.project_root.as_bytes()),
+                "project_root": run.project_root,
+                "shards": run.shards,
             },
-            "input_complete": revision.input_complete,
-            "analysis_exact": revision.analysis_exact,
-            "position_encoding": revision.position_encoding,
-            "schema_version": view.schema_version()?,
+            "input_complete": snapshot.input_complete(),
+            "analysis_exact": snapshot.analysis_exact(),
+            "position_encoding": POSITION_ENCODING,
+            "schema_version": FACTS_VERSION,
             "value": output.value,
         })
         .as_object()
@@ -342,43 +376,23 @@ fn read_identity(
     run: impl FnOnce(&mut IdentityStore, &dyn IdSource) -> Result<Output, CliError>,
 ) -> Result<(Value, Output), CliError> {
     let path = args.store_path();
-    match IdentityStore::probe(&path)? {
-        IdentityProbe::Missing => {
-            return Err(CliError::new(
-                "no-identity-store",
-                format!(
-                    "no identity store at {}; a publish creates it",
-                    path.display()
-                ),
-            ));
-        }
-        IdentityProbe::Version(version) if version == IDENTITY_VERSION => {}
-        IdentityProbe::Version(version)
-            if version < IDENTITY_VERSION && access == Access::Write => {}
-        IdentityProbe::Version(version) => {
-            let advice = if version > IDENTITY_VERSION {
-                "use a newer scippy"
-            } else {
-                "run a command that writes the store to migrate it"
-            };
-            return Err(CliError::new(
-                "identity-schema-mismatch",
-                format!(
-                    "the identity store has format version {version}, but this build reads version {IDENTITY_VERSION}; {advice}"
-                ),
-            ));
-        }
-        _ => {
-            return Err(CliError::new(
-                "identity-schema-mismatch",
-                format!("{} is not a Scippy identity store", path.display()),
-            ));
-        }
+    if !path.exists() {
+        return Err(CliError::new(
+            "no-identity-store",
+            format!(
+                "no identity store at {}; a publish creates it",
+                path.display()
+            ),
+        ));
     }
     let mut store = match access {
-        Access::Read => IdentityStore::open_read_only(&path)?,
-        Access::Write => IdentityStore::open(&path, &IdentityOptions::default())?,
-    };
+        Access::Read => IdentityStore::open_read_only(&path),
+        Access::Write => IdentityStore::open(&path, &IdentityOptions::default()),
+    }
+    .map_err(|error| match error {
+        StoreError::Format(message) => CliError::new("identity-schema-mismatch", message),
+        error => error.into(),
+    })?;
     let ids = id_source();
     let output = run(&mut store, ids.as_ref())?;
     let mut envelope = envelope_head(command, true);
@@ -386,7 +400,7 @@ fn read_identity(
         json!({
             "identity": {
                 "path": path.to_string_lossy(),
-                "version": store.version(),
+                "version": IDENTITY_VERSION,
                 "bound_input_digest": store.bound_input_digest()?,
             },
             "value": output.value,

@@ -4,9 +4,6 @@
 //! store with rusqlite and checks the outcome and the tier of each entity. The trees live in
 //! `tests/fixtures/identity/`. `base` is tree A of every code scenario. `md_base` is tree A of
 //! every Markdown scenario. Every other directory is a complete tree B.
-//!
-//! Each scenario runs on the command line and on the library. Two more runs let the two take
-//! turns on one identity store, so each one binds rows that the other one wrote.
 
 use crate::common;
 
@@ -118,39 +115,21 @@ impl Snap {
     }
 }
 
-/// Who publishes.
-#[derive(Clone, Copy, Debug)]
-enum Engine {
-    /// `scippy index --metalayer`.
-    CommandLine,
-    /// The facade of the library.
-    Library,
-}
-
-/// Who publishes each time, in turn.
-type Turns = &'static [Engine];
-
-/// A project root, the facts databases, and an identity store in one scratch folder.
+/// A project root, a facts database, and an identity store in one scratch folder.
 struct Lab {
-    turns: Turns,
-    published: std::cell::Cell<usize>,
     _scratch: tempfile::TempDir,
     root: PathBuf,
     db: PathBuf,
     identity: PathBuf,
-    facts: PathBuf,
     output: PathBuf,
 }
 
 impl Lab {
-    fn new(turns: Turns) -> Self {
+    fn new() -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().join("project");
         fs::create_dir(&root).unwrap();
         Self {
-            turns,
-            published: std::cell::Cell::new(0),
-            facts: scratch.path().join("facts.sqlite"),
             db: scratch.path().join("layer.sqlite"),
             identity: scratch.path().join("layer.identity.db"),
             output: scratch.path().join("index.scip"),
@@ -175,15 +154,6 @@ impl Lab {
     /// Put a tree, publish it, and read the identity store.
     fn publish(&self, tree: &str) -> Snap {
         self.put(tree);
-        let turn = self.published.replace(self.published.get() + 1);
-        match self.turns[turn % self.turns.len()] {
-            Engine::CommandLine => self.publish_with_the_command_line(tree),
-            Engine::Library => self.publish_with_the_library(tree),
-        }
-        self.snap()
-    }
-
-    fn publish_with_the_command_line(&self, tree: &str) {
         let run = common::scippy()
             .args([
                 "index",
@@ -202,17 +172,7 @@ impl Lab {
             "publish of `{tree}` failed: {}",
             String::from_utf8_lossy(&run.stderr)
         );
-    }
-
-    fn publish_with_the_library(&self, tree: &str) {
-        let indexed = scippy::Scippy::open(&self.root)
-            .index()
-            .unwrap_or_else(|e| panic!("index of `{tree}` failed: {e}"));
-        let mut databases = scippy::Databases::new(&self.facts);
-        databases.identity = self.identity.clone();
-        indexed
-            .publish(&databases)
-            .unwrap_or_else(|e| panic!("publish of `{tree}` failed: {e}"));
+        self.snap()
     }
 
     fn snap(&self) -> Snap {
@@ -270,8 +230,8 @@ impl Lab {
 }
 
 /// Publish `base`, then `tree`.
-fn pair(turns: Turns, tree: &str) -> (Snap, Snap) {
-    let lab = Lab::new(turns);
+fn pair(tree: &str) -> (Snap, Snap) {
+    let lab = Lab::new();
     let before = lab.publish("base");
     let after = lab.publish(tree);
     (before, after)
@@ -285,8 +245,9 @@ fn assert_all_matched(before: &Snap, after: &Snap) {
     }
 }
 
-fn base_holds_the_declarations_of_the_scenarios(turns: Turns) {
-    let lab = Lab::new(turns);
+#[test]
+fn base_holds_the_declarations_of_the_scenarios() {
+    let lab = Lab::new();
     let snap = lab.publish("base");
     for (path, kind, name) in [
         ("demo/a.py", "function", "alpha"),
@@ -308,8 +269,9 @@ fn base_holds_the_declarations_of_the_scenarios(turns: Turns) {
     assert!(snap.outcomes.is_empty(), "a first publish has no outcome");
 }
 
-fn no_op_publish_writes_nothing(turns: Turns) {
-    let (before, after) = pair(turns, "base");
+#[test]
+fn no_op_publish_writes_nothing() {
+    let (before, after) = pair("base");
     assert_eq!(before.ids(), after.ids());
     assert!(after.outcomes.is_empty());
     for ent in before.ents.values() {
@@ -318,15 +280,17 @@ fn no_op_publish_writes_nothing(turns: Turns) {
     }
 }
 
-fn comment_and_whitespace_edits_match_everything(turns: Turns) {
-    let (before, after) = pair(turns, "comments");
+#[test]
+fn comment_and_whitespace_edits_match_everything() {
+    let (before, after) = pair("comments");
     assert_eq!(before.ids(), after.ids());
     assert!(after.outcomes.is_empty());
     assert_all_matched(&before, &after);
 }
 
-fn insert_and_reorder_keep_old_ids_and_mint_new_ones(turns: Turns) {
-    let (before, after) = pair(turns, "insert_reorder");
+#[test]
+fn insert_and_reorder_keep_old_ids_and_mint_new_ones() {
+    let (before, after) = pair("insert_reorder");
     assert_all_matched(&before, &after);
     assert!(after.outcomes.is_empty());
     let new: Vec<&Ent> = after
@@ -343,8 +307,9 @@ fn insert_and_reorder_keep_old_ids_and_mint_new_ones(turns: Turns) {
     }
 }
 
-fn rename_in_a_file_is_moved_by_t5(turns: Turns) {
-    let (before, after) = pair(turns, "rename_decl");
+#[test]
+fn rename_in_a_file_is_moved_by_t5() {
+    let (before, after) = pair("rename_decl");
     let alpha = before.find("demo/a.py", "function", "alpha");
     after.assert_moved(&alpha.id, &["T5"]);
     assert_eq!(after.ents[&alpha.id].name, "alpha_total");
@@ -358,8 +323,9 @@ fn rename_in_a_file_is_moved_by_t5(turns: Turns) {
     assert_eq!(after.outcomes.len(), 1, "{:?}", after.outcomes);
 }
 
-fn move_of_a_declaration_is_moved_by_t3(turns: Turns) {
-    let (before, after) = pair(turns, "move_decl");
+#[test]
+fn move_of_a_declaration_is_moved_by_t3() {
+    let (before, after) = pair("move_decl");
     let alpha = before.find("demo/a.py", "function", "alpha");
     after.assert_moved(&alpha.id, &["T3"]);
     assert_eq!(after.ents[&alpha.id].path, "demo/c.py");
@@ -378,25 +344,24 @@ fn move_of_a_declaration_is_moved_by_t3(turns: Turns) {
     }
 }
 
-fn a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_another_file(
-    turns: Turns,
-) {
+#[test]
+fn a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_another_file() {
     // Widget is deleted. Gadget is new, in another file. `run` and `reset` have equal signatures.
-    let (before, after) = pair(turns, "wrong_t3");
+    let (before, after) = pair("wrong_t3");
     assert_orphan_and_mint(&before, &after, "demo/g.py", "Gadget");
 }
 
-fn a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_the_same_file(
-    turns: Turns,
-) {
+#[test]
+fn a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_the_same_file() {
     // Widget is deleted. Draft is new, in the same file. `run` and `reset` have equal signatures.
-    let (before, after) = pair(turns, "wrong_t2");
+    let (before, after) = pair("wrong_t2");
     assert_orphan_and_mint(&before, &after, "demo/a.py", "Draft");
 }
 
-fn a_deleted_top_level_class_does_not_bind_to_a_different_class_of_the_same_name(turns: Turns) {
+#[test]
+fn a_deleted_top_level_class_does_not_bind_to_a_different_class_of_the_same_name() {
     // Widget in a.py is deleted. A different Widget (same name, same bases) is new in g.py.
-    let (before, after) = pair(turns, "wrong_class");
+    let (before, after) = pair("wrong_class");
     let old = before.find("demo/a.py", "class", "Widget");
     after.assert_orphaned(&old.id);
     let fresh = after.find("demo/g.py", "class", "Widget");
@@ -406,8 +371,9 @@ fn a_deleted_top_level_class_does_not_bind_to_a_different_class_of_the_same_name
     assert_eq!(moved.count(), 0, "{:?}", after.outcomes);
 }
 
-fn a_top_level_class_that_moves_with_an_equal_body_is_moved_by_t3(turns: Turns) {
-    let (before, after) = pair(turns, "move_class");
+#[test]
+fn a_top_level_class_that_moves_with_an_equal_body_is_moved_by_t3() {
+    let (before, after) = pair("move_class");
     let old = before.find("demo/a.py", "class", "Widget");
     after.assert_moved(&old.id, &["T3"]);
     assert_eq!(after.ents[&old.id].path, "demo/c.py");
@@ -444,8 +410,9 @@ fn assert_orphan_and_mint(before: &Snap, after: &Snap, path: &str, class: &str) 
     assert_eq!(moved, 0, "{:?}", after.outcomes);
 }
 
-fn a_renamed_class_with_equal_members_moves_its_methods_by_t2(turns: Turns) {
-    let (before, after) = pair(turns, "class_rename");
+#[test]
+fn a_renamed_class_with_equal_members_moves_its_methods_by_t2() {
+    let (before, after) = pair("class_rename");
     for name in ["run", "reset"] {
         let old = before.find("demo/a.py", "method", name);
         after.assert_moved(&old.id, &["T2"]);
@@ -460,8 +427,9 @@ fn a_renamed_class_with_equal_members_moves_its_methods_by_t2(turns: Turns) {
     }
 }
 
-fn rename_of_a_file_moves_its_declarations_and_variables(turns: Turns) {
-    let (before, after) = pair(turns, "move_file");
+#[test]
+fn rename_of_a_file_moves_its_declarations_and_variables() {
+    let (before, after) = pair("move_file");
     let moved: Vec<&Ent> = before
         .at_path("demo/a.py")
         .into_iter()
@@ -489,8 +457,9 @@ fn rename_of_a_file_moves_its_declarations_and_variables(turns: Turns) {
     }
 }
 
-fn copy_of_a_file_mints_new_ids_and_keeps_the_original(turns: Turns) {
-    let (before, after) = pair(turns, "copy_file");
+#[test]
+fn copy_of_a_file_mints_new_ids_and_keeps_the_original() {
+    let (before, after) = pair("copy_file");
     assert_all_matched(&before, &after);
     assert!(after.outcomes.is_empty(), "{:?}", after.outcomes);
     let copies = after.at_path("demo/a_copy.py");
@@ -504,8 +473,9 @@ fn copy_of_a_file_mints_new_ids_and_keeps_the_original(turns: Turns) {
     }
 }
 
-fn version_bump_matches_everything_by_t1(turns: Turns) {
-    let (before, after) = pair(turns, "version_bump");
+#[test]
+fn version_bump_matches_everything_by_t1() {
+    let (before, after) = pair("version_bump");
     assert_eq!(before.ids(), after.ids());
     assert!(after.outcomes.is_empty(), "{:?}", after.outcomes);
     for ent in before.ents.values() {
@@ -516,8 +486,9 @@ fn version_bump_matches_everything_by_t1(turns: Turns) {
     }
 }
 
-fn version_bump_updates_the_symbol_of_the_current_locator(turns: Turns) {
-    let (before, after) = pair(turns, "version_bump");
+#[test]
+fn version_bump_updates_the_symbol_of_the_current_locator() {
+    let (before, after) = pair("version_bump");
     for ent in before.ents.values() {
         if let (Some(old), Some(new)) = (&ent.symbol, &after.ents[&ent.id].symbol) {
             assert_ne!(old, new, "the symbol keeps the old version: {ent:?}");
@@ -525,8 +496,9 @@ fn version_bump_updates_the_symbol_of_the_current_locator(turns: Turns) {
     }
 }
 
-fn signature_change_keeps_parameters_with_kept_names(turns: Turns) {
-    let (before, after) = pair(turns, "sig_change");
+#[test]
+fn signature_change_keeps_parameters_with_kept_names() {
+    let (before, after) = pair("sig_change");
     let alpha = before.find("demo/a.py", "function", "alpha");
     after.assert_matched(&alpha.id);
     for name in ["x", "y"] {
@@ -540,8 +512,9 @@ fn signature_change_keeps_parameters_with_kept_names(turns: Turns) {
     assert!(after.outcomes.is_empty(), "{:?}", after.outcomes);
 }
 
-fn renamed_parameter_orphans_the_old_one_and_mints_a_new_one(turns: Turns) {
-    let (before, after) = pair(turns, "param_rename");
+#[test]
+fn renamed_parameter_orphans_the_old_one_and_mints_a_new_one() {
+    let (before, after) = pair("param_rename");
     let alpha = before.find("demo/a.py", "function", "alpha");
     after.assert_matched(&alpha.id);
     let kept = before.param(&alpha.id, "x").unwrap();
@@ -553,8 +526,9 @@ fn renamed_parameter_orphans_the_old_one_and_mints_a_new_one(turns: Turns) {
     assert!(after.outcome(&new.id).is_none());
 }
 
-fn branch_switch_orphans_and_switching_back_matches_the_same_ids(turns: Turns) {
-    let lab = Lab::new(turns);
+#[test]
+fn branch_switch_orphans_and_switching_back_matches_the_same_ids() {
+    let lab = Lab::new();
     let first = lab.publish("base");
     let other = lab.publish("branch_other");
     let gone = ["demo/a.py", "demo/p.py", "demo/q.py"];
@@ -585,8 +559,9 @@ fn branch_switch_orphans_and_switching_back_matches_the_same_ids(turns: Turns) {
     );
 }
 
-fn same_content_in_two_files_one_moves_binds_the_mover_alone(turns: Turns) {
-    let (before, after) = pair(turns, "dup_one_moves");
+#[test]
+fn same_content_in_two_files_one_moves_binds_the_mover_alone() {
+    let (before, after) = pair("dup_one_moves");
     let stay = before.find("demo/p.py", "function", "shared");
     let mover = before.find("demo/q.py", "function", "shared");
     after.assert_matched(&stay.id);
@@ -598,8 +573,9 @@ fn same_content_in_two_files_one_moves_binds_the_mover_alone(turns: Turns) {
     }
 }
 
-fn same_content_claimed_by_two_old_entities_is_ambiguous(turns: Turns) {
-    let (before, after) = pair(turns, "dup_claimed_twice");
+#[test]
+fn same_content_claimed_by_two_old_entities_is_ambiguous() {
+    let (before, after) = pair("dup_claimed_twice");
     let one = before.find("demo/p.py", "function", "shared");
     let two = before.find("demo/q.py", "function", "shared");
     for id in [&one.id, &two.id] {
@@ -618,74 +594,52 @@ fn same_content_claimed_by_two_old_entities_is_ambiguous(turns: Turns) {
     assert!(after.outcome(&new.id).is_none());
 }
 
-/// The scenarios as tests, with the publishers that take turns.
-macro_rules! scenarios {
-    ($module:ident, $turns:expr, $($name:ident),+ $(,)?) => {
-        mod $module {
-            use super::Engine;
-            $(
-                #[test]
-                fn $name() {
-                    super::$name(&$turns);
-                }
-            )+
-        }
-    };
+// ---- Notes ----
+
+/// Publish `md_base`, then `tree`.
+fn notes(tree: &str) -> (Snap, Snap) {
+    let lab = Lab::new();
+    (lab.publish("md_base"), lab.publish(tree))
 }
 
-/// Every scenario with one publisher.
-macro_rules! all_scenarios {
-    ($module:ident, $turns:expr) => {
-        scenarios!(
-            $module,
-            $turns,
-            base_holds_the_declarations_of_the_scenarios,
-            no_op_publish_writes_nothing,
-            comment_and_whitespace_edits_match_everything,
-            insert_and_reorder_keep_old_ids_and_mint_new_ones,
-            rename_in_a_file_is_moved_by_t5,
-            move_of_a_declaration_is_moved_by_t3,
-            a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_another_file,
-            a_method_of_a_deleted_class_does_not_bind_to_a_method_of_a_new_class_in_the_same_file,
-            a_deleted_top_level_class_does_not_bind_to_a_different_class_of_the_same_name,
-            a_top_level_class_that_moves_with_an_equal_body_is_moved_by_t3,
-            a_renamed_class_with_equal_members_moves_its_methods_by_t2,
-            rename_of_a_file_moves_its_declarations_and_variables,
-            copy_of_a_file_mints_new_ids_and_keeps_the_original,
-            version_bump_matches_everything_by_t1,
-            version_bump_updates_the_symbol_of_the_current_locator,
-            signature_change_keeps_parameters_with_kept_names,
-            renamed_parameter_orphans_the_old_one_and_mints_a_new_one,
-            branch_switch_orphans_and_switching_back_matches_the_same_ids,
-            same_content_in_two_files_one_moves_binds_the_mover_alone,
-            same_content_claimed_by_two_old_entities_is_ambiguous,
-        );
-    };
+/// The key ordinal and the id of each heading `Other` of `plain.md`, in the order of the keys.
+fn others(snap: &Snap) -> Vec<&Ent> {
+    let mut found: Vec<&Ent> = snap.ents.values().filter(|e| e.name == "Other").collect();
+    found.sort_by_key(|e| e.key.clone());
+    found
 }
 
-/// Both publishers on one database. The engines have equal rows
-/// (`crates/scippy-metalayer/src/differential.rs`), so some scenarios are enough.
-macro_rules! shared_scenarios {
-    ($module:ident, $turns:expr) => {
-        scenarios!(
-            $module,
-            $turns,
-            rename_in_a_file_is_moved_by_t5,
-            rename_of_a_file_moves_its_declarations_and_variables,
-            version_bump_updates_the_symbol_of_the_current_locator,
-            branch_switch_orphans_and_switching_back_matches_the_same_ids,
-            same_content_claimed_by_two_old_entities_is_ambiguous,
-        );
-    };
+#[test]
+fn a_renamed_note_with_an_id_stays_matched_with_its_headings() {
+    let (before, after) = notes("md_rename_with_id");
+    assert_eq!(before.ids(), after.ids());
+    for ent in before.at_path("with_id.md") {
+        after.assert_matched(&ent.id);
+        assert_eq!(after.ents[&ent.id].path, "renamed.md");
+    }
 }
 
-all_scenarios!(command_line, [Engine::CommandLine]);
-all_scenarios!(library, [Engine::Library]);
-shared_scenarios!(
-    command_line_then_library,
-    [Engine::CommandLine, Engine::Library]
-);
-shared_scenarios!(
-    library_then_command_line,
-    [Engine::Library, Engine::CommandLine]
-);
+#[test]
+fn a_renamed_note_without_an_id_is_moved_with_its_headings() {
+    let (before, after) = notes("md_rename_without_id");
+    assert_eq!(before.ids(), after.ids());
+    let note = before.find("plain.md", "note", "plain.md");
+    assert_eq!(after.outcome(&note.id).unwrap().outcome, "moved");
+    for ent in before.at_path("plain.md") {
+        assert_eq!(after.ents[&ent.id].path, "plain_moved.md");
+    }
+}
+
+#[test]
+fn a_section_inserted_above_equal_headings_does_not_take_their_ids() {
+    let (before, after) = notes("md_dup_heading");
+    let (old, new) = (others(&before), others(&after));
+    assert_eq!((old.len(), new.len()), (2, 3));
+    // Each old section is one place lower now, and its content says so.
+    assert_eq!(new[1].id, old[0].id);
+    assert_eq!(new[2].id, old[1].id);
+    assert!(!before.ents.contains_key(&new[0].id));
+    for ent in old {
+        assert_eq!(after.outcome(&ent.id).unwrap().outcome, "moved");
+    }
+}

@@ -4,13 +4,19 @@ use std::fmt::Write;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use scippy_metalayer::{RelationKind, RelationQuery, RelationRecord, SymbolRef};
+use scippy::model::ReferenceUse;
+use scippy::store::{Relation, RelationQuery};
 use serde_json::{Value, json};
 
-use super::common::{CliError, Common, Output, execute, list_value};
+use super::common::{Common, Output, execute, list_value, target_option, target_value};
 
 /// The kinds of a relation, in the order of the contract.
-const KINDS: [&str; 4] = ["import", "use", "link", "embed"];
+const KINDS: [ReferenceUse; 4] = [
+    ReferenceUse::Import,
+    ReferenceUse::Use,
+    ReferenceUse::Link,
+    ReferenceUse::Embed,
+];
 
 /// List the relations from files to symbols, sorted by path, target symbol, and kind.
 #[derive(ClapArgs, Debug)]
@@ -30,7 +36,7 @@ pub struct Args {
     #[arg(long, value_name = "NAME")]
     target_name: Option<String>,
     /// Keep this kind: import, use, link, or embed. Repeat the option to keep several kinds.
-    #[arg(long, value_name = "KIND", value_parser = clap::builder::PossibleValuesParser::new(KINDS))]
+    #[arg(long, value_name = "KIND", value_parser = clap::builder::PossibleValuesParser::new(KINDS.map(ReferenceUse::code)))]
     kind: Vec<String>,
     /// Keep the relations to external targets: no document of the project defines them.
     #[arg(long, conflicts_with = "internal")]
@@ -40,63 +46,32 @@ pub struct Args {
     internal: bool,
 }
 
-fn kind_of(text: &str) -> Option<RelationKind> {
-    Some(match text {
-        "import" => RelationKind::Import,
-        "use" => RelationKind::Use,
-        "link" => RelationKind::Link,
-        "embed" => RelationKind::Embed,
-        _ => return None,
-    })
-}
-
-fn item(relation: &RelationRecord) -> Value {
-    let target = &relation.target;
+fn item(relation: &Relation<'_>) -> Value {
     json!({
         "path": relation.path,
-        "target": {
-            "symbol": target.symbol.symbol,
-            "file": target.symbol.file,
-            "kind": target.kind,
-            "display_name": target.display_name,
-            "external": target.external,
-            "defined_in": target.defined_in,
-        },
-        "kind": relation.kind.as_str(),
+        "target": target_value(relation.target),
+        "kind": relation.usage.code(),
         "supports": relation.supports,
         "limited": relation.limited,
     })
 }
 
 pub fn run(args: Args) -> ExitCode {
-    execute("relations", &args.common, |view| {
-        let target = match (&args.to, &args.to_file) {
-            (None, _) => None,
-            (Some(symbol), Some(file)) => Some(SymbolRef::local(symbol, file)),
-            (Some(symbol), None) if symbol.starts_with("local ") => {
-                return Err(CliError::bad_argument(
-                    "a local symbol needs --to-file, the file that holds it",
-                ));
-            }
-            (Some(symbol), None) => Some(SymbolRef::global(symbol)),
-        };
-        let kinds = args
-            .kind
-            .iter()
-            .map(|k| kind_of(k))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| CliError::bad_argument("unknown kind"))?;
-        let relations = view.relations(RelationQuery {
-            path: args.from.clone(),
-            target,
-            target_name: args.target_name.clone(),
-            kinds,
+    execute("relations", &args.common, |facts| {
+        let relations = facts.relations(&RelationQuery {
+            path: args.from.as_deref(),
+            target: target_option(&args.to, &args.to_file)?,
+            target_name: args.target_name.as_deref(),
+            kinds: KINDS
+                .into_iter()
+                .filter(|kind| args.kind.iter().any(|text| text == kind.code()))
+                .collect(),
             external: match (args.external, args.internal) {
                 (true, _) => Some(true),
                 (_, true) => Some(false),
                 _ => None,
             },
-        })?;
+        });
         let value = list_value(relations.iter().map(item).collect(), args.common.limit);
         let kept = value["items"].as_array().map_or(0, Vec::len);
         let mut text = String::new();
@@ -105,8 +80,8 @@ pub fn run(args: Args) -> ExitCode {
                 text,
                 "{}  {}  {}  x{}",
                 relation.path,
-                relation.kind.as_str(),
-                relation.target.symbol.symbol,
+                relation.usage.code(),
+                relation.target.symbol,
                 relation.supports
             );
         }

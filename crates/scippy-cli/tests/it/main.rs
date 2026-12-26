@@ -20,7 +20,6 @@ mod metalayer;
 mod notes;
 mod override_chain;
 mod publication;
-mod publish_incremental;
 mod query_golden;
 mod status;
 mod strict;

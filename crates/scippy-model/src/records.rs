@@ -199,21 +199,22 @@ impl AmbiguityKind {
     }
 }
 
-/// The result of one reference search.
+/// The one outcome of a reference search. `T` names a target: a symbol string in an analysis
+/// result, and a typed id in a [`Snapshot`](crate::Snapshot).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReferenceOutcome {
+pub enum Outcome<T> {
     /// One target. `limit` is the bound that stopped the search: the result is the nearest
     /// binding, and other targets can exist. The text form of a bound is `work`,
     /// `queue-length`, or `arena-cells`. A search that panicked has no result, so `failed` is not
     /// a limit of a resolved reference.
     Resolved {
-        target: String,
-        #[serde(default)]
+        target: T,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<KeptBound>,
     },
     /// Several candidates, in a fixed order.
     Ambiguous {
-        candidates: Candidates<String>,
+        candidates: Candidates<T>,
         kind: AmbiguityKind,
         /// The choice between the candidates needs the order of a class that has none, so the
         /// kind is `Competing` and the analysis is not exact. See `HierarchyFailure` of the core.
@@ -224,6 +225,96 @@ pub enum ReferenceOutcome {
     Unresolved { reason: String },
     /// A bound stopped the search before it found a target.
     Bounded { bound: Bound },
+}
+
+/// The outcome of a reference in an analysis result. A target is a symbol string.
+pub type ReferenceOutcome = Outcome<String>;
+
+impl<T> Outcome<T> {
+    /// One target from a search that no bound stopped.
+    pub fn resolved(target: T) -> Self {
+        Self::Resolved {
+            target,
+            limit: None,
+        }
+    }
+
+    /// The target of a resolved reference.
+    pub fn target(&self) -> Option<&T> {
+        match self {
+            Self::Resolved { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// The candidates of an ambiguous reference. Any other outcome has none.
+    pub fn candidates(&self) -> &[T] {
+        match self {
+            Self::Ambiguous { candidates, .. } => candidates,
+            _ => &[],
+        }
+    }
+
+    /// The bound that stopped the search of a resolved reference.
+    pub fn limit(&self) -> Option<KeptBound> {
+        match self {
+            Self::Resolved { limit, .. } => *limit,
+            _ => None,
+        }
+    }
+
+    /// The stable text of the outcome, without its data.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Resolved { .. } => "resolved",
+            Self::Ambiguous { .. } => "ambiguous",
+            Self::Unresolved { .. } => "unresolved",
+            Self::Bounded { .. } => "bounded",
+        }
+    }
+
+    /// True when the choice between the candidates needs the order of a class that has none.
+    pub fn is_unordered(&self) -> bool {
+        matches!(
+            self,
+            Self::Ambiguous {
+                unordered: true,
+                ..
+            }
+        )
+    }
+
+    /// True when a search stopped at a limit: the outcome is bounded, or it keeps the nearest
+    /// binding of a stopped search.
+    pub fn is_inexact(&self) -> bool {
+        matches!(
+            self,
+            Self::Bounded { .. } | Self::Resolved { limit: Some(_), .. }
+        )
+    }
+
+    /// The same outcome with other targets.
+    pub fn map<'a, U>(&'a self, mut to: impl FnMut(&'a T) -> U) -> Outcome<U> {
+        match self {
+            Self::Resolved { target, limit } => Outcome::Resolved {
+                target: to(target),
+                limit: *limit,
+            },
+            Self::Ambiguous {
+                candidates,
+                kind,
+                unordered,
+            } => Outcome::Ambiguous {
+                candidates: candidates.map(to),
+                kind: *kind,
+                unordered: *unordered,
+            },
+            Self::Unresolved { reason } => Outcome::Unresolved {
+                reason: reason.clone(),
+            },
+            Self::Bounded { bound } => Outcome::Bounded { bound: *bound },
+        }
+    }
 }
 
 /// A reference, including references that have no target.
@@ -238,28 +329,6 @@ pub struct AnalysisReference {
     /// `keyword`.
     #[serde(default)]
     pub kind: Option<ReferenceKind>,
-}
-
-impl AnalysisReference {
-    /// True when the choice between the candidates needs the order of a class that has none.
-    pub fn is_unordered(&self) -> bool {
-        matches!(
-            self.outcome,
-            ReferenceOutcome::Ambiguous {
-                unordered: true,
-                ..
-            }
-        )
-    }
-
-    /// True when a search stopped at a limit: the outcome is bounded, or it keeps the nearest
-    /// binding of a stopped search.
-    pub fn is_inexact(&self) -> bool {
-        matches!(
-            self.outcome,
-            ReferenceOutcome::Bounded { .. } | ReferenceOutcome::Resolved { limit: Some(_), .. }
-        )
-    }
 }
 
 /// An edge that a declaration or a link adds to the references: an inheritance edge, or a link
@@ -318,7 +387,7 @@ pub struct AnalysisFile {
 
 /// The kind of identity that the entities of a pack have.
 ///
-/// The metalayer reads this value and nothing else to choose the rules that bind an entity
+/// The identity store reads this value and nothing else to choose the rules that bind an entity
 /// again after an edit, a move, or a rename.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -368,10 +437,10 @@ mod tests {
             kind: AmbiguityKind::Union,
             unordered: false,
         });
-        assert!(bounded.is_inexact());
-        assert!(kept.is_inexact());
-        assert!(!exact.is_inexact());
-        assert!(!union.is_inexact());
+        assert!(bounded.outcome.is_inexact());
+        assert!(kept.outcome.is_inexact());
+        assert!(!exact.outcome.is_inexact());
+        assert!(!union.outcome.is_inexact());
     }
 
     #[test]

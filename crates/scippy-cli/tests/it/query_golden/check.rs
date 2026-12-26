@@ -164,7 +164,7 @@ fn help_shows_project_root_and_hides_the_old_alias() {
 #[test]
 fn database_has_no_revision() {
     let db = scratch_db("check-no-revision");
-    scippy_metalayer::Metalayer::open(&db).unwrap();
+    scippy::store::FactsStore::open(&db).unwrap();
     golden_db("no-revision", &db, &["check"], 4);
 }
 
@@ -173,8 +173,14 @@ fn stale_flag_of_the_run_exits_3() {
     let copy = indexed_copy("check-stale");
     // The flag comes from a run that saw the file change. The file is unchanged now.
     let conn = rusqlite::Connection::open(&copy.db).unwrap();
-    conn.execute("UPDATE file SET stale = 1 WHERE path = 'pkg/base.py'", [])
+    let changed = conn
+        .execute(
+            "UPDATE file SET value = json_set(value, '$.stale', json('true'))
+             WHERE path = 'pkg/base.py'",
+            [],
+        )
         .unwrap();
+    assert_eq!(changed, 1);
     drop(conn);
     golden_db("stale", &copy.db, &["check"], 3);
 }

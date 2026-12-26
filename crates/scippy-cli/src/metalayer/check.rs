@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
+use scippy::store::{FileState, compare_file, file_state, input_state};
+use scippy::{Scippy, Scope};
 use scippy_core::{IndexRequest, LanguagePack, ScippyError, discover_files};
-use scippy_metalayer::{FileState, Scope, check_view, compare_file};
 use serde_json::json;
 
 use super::common::{CliError, Common, Output, execute};
@@ -54,41 +55,43 @@ fn scip_state(state: FileState) -> &'static str {
 }
 
 pub fn run(args: Args) -> ExitCode {
-    execute("check", &args.common, |view| {
-        let scope = match args.strict_scope.is_empty() {
+    execute("check", &args.common, |facts| {
+        let snapshot = &facts.snapshot;
+        let scope_result = match args.strict_scope.is_empty() {
             true => None,
-            false => Some(Scope::new(&args.strict_scope).map_err(CliError::bad_argument)?),
-        };
-        let scope_result = match &scope {
-            Some(scope) => Some(check_view(scope, view)?),
-            None => None,
+            false => Some(
+                Scope::new(&args.strict_scope)
+                    .map_err(CliError::bad_argument)?
+                    .check(snapshot),
+            ),
         };
         let root = match &args.project_root {
             Some(root) => root.clone(),
-            None => PathBuf::from(view.root_set()?.project_root),
+            None => PathBuf::from(&snapshot.run.project_root),
         };
-        let files = view.files(None)?;
+        let files = &snapshot.files;
         let (mut ok, mut unchecked) = (0_usize, 0_usize);
         let (mut changed, mut missing, mut stale) = (Vec::new(), Vec::new(), Vec::new());
-        for file in &files {
+        for file in files {
+            let path = file.path.to_string();
             // The record carries the stale flag of the run. A stale file is also checked now.
             if file.stale {
-                stale.push(file.path.clone());
+                stale.push(path.clone());
             }
-            match view.file_state(&root, file)? {
+            match file_state(&root, file)? {
                 FileState::Ok => ok += 1,
-                FileState::Changed => changed.push(file.path.clone()),
-                FileState::Missing => missing.push(file.path.clone()),
-                _ => unchecked += 1,
+                FileState::Changed => changed.push(path),
+                FileState::Missing => missing.push(path),
+                FileState::Unchecked => unchecked += 1,
             }
         }
 
         // The support files shape the facts, so a change in one makes the index stale. The
         // paths go to the same lists as the files: a client reads one set of lists.
-        for input in view.support_inputs()? {
-            match view.input_state(&root, &input)? {
-                FileState::Changed => changed.push(input.path),
-                FileState::Missing => missing.push(input.path),
+        for input in &snapshot.run.inputs {
+            match input_state(&root, input)? {
+                FileState::Changed => changed.push(input.path.clone()),
+                FileState::Missing => missing.push(input.path.clone()),
                 _ => {}
             }
         }
@@ -98,7 +101,7 @@ pub fn run(args: Args) -> ExitCode {
         let mut new = Vec::new();
         if args.discover {
             let packs: BTreeSet<&str> = files.iter().filter_map(|f| f.pack.as_deref()).collect();
-            let languages: Vec<&dyn LanguagePack> = crate::registry::registry()
+            let languages: Vec<&dyn LanguagePack> = Scippy::packs()
                 .into_iter()
                 .filter(|p| packs.contains(p.id()))
                 .collect();
@@ -123,7 +126,7 @@ pub fn run(args: Args) -> ExitCode {
         let scip = match &args.scip {
             None => "not_checked",
             Some(path) => {
-                let revision = view.revision();
+                let revision = &facts.revision;
                 scip_state(compare_file(
                     path,
                     Some(revision.scip_size),

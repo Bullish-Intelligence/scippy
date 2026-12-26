@@ -459,31 +459,12 @@ fn reject_refuses_a_matched_entity() {
 }
 
 #[test]
-fn probe_and_read_only_open() {
+fn a_read_only_store_resolves_and_refuses_a_change() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.identity.db");
-    assert_eq!(IdentityStore::probe(&path).unwrap(), IdentityProbe::Missing);
-    std::fs::write(&path, "text, not SQLite\n").unwrap();
-    assert_eq!(
-        IdentityStore::probe(&path).unwrap(),
-        IdentityProbe::NotIdentity
-    );
-    std::fs::remove_file(&path).unwrap();
     let mut s = open(&path);
     declare(&mut s, "f1", EntityKind::Function, "pkg/a.py", &[], "a");
     drop(s);
-    assert_eq!(
-        IdentityStore::probe(&path).unwrap(),
-        IdentityProbe::Version(IDENTITY_VERSION)
-    );
-    // A facts store is not an identity store.
-    let facts = dir.path().join("facts.sqlite");
-    drop(crate::FactsStore::open(&facts).unwrap());
-    assert_eq!(
-        IdentityStore::probe(&facts).unwrap(),
-        IdentityProbe::NotIdentity
-    );
-
     let mut ro = IdentityStore::open_read_only(&path).unwrap();
     assert_eq!(ro.resolve("pkg/a.py::a").unwrap().id, "f1");
     assert_eq!(ro.bound_input_digest().unwrap(), None);

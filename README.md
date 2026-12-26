@@ -66,24 +66,22 @@ The workspace crates are:
 - `crates/scippy-model`: shared vocabulary and record types.
 - `crates/scippy-engine`: the data-driven parsing and resolution engine.
 - `crates/scippy-core`: indexing pipeline, project discovery and SCIP encoding.
-- `crates/scippy-metalayer`: SQLite facts and identity store, queries and annotations.
 - `crates/scippy-cli`: command-line flags, printing and environment handling.
-- `crates/scippy`, `crates/scippy-scip`, `crates/scippy-store`: the new library facade, SCIP encoder
-  and store over the canonical fact set. The CLI does not use them yet.
+- `crates/scippy`: the library. It indexes a project, publishes it and runs `scippy index`.
+- `crates/scippy-store`: the facts database, the identity database with the annotations, and the queries.
+- `crates/scippy-scip`: the SCIP encoder.
 - `languages/python`, `languages/rust`, `languages/notes`: the code of the packs. Their data is in
   `packs/`.
 
-A library caller builds a request and a workspace, then analyzes and encodes the result:
+A library caller opens a project, indexes it, and writes or publishes the result:
 
 ```rust
-use scippy_core::{IndexRequest, PreparedWorkspace, analyze, write_scip};
-use scippy_python::PythonScippyPack;
+use scippy::{Databases, Scippy};
 
-let request = IndexRequest::new("project", "index.scip");
-let workspace = PreparedWorkspace::new(&request, &[&PythonScippyPack])?;
-let result = analyze(&workspace)?;
-write_scip(&request.output, &result.encode_scip()?)?;
-# Ok::<(), scippy_core::ScippyError>(())
+let indexed = Scippy::open("project").index()?;
+indexed.write_scip("index.scip")?;
+indexed.publish(&Databases::new("facts.db"))?;
+# Ok::<(), scippy::Error>(())
 ```
 
 The indexer reads each accepted file once, keeps the result loss-accounted, and writes the SCIP

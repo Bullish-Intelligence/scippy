@@ -1,17 +1,15 @@
 //! `scippy metalayer export`: the facts of one revision as one object.
 //!
-//! The export lists the files, the definition sites, the references, and the edges. It reads
-//! one revision in one transaction and prints no source text. It never truncates, so it has no
+//! The export lists the files, the definition sites, the references, and the edges. It prints
+//! no source text. It never truncates, so it has no
 //! `--limit`. The value is neutral: it holds no summary and no traversal policy.
 
-use std::collections::HashMap;
 use std::fmt::Write;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use scippy_metalayer::{
-    FileRecord, FileStatus, ReferenceQuery, ReferenceRecord, SiteRecord, StoredOutcome, View,
-};
+use scippy::model::{DeclKind, FileFacts, FileStatus, Reference, Site};
+use scippy::store::{EdgeQuery, Facts};
 use serde_json::{Map, Value, json};
 
 use super::common::{CliError, Common, Output, execute};
@@ -44,46 +42,44 @@ fn root_of<'a>(path: &str, shards: &'a [String]) -> &'a str {
         .unwrap_or("")
 }
 
-fn file_item(file: &FileRecord, shards: &[String]) -> Value {
+fn file_item(file: &FileFacts, shards: &[String]) -> Value {
     json!({
-        "path": file.path,
-        "root": root_of(&file.path, shards),
+        "path": file.path.as_str(),
+        "root": root_of(file.path.as_str(), shards),
         "real_path": file.real_path,
         "pack": file.pack,
         "language": file.language,
-        "status": file.status.as_str(),
+        "status": file.status.code(),
         "sha256": file.sha256,
         "size": file.size,
         "stale": file.stale,
     })
 }
 
-/// The ids of the sites are their places in the sorted list, counted from 1.
-fn site_item(id: usize, site: &SiteRecord, ids: &[usize]) -> Value {
+/// A definition site. The ids of the sites count from 1 over all files, and `first` is the id
+/// of the first site of the file.
+fn site_item(facts: &Facts, path: &str, first: usize, at: usize, site: &Site) -> Value {
+    let entity = &facts.snapshot.entities[site.entity.0 as usize];
     json!({
-        "id": id,
-        "symbol": site.symbol.symbol,
-        "kind": site.kind,
-        "symbol_kind": site.symbol_kind,
-        "name": site.name,
-        "file": site.path,
-        "extent": [site.extent.0, site.extent.1],
-        "body": site.body.map(|(start, end)| [start, end]),
-        "container": site.container.map(|c| ids[c]),
+        "id": first + at,
+        "symbol": entity.symbol,
+        "kind": site.kind.code(),
+        "symbol_kind": entity.kind.label,
+        "name": entity.name,
+        "file": path,
+        "extent": [site.extent.start, site.extent.end],
+        "body": site.body.map(|body| [body.start, body.end]),
+        "container": site.container.map(|c| first + c as usize),
     })
 }
 
-/// The reference item: the place, the target, and the shared projection. The keys keep the
-/// order of the earlier export, so that the bytes of an unchanged reference stay the same.
-fn reference_item(r: &ReferenceRecord) -> Value {
-    let mut shared = reference_value(r, |symbol| json!(symbol.symbol));
-    let target = match &r.outcome {
-        StoredOutcome::Resolved { target, .. } => Some(target.symbol.clone()),
-        _ => None,
-    };
+/// The reference item: the place, the target, and the shared projection.
+fn reference_item(facts: &Facts, path: &str, r: &Reference) -> Value {
+    let mut shared = reference_value(facts, r, |symbol| json!(symbol.symbol));
+    let target = r.outcome.target().map(|t| facts.symbol(*t).symbol);
     let mut item = Map::new();
-    item.insert("file".into(), json!(r.path));
-    item.insert("span".into(), json!([r.span.0, r.span.1]));
+    item.insert("file".into(), json!(path));
+    item.insert("span".into(), json!([r.span.start, r.span.end]));
     for key in ["kind", "outcome"] {
         item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
     }
@@ -94,113 +90,91 @@ fn reference_item(r: &ReferenceRecord) -> Value {
     Value::Object(item)
 }
 
-fn invalid(kind: &'static str, message: String) -> CliError {
-    CliError::new(kind, message)
-}
-
-/// Check the sites against the rules of the contract. A failure refuses the export.
+/// Check the sites of a file against the rules of the contract. A failure refuses the export.
 ///
 /// - `export-extent`: an extent or a body lies outside its file, or a body lies outside its extent.
-/// - `export-container`: a container lies in another file, or its extent does not hold the site.
-///   A site with no container lies in the document root. Every site kind may have none.
+/// - `export-container`: the extent of a container does not hold the site. A site with no
+///   container lies in the document root. Every site kind may have none.
 /// - `export-module`: an indexed file has more than one module site, or its module site does not
 ///   span the whole file. A file with no module site is valid: a root `__init__.py` has none.
-fn validate(files: &[FileRecord], sites: &[SiteRecord]) -> Result<(), CliError> {
-    let by_path: HashMap<&str, &FileRecord> = files.iter().map(|f| (f.path.as_str(), f)).collect();
-    let mut modules: HashMap<&str, usize> = HashMap::new();
-    for site in sites.iter().filter(|s| s.kind == "module") {
-        *modules.entry(site.path.as_str()).or_default() += 1;
+fn validate(facts: &Facts, file: &FileFacts) -> Result<(), CliError> {
+    let path = &file.path;
+    let size = file.size.filter(|_| file.status == FileStatus::Indexed);
+    let modules = file
+        .sites
+        .iter()
+        .filter(|s| s.kind == DeclKind::Module)
+        .count();
+    if file.status == FileStatus::Indexed && modules > 1 {
+        return Err(CliError::new(
+            "export-module",
+            format!("the indexed file {path} has {modules} module sites; it allows at most one"),
+        ));
     }
-    let with_sites: std::collections::BTreeSet<&str> =
-        sites.iter().map(|s| s.path.as_str()).collect();
-    for path in with_sites {
-        let indexed = by_path
-            .get(path)
-            .is_some_and(|f| f.status == FileStatus::Indexed);
-        let count = modules.get(path).copied().unwrap_or(0);
-        if indexed && count > 1 {
-            return Err(invalid(
-                "export-module",
-                format!("the indexed file {path} has {count} module sites; it allows at most one"),
+    for site in &file.sites {
+        let extent = site.extent;
+        let name = &facts.snapshot.entities[site.entity.0 as usize].name;
+        let text = format!("{}..{}", extent.start, extent.end);
+        if extent.start > extent.end || size.is_some_and(|size| u64::from(extent.end) > size) {
+            return Err(CliError::new(
+                "export-extent",
+                format!("the extent {text} of {name:?} in {path} lies outside the file"),
             ));
         }
-    }
-    for site in sites {
-        let Some(file) = by_path.get(site.path.as_str()) else {
-            return Err(invalid(
-                "export-extent",
-                format!(
-                    "a site lies in {:?}, which is not in the manifest",
-                    site.path
-                ),
-            ));
-        };
-        let (start, end) = site.extent;
-        let size = file.size.filter(|_| file.status == FileStatus::Indexed);
-        if start > end || size.is_some_and(|size| u64::from(end) > size) {
-            return Err(invalid(
-                "export-extent",
-                format!(
-                    "the extent {start}..{end} of {:?} in {} lies outside the file",
-                    site.name, site.path
-                ),
-            ));
-        }
-        if let Some((body_start, body_end)) = site.body
-            && (body_start > body_end || body_start < start || end < body_end)
+        if let Some(body) = site.body
+            && (body.start > body.end || !extent.contains(body))
         {
-            return Err(invalid(
+            return Err(CliError::new(
                 "export-extent",
                 format!(
-                    "the body {body_start}..{body_end} of {:?} in {} lies outside its extent {start}..{end}",
-                    site.name, site.path
+                    "the body {}..{} of {name:?} in {path} lies outside its extent {text}",
+                    body.start, body.end
                 ),
             ));
         }
-        if let Some(c) = site.container {
-            let outer = &sites[c];
-            if outer.path != site.path || outer.extent.0 > start || end > outer.extent.1 {
-                return Err(invalid(
-                    "export-container",
-                    format!(
-                        "the container of {:?} in {} is in another file or does not hold it",
-                        site.name, site.path
-                    ),
-                ));
-            }
+        if let Some(c) = site.container
+            && !file.sites[c as usize].extent.contains(extent)
+        {
+            return Err(CliError::new(
+                "export-container",
+                format!("the container of {name:?} in {path} does not hold it"),
+            ));
         }
-        if site.kind == "module" && size.is_some_and(|size| site.extent != (0, size as u32)) {
-            return Err(invalid(
+        if site.kind == DeclKind::Module
+            && size.is_some_and(|size| (extent.start, u64::from(extent.end)) != (0, size))
+        {
+            return Err(CliError::new(
                 "export-module",
-                format!("the module site of {} does not span the file", site.path),
+                format!("the module site of {path} does not span the file"),
             ));
         }
     }
     Ok(())
 }
 
-fn build(view: &View<'_>) -> Result<Output, CliError> {
-    let files = view.files(None)?;
-    let shards = view.root_set()?.shards;
-    let sites = view.sites()?;
-    validate(&files, &sites)?;
-    let references = view.references(ReferenceQuery::default())?;
-    let edge_records = view.edges(None)?;
-    let ids: Vec<usize> = (1..=sites.len()).collect();
-    let mut edge_items = Vec::with_capacity(edge_records.len());
-    for edge in &edge_records {
-        edge_items.push(edges::item(view, edge)?);
+fn build(facts: &Facts) -> Result<Output, CliError> {
+    let snapshot = &facts.snapshot;
+    let shards = &snapshot.run.shards;
+    let (mut files, mut sites, mut references) = (Vec::new(), Vec::new(), Vec::new());
+    for file in &snapshot.files {
+        validate(facts, file)?;
+        let path = file.path.as_str();
+        files.push(file_item(file, shards));
+        let first = sites.len() + 1;
+        for (at, site) in file.sites.iter().enumerate() {
+            sites.push(site_item(facts, path, first, at, site));
+        }
+        references.extend(
+            file.references
+                .iter()
+                .map(|r| reference_item(facts, path, r)),
+        );
     }
-    let value = json!({
-        "files": files.iter().map(|f| file_item(f, &shards)).collect::<Vec<_>>(),
-        "sites": sites
-            .iter()
-            .zip(&ids)
-            .map(|(s, &id)| site_item(id, s, &ids))
-            .collect::<Vec<_>>(),
-        "references": references.iter().map(reference_item).collect::<Vec<_>>(),
-        "edges": edge_items,
-    });
+    let edges: Vec<Value> = facts
+        .edges(&EdgeQuery::default())
+        .into_iter()
+        .map(|edge| edges::item(facts, edge))
+        .collect();
     let mut text = String::new();
     let _ = writeln!(
         text,
@@ -208,8 +182,14 @@ fn build(view: &View<'_>) -> Result<Output, CliError> {
         files.len(),
         sites.len(),
         references.len(),
-        edge_records.len()
+        edges.len()
     );
+    let value = json!({
+        "files": files,
+        "sites": sites,
+        "references": references,
+        "edges": edges,
+    });
     Ok(Output::new(value, text))
 }
 

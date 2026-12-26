@@ -16,6 +16,7 @@ scippy-store = { path = "../scippy-store" }
 scippy-python = { path = "../../languages/python" }
 scippy-notes = { path = "../../languages/notes" }
 scippy-rust = { path = "../../languages/rust" }
+serde_json.workspace = true
 
 [dev-dependencies]
 protobuf.workspace = true

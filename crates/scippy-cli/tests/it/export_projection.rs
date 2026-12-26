@@ -9,8 +9,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use scippy_core::{IndexRequest, KeptBound, PreparedWorkspace, ReferenceOutcome, analyze};
-use scippy_metalayer::{Metalayer, PublishOptions};
+use scippy::model::Outcome;
+use scippy::store::{FactsStore, PublishOptions};
+use scippy_core::{IndexRequest, KeptBound, PreparedWorkspace, analyze};
 use scippy_python::PythonScippyPack;
 use serde_json::Value;
 
@@ -168,7 +169,8 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
     let request = IndexRequest::new(&root, out.path().join("index.scip"));
     let mut snapshot = PreparedWorkspace::new(&request, &[&PythonScippyPack])
         .and_then(|workspace| analyze(&workspace))
-        .unwrap();
+        .unwrap()
+        .snapshot();
     let table = [
         (KeptBound::Work, "work"),
         (KeptBound::QueueLength, "queue-length"),
@@ -176,16 +178,15 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
     ];
     let mut set = Vec::new();
     for reference in snapshot
-        .references_mut()
+        .files
         .iter_mut()
-        .filter(|r| matches!(r.outcome, ReferenceOutcome::Resolved { .. }))
+        .flat_map(|file| &mut file.references)
     {
-        if let Some((bound, name)) = table.get(set.len()) {
-            let ReferenceOutcome::Resolved { limit, .. } = &mut reference.outcome else {
-                unreachable!("the filter keeps resolved references")
-            };
+        if let (Some((bound, name)), Outcome::Resolved { limit, .. }) =
+            (table.get(set.len()), &mut reference.outcome)
+        {
             *limit = Some(*bound);
-            set.push((reference.start as u64, *name));
+            set.push((u64::from(reference.span.start), *name));
         }
     }
     assert_eq!(
@@ -194,9 +195,8 @@ fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
         "the fixture has too few resolved references"
     );
     assert!(!snapshot.analysis_exact());
-    assert_eq!(snapshot.bounded_references(), table.len());
     let db = dir.path().join("table.sqlite");
-    Metalayer::open(&db)
+    FactsStore::open(&db)
         .unwrap()
         .publish(&snapshot, &PublishOptions::default())
         .unwrap();

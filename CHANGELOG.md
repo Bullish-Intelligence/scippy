@@ -5,8 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+This release reads no database of an older version. The next `scippy index` rebuilds an older facts database. An older identity store is refused and stays as it is: move the file away to start a new one, or keep it with the scippy that wrote it.
+
 ### Changed
 
+- The crate `scippy-metalayer` is gone. `scippy::index_and_publish` is the run of the command line, and `scippy::store` holds `FactsStore`, `Facts` with the queries, and `IdentityStore`. `ScippyError` has no variants for a store: they are in `StoreError`, and `scippy::Error` holds both.
+- The facts storage format version is 18. The database holds the canonical `Snapshot`, one JSON text for each value. The `metalayer` commands print the same fields as before. `revision.input_digest` is a digest of all facts, and there is no incremental publish.
+- The identity store keeps an annotation for review (`ambiguous`, with the new place as a candidate) where it guessed before: an equal name in another file, or an equal heading under another parent, with other content.
+- A renamed heading, and two equal headings that change places, keep their annotations. They get the state `moved`.
+- `SCIPPY_IDENTITY_MIN_BODY_TOKENS` is gone.
 - The shared types moved to the new crate `scippy-model`, which depends on no other crate of the workspace. `scippy-core` re-exports them, so each path `scippy_core::X` stays. Output does not change. Two details of the API change: `ProjectRelativePath::new` returns `PathError` (it returned `ScippyError`), and `ScippyError::InvalidPath` holds that `PathError` with the same message. `Bound` is no longer `#[non_exhaustive]`.
 - The analysis result keeps typed records from the pipeline to the SCIP encoder. Before, it turned them into text and parsed the text again to encode the index, and that step could fail with an error for an unknown role or kind. Now the encoder reads the typed values and cannot fail on them. The SCIP bytes, the publish key, and the rows do not change. Field types of the records change: `AnalysisDocument::path` is a `ProjectRelativePath`; `AnalysisOccurrence` has `symbol: SymbolId` and `role: Role`; `AnalysisSymbol` has `symbol: SymbolId`, `kind: SymbolKind`, and lists of `SymbolId`; `AnalysisSite` has `symbol: SymbolId` and `kind: DeclKind`; `AnalysisDiagnostic` has `severity: Severity` and `stage: Stage`. The text of each value stays: `Role::code`, `SymbolKind::name`, `DeclKind::code`, `Severity::code`, `Stage::code`, and the serde form give the same text as before. `SymbolId` and `Role` are new exports of `scippy-core`. `SymbolId::parse` checks the SCIP symbol grammar once. `Role::from_code` and `SymbolKind::from_name` are gone.
 - A run compiles the Stack Graphs rules of a pack only when a root needs a build. Before, each worker compiled them first, also when the run reused every root. A pack with rules that do not compile still fails the run, unless the run reuses all of its roots.
@@ -23,7 +30,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A Rust pack. It follows modules, `use`, paths, patterns and generic parameters, links the crates of a workspace through `Cargo.toml`, and links the parts of a type that code reaches through the type or `self`. It does no type inference. `packs/rust/RESOLUTION.md` lists what it resolves and how it compares with `rust-analyzer`.
 - A Notes pack (every `.md` file). It is early. `docs/plan.md` lists its known defects.
 - For packs: a `[modules]` table turns on lookup in a tree of modules, and `(#adjacent? @a @b)` in a query keeps a match only when nothing but whitespace stands between two captures. `NativeDeclaration::local` and `NativeDocument::named_scopes` are new fields of the native contract.
-- The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. The store keeps an annotation on its code or note through edits, moves and renames, and leaves it for review when it is not sure. `Indexed::publish` binds and writes a run. The command line does not use them yet.
+- The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. The store keeps an annotation on its code or note through edits, moves and renames, and leaves it for review when it is not sure. `Indexed::publish` binds and writes a run.
 
 ### Fixed
 

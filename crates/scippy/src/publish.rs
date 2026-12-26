@@ -1,26 +1,26 @@
-//! Publish one snapshot: bind the durable ids, then write the facts.
+//! Publish one run: bind the durable ids, and store the facts.
 
 use std::path::PathBuf;
 
-use scippy_model::{Snapshot, sha256_hex};
+use scippy_model::sha256_hex;
 use scippy_store::{
-    BindOptions, BindReport, FactsStore, IdSource, IdentityOptions, IdentityStore, MIN_BODY_TOKENS,
-    StoreError, SystemIds, default_identity_path, snapshot_digest,
+    BindOptions, BindReport, FactsStore, IdSource, IdentityOptions, IdentityStore, PublishOptions,
+    SystemIds, default_identity_path,
 };
 
-use crate::Indexed;
+use crate::{Error, Indexed};
 
-/// The databases of a publish, and how it binds.
+/// The databases of a publish, and how it publishes.
 #[derive(Clone, Debug)]
 pub struct Databases {
     /// The facts database. It is disposable.
     pub facts: PathBuf,
-    /// The identity database. It holds the annotations.
-    pub identity: PathBuf,
-    /// Bind the identity database to this project root when it holds another one.
+    /// The identity database. It holds the annotations. `None` publishes the facts only.
+    pub identity: Option<PathBuf>,
+    /// Replace the project root of the databases when they hold another one.
     pub replace_root_set: bool,
-    /// The smallest body that a body digest can bind.
-    pub min_body_tokens: i64,
+    /// Record that the run refused lost input. A run that lost input is then refused.
+    pub strict: bool,
 }
 
 impl Databases {
@@ -28,10 +28,10 @@ impl Databases {
     pub fn new(facts: impl Into<PathBuf>) -> Self {
         let facts = facts.into();
         Self {
-            identity: default_identity_path(&facts),
+            identity: Some(default_identity_path(&facts)),
             facts,
             replace_root_set: false,
-            min_body_tokens: MIN_BODY_TOKENS,
+            strict: false,
         }
     }
 }
@@ -39,46 +39,55 @@ impl Databases {
 /// What one publish did.
 #[derive(Clone, Debug)]
 pub struct Published {
-    /// What the rebinding did.
-    pub bind: BindReport,
-    /// The revision of the facts database.
-    pub revision: String,
-    /// The facts database held this revision already.
+    /// The id of the revision that holds the facts.
+    pub revision: i64,
+    /// The facts database held these facts already, so it kept its revision.
     pub skipped: bool,
-}
-
-/// Bind the declarations of `snapshot` to the identity database, then publish the facts.
-///
-/// The snapshot must be canonical, as [`Indexed::snapshot`] is. The identity database belongs
-/// to one project root: another root is refused before anything is written, unless
-/// `replace_root_set` is set. The identity database commits first. When the facts are not
-/// written after that, the next publish finds the store bound and binds nothing again.
-pub fn publish(
-    snapshot: &Snapshot,
-    databases: &Databases,
-    ids: &dyn IdSource,
-) -> Result<Published, StoreError> {
-    let mut identity_options =
-        IdentityOptions::with_root_key(sha256_hex(snapshot.run.project_root.as_bytes()));
-    identity_options.replace_root_set = databases.replace_root_set;
-    let mut identity = IdentityStore::open(&databases.identity, &identity_options)?;
-    let mut facts = FactsStore::open(&databases.facts)?;
-    let revision = snapshot_digest(snapshot);
-    let mut options = BindOptions::new(revision.clone());
-    options.previous = facts.previous_files()?;
-    options.min_body_tokens = databases.min_body_tokens;
-    let bind = identity.bind(snapshot, &options, ids)?;
-    let written = facts.publish_canonical(snapshot, revision)?;
-    Ok(Published {
-        bind,
-        revision: written.revision,
-        skipped: written.skipped,
-    })
+    /// What the binding did. `None` for a publish without an identity database.
+    pub bind: Option<BindReport>,
 }
 
 impl Indexed {
-    /// [`publish`] the snapshot of this run, with new ids from the system.
-    pub fn publish(&self, databases: &Databases) -> Result<Published, StoreError> {
-        publish(self.snapshot(), databases, &SystemIds)
+    /// Bind the declarations of this run to the identity database, and store the facts.
+    ///
+    /// Each database belongs to one project root, and another root is refused. The binding
+    /// commits first, while the facts database is locked. When the facts are not written after
+    /// that, the next publish finds the store bound and binds nothing again.
+    pub fn publish(&self, databases: &Databases) -> Result<Published, Error> {
+        self.publish_with_ids(databases, &SystemIds)
+    }
+
+    /// [`Indexed::publish`] with a chosen source of ids.
+    pub fn publish_with_ids(
+        &self,
+        databases: &Databases,
+        ids: &dyn IdSource,
+    ) -> Result<Published, Error> {
+        let snapshot = self.snapshot();
+        let scip = self.scip_bytes()?;
+        let options = PublishOptions {
+            strict: databases.strict,
+            replace_root_set: databases.replace_root_set,
+            scip_sha256: sha256_hex(scip),
+            scip_size: scip.len() as u64,
+        };
+        let mut facts = FactsStore::open(&databases.facts)?;
+        let (published, bind) = facts.publish_with(snapshot, &options, |digest, previous| {
+            let Some(path) = &databases.identity else {
+                return Ok(None);
+            };
+            let mut options =
+                IdentityOptions::with_root_key(sha256_hex(snapshot.run.project_root.as_bytes()));
+            options.replace_root_set = databases.replace_root_set;
+            let mut identity = IdentityStore::open(path, &options)?;
+            let mut options = BindOptions::new(digest);
+            options.previous = previous;
+            identity.bind(snapshot, &options, ids).map(Some)
+        })?;
+        Ok(Published {
+            revision: published.revision,
+            skipped: published.skipped,
+            bind,
+        })
     }
 }

@@ -47,7 +47,7 @@ pub enum IdentityError {
     /// The call does not fit the state of the entity, or an argument is wrong.
     BadArgument(String),
     /// The store failed.
-    Store(ScippyError),
+    Store(StoreError),
 }
 
 impl IdentityError {
@@ -59,7 +59,7 @@ impl IdentityError {
             Self::CandidateAnnotated { .. } => "candidate-annotated",
             Self::NoAnnotation(_) => "not-found",
             Self::BadArgument(_) => "bad-argument",
-            Self::Store(ScippyError::Io { .. }) => "io",
+            Self::Store(StoreError::Io { .. }) => "io",
             Self::Store(_) => "storage",
         }
     }
@@ -93,22 +93,10 @@ impl fmt::Display for IdentityError {
 
 impl std::error::Error for IdentityError {}
 
-impl From<ScippyError> for IdentityError {
-    fn from(error: ScippyError) -> Self {
+impl From<StoreError> for IdentityError {
+    fn from(error: StoreError) -> Self {
         Self::Store(error)
     }
-}
-
-/// The result of [`IdentityStore::probe`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum IdentityProbe {
-    /// No file exists at the path.
-    Missing,
-    /// The file is not an identity store.
-    NotIdentity,
-    /// An identity store with this format version.
-    Version(i32),
 }
 
 /// An entity with everything the store knows about it.
@@ -272,19 +260,19 @@ fn ids_of(
     db: &Connection,
     sql: &str,
     params: impl rusqlite::Params,
-) -> Result<Vec<String>, ScippyError> {
+) -> Result<Vec<String>, StoreError> {
     let mut statement = db.prepare(sql).map_err(storage)?;
     let rows = statement.query_map(params, |r| r.get(0)).map_err(storage)?;
     rows.collect::<Result<_, _>>().map_err(storage)
 }
 
-fn clear_outcome(db: &Connection, entity_id: &str) -> Result<(), ScippyError> {
+fn clear_outcome(db: &Connection, entity_id: &str) -> Result<(), StoreError> {
     db.execute("DELETE FROM outcome WHERE entity_id = ?1", [entity_id])
         .map_err(storage)?;
     Ok(())
 }
 
-fn annotation_count(db: &Connection, entity_id: &str) -> Result<i64, ScippyError> {
+fn annotation_count(db: &Connection, entity_id: &str) -> Result<i64, StoreError> {
     db.query_row(
         "SELECT COUNT(*) FROM annotation WHERE entity_id = ?1",
         [entity_id],
@@ -294,25 +282,6 @@ fn annotation_count(db: &Connection, entity_id: &str) -> Result<i64, ScippyError
 }
 
 impl IdentityStore {
-    /// Look at a path without opening it for use. It never writes, creates, or migrates.
-    pub fn probe(path: impl AsRef<Path>) -> Result<IdentityProbe, ScippyError> {
-        let path = path.as_ref();
-        if !path.exists() {
-            return Ok(IdentityProbe::Missing);
-        }
-        let Ok(db) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-            return Ok(IdentityProbe::NotIdentity);
-        };
-        // A file that SQLite cannot read fails here, so it is not a store of ours.
-        let Ok(found) = header(&db) else {
-            return Ok(IdentityProbe::NotIdentity);
-        };
-        if found.application_id != IDENTITY_APPLICATION_ID {
-            return Ok(IdentityProbe::NotIdentity);
-        }
-        Ok(IdentityProbe::Version(found.version))
-    }
-
     // ---- Resolve ----
 
     /// Find the one entity that a locator names.
@@ -367,7 +336,7 @@ impl IdentityStore {
         }
     }
 
-    fn entities(&self, ids: Vec<String>) -> Result<Vec<Entity>, ScippyError> {
+    fn entities(&self, ids: Vec<String>) -> Result<Vec<Entity>, StoreError> {
         let mut out = Vec::new();
         for id in ids {
             if let Some(entity) = self.get_entity(&id)? {
@@ -378,7 +347,7 @@ impl IdentityStore {
     }
 
     /// The entities whose current locator has this path, with the locator.
-    fn at_path(&self, path: &str) -> Result<Vec<(Entity, Locator)>, ScippyError> {
+    fn at_path(&self, path: &str) -> Result<Vec<(Entity, Locator)>, StoreError> {
         let ids = ids_of(
             &self.db,
             "SELECT entity_id FROM locator WHERE seq = 0 AND path = ?1 ORDER BY entity_id",
@@ -393,7 +362,7 @@ impl IdentityStore {
         Ok(out)
     }
 
-    fn find(&self, text: &str) -> Result<Vec<Entity>, ScippyError> {
+    fn find(&self, text: &str) -> Result<Vec<Entity>, StoreError> {
         if let Some(entity) = self.get_entity(text)? {
             return Ok(vec![entity]);
         }
@@ -461,7 +430,7 @@ impl IdentityStore {
 
     // ---- Read ----
 
-    fn load_detail(&self, entity: Entity) -> Result<EntityDetail, ScippyError> {
+    fn load_detail(&self, entity: Entity) -> Result<EntityDetail, StoreError> {
         Ok(EntityDetail {
             locators: self.locators(&entity.id)?,
             outcome: self.get_outcome(&entity.id)?,
@@ -687,7 +656,7 @@ impl IdentityStore {
     }
 
     /// Start a change. It holds the write lock from the first read, so no publish comes between.
-    fn change(&self) -> Result<Transaction<'_>, ScippyError> {
+    fn change(&self) -> Result<Transaction<'_>, StoreError> {
         Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(storage)
     }
 
@@ -751,8 +720,13 @@ impl IdentityStore {
         }
         clear_outcome(tx, entity_id)?;
         // The next publish binds the children, also when no file changes.
-        tx.execute("DELETE FROM meta WHERE key = ?1", [META_BOUND_INPUT_DIGEST])
+        for family in [Family::Code, Family::Note] {
+            tx.execute(
+                "DELETE FROM meta WHERE key = ?1",
+                [rebind::items_meta_key(family)],
+            )
             .map_err(storage)?;
+        }
         Ok(AcceptAction::Bound {
             candidate: candidate.into(),
             removed_entity: removed,

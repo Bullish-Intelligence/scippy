@@ -889,6 +889,7 @@ dependencies = [
  "scippy-python",
  "scippy-rust",
  "scippy-store",
+ "serde_json",
  "tempfile",
 ]
 
@@ -903,10 +904,8 @@ dependencies = [
  "scip",
  "scippy",
  "scippy-core",
- "scippy-metalayer",
  "scippy-notes",
  "scippy-python",
- "scippy-rust",
  "serde",
  "serde_json",
  "tempfile",
@@ -941,19 +940,6 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-language",
  "tree-sitter-python",
-]
-
-[[package]]
-name = "scippy-metalayer"
-version = "0.7.0"
-dependencies = [
- "rusqlite",
- "scippy-core",
- "scippy-store",
- "serde_json",
- "sha2",
- "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -1016,6 +1002,7 @@ version = "0.7.0"
 dependencies = [
  "rusqlite",
  "scippy-model",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",

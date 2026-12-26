@@ -5,15 +5,16 @@
 //! `--limit`: the value is one record, not a list.
 
 use std::fmt::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use scippy_metalayer::{
-    FileRecord, RelationQuery, Source, StoredOutcome, SymbolRecord, SymbolRef, View,
-};
+use scippy::model::{FileFacts, Outcome, Span};
+use scippy::store::{Facts, Relation, RelationQuery, Source, Symbol, source};
 use serde_json::{Value, json};
 
-use super::common::{CliError, Common, Output, execute};
+use super::common::{CliError, Common, Output, execute, symbol_value, target_value};
+use super::files;
 use super::reference::reference_value;
 
 /// Explain why a file depends on a symbol.
@@ -32,16 +33,11 @@ pub struct Args {
     to_file: Option<String>,
 }
 
-/// A symbol as the contract names it: the symbol string, and the file for a local symbol.
-fn symbol_value(symbol: &SymbolRef) -> Value {
-    json!({"symbol": symbol.symbol, "file": symbol.file})
-}
-
 /// The text of a symbol for the human mode. A local symbol shows its file.
-fn symbol_text(symbol: &SymbolRef) -> String {
-    match &symbol.file {
-        Some(file) => format!("{} ({file})", symbol.symbol),
-        None => symbol.symbol.clone(),
+fn symbol_text(symbol: &str, file: Option<&str>) -> String {
+    match file {
+        Some(file) => format!("{symbol} ({file})"),
+        None => symbol.to_owned(),
     }
 }
 
@@ -61,80 +57,38 @@ struct Text {
 }
 
 impl Text {
-    fn read(view: &View<'_>, file: &FileRecord, needed: bool) -> Result<Self, CliError> {
-        // A file without a stored hash has no relation and no reference, so nothing needs it.
+    fn read(facts: &Facts, file: &FileFacts, needed: bool) -> Result<Self, CliError> {
+        // A file without a stored hash has no reference, so nothing needs its text.
         if !needed || file.sha256.is_none() {
             return Ok(Self {
                 state: "ok",
                 text: None,
             });
         }
-        let root = view.root_set()?.project_root;
-        Ok(
-            match view.source(std::path::Path::new(&root), &file.path)? {
-                Source::Verified(text) => Self {
-                    state: "ok",
-                    text: Some(text),
-                },
-                Source::Changed => Self {
-                    state: "changed",
-                    text: None,
-                },
-                Source::Missing => Self {
-                    state: "missing",
-                    text: None,
-                },
-                _ => Self {
-                    state: "changed",
-                    text: None,
-                },
-            },
-        )
+        let (state, text) = match source(Path::new(&facts.snapshot.run.project_root), file)? {
+            Source::Verified(text) => ("ok", Some(text)),
+            Source::Changed => ("changed", None),
+            Source::Missing => ("missing", None),
+        };
+        Ok(Self { state, text })
     }
 
     /// The line and column of a span start, or two nulls.
-    fn at(&self, span: (u32, u32)) -> (Value, Value) {
-        match self.text.as_deref().and_then(|t| position(t, span.0)) {
+    fn at(&self, span: Span) -> (Value, Value) {
+        match self.text.as_deref().and_then(|t| position(t, span.start)) {
             Some((line, column)) => (json!(line), json!(column)),
             None => (Value::Null, Value::Null),
         }
     }
 }
 
-fn target_value(target: &SymbolRecord) -> Value {
-    json!({
-        "symbol": target.symbol.symbol,
-        "file": target.symbol.file,
-        "kind": target.kind,
-        "display_name": target.display_name,
-        "external": target.external,
-        "defined_in": target.defined_in,
-    })
-}
-
-fn file_value(file: &FileRecord) -> Value {
-    json!({
-        "path": file.path,
-        "status": file.status.as_str(),
-        "reason": file.reason,
-        "pack": file.pack,
-        "language": file.language,
-        "sha256": file.sha256,
-        "size": file.size,
-        "stale": file.stale,
-    })
-}
-
 pub fn run(args: Args) -> ExitCode {
-    execute("explain", &args.common, |view| {
-        let file = view.file(&args.from)?.ok_or_else(|| {
+    execute("explain", &args.common, |facts| {
+        let file = facts.file(&args.from).ok_or_else(|| {
             CliError::not_found(format!("no file {:?} in the manifest", args.from))
         })?;
-        let wanted = SymbolRef {
-            symbol: args.to.clone(),
-            file: args.to_file.clone(),
-        };
-        let target = view.symbol(&wanted)?.ok_or_else(|| {
+        let wanted = (args.to.as_str(), args.to_file.as_deref());
+        let target = facts.find(wanted.0, wanted.1).ok_or_else(|| {
             let hint = if args.to.starts_with("local ") && args.to_file.is_none() {
                 "; a local symbol needs --to-file"
             } else {
@@ -142,88 +96,86 @@ pub fn run(args: Args) -> ExitCode {
             };
             CliError::not_found(format!(
                 "no symbol {:?} in this revision{hint}",
-                symbol_text(&wanted)
+                symbol_text(wanted.0, wanted.1)
             ))
         })?;
+        let symbol = facts.symbol(target);
 
-        let relations = view.relations(RelationQuery {
-            path: Some(file.path.clone()),
-            target: Some(wanted.clone()),
+        let relations = facts.relations(&RelationQuery {
+            path: Some(&args.from),
+            target: Some(wanted),
             ..Default::default()
-        })?;
-        let supports = view.supports(&file.path, &wanted)?;
-        let ambiguous = view.ambiguous_with(&file.path, &wanted)?;
-        let text = Text::read(view, &file, !supports.is_empty() || !ambiguous.is_empty())?;
-
-        let support_items = supports
+        });
+        let supports: Vec<_> = facts
+            .supports(file)
+            .filter(|(_, t)| *t == target)
+            .map(|(reference, _)| reference)
+            .collect();
+        let ambiguous: Vec<_> = file
+            .references
             .iter()
-            .map(|s| {
-                let (line, column) = text.at(s.span);
-                let reference = view.references_at(&file.path, s.span)?;
-                Ok(json!({
-                    "kind": s.kind.as_str(),
-                    "span": [s.span.0, s.span.1],
-                    "limited": s.limited.map(|b| b.code()),
+            .filter(|r| r.outcome.candidates().contains(&target))
+            .collect();
+        let text = Text::read(facts, file, !supports.is_empty() || !ambiguous.is_empty())?;
+
+        let support_items: Vec<Value> = supports
+            .iter()
+            .map(|r| {
+                let (line, column) = text.at(r.span);
+                json!({
+                    "kind": r.usage.code(),
+                    "span": [r.span.start, r.span.end],
+                    "limited": r.outcome.limit().map(|bound| bound.code()),
                     "line": line,
                     "column": column,
-                    "reference": reference
-                        .as_ref()
-                        .map(|r| Value::Object(reference_value(r, symbol_value))),
-                }))
+                    "reference": reference_value(facts, r, symbol_value),
+                })
             })
-            .collect::<Result<Vec<_>, CliError>>()?;
+            .collect();
         let ambiguous_items: Vec<Value> = ambiguous
             .iter()
             .map(|r| {
                 let (line, column) = text.at(r.span);
                 json!({
-                    "span": [r.span.0, r.span.1],
+                    "span": [r.span.start, r.span.end],
                     "line": line,
                     "column": column,
-                    "reference": Value::Object(reference_value(r, symbol_value)),
+                    "reference": reference_value(facts, r, symbol_value),
                 })
             })
             .collect();
-        let unresolved_in_file = if relations.is_empty() {
-            let count = view
-                .references(scippy_metalayer::ReferenceQuery {
-                    path: Some(file.path.clone()),
-                    outcome: None,
-                })?
+        let unresolved_in_file = relations.is_empty().then(|| {
+            file.references
                 .iter()
                 .filter(|r| {
                     matches!(
                         r.outcome,
-                        StoredOutcome::Unresolved { .. } | StoredOutcome::Ambiguous { .. }
+                        Outcome::Unresolved { .. } | Outcome::Ambiguous { .. }
                     )
                 })
-                .count();
-            json!(count)
-        } else {
-            Value::Null
-        };
+                .count()
+        });
 
         let mut human = String::new();
-        let human_error = |e: std::fmt::Error| CliError::new("io", e.to_string());
         write_human(
             &mut human,
-            &file,
-            &target,
+            &args.from,
+            &symbol,
             &relations,
             &support_items,
             &ambiguous_items,
-            &unresolved_in_file,
+            unresolved_in_file,
             text.state,
         )
-        .map_err(human_error)?;
+        .map_err(|e| CliError::new("io", e.to_string()))?;
 
         let value = json!({
-            "file": file_value(&file),
-            "target": target_value(&target),
+            "file": files::item(file),
+            "target": target_value(symbol),
             "source": text.state,
             "relations": relations
                 .iter()
-                .map(|r| json!({"kind": r.kind.as_str(), "supports": r.supports, "limited": r.limited}))
+                .map(|r| json!({"kind": r.usage.code(), "supports": r.supports, "limited": r.limited}))
                 .collect::<Vec<_>>(),
             "supports": support_items,
             "ambiguous": ambiguous_items,
@@ -266,26 +218,26 @@ fn reference_text(reference: &Value) -> String {
 #[allow(clippy::too_many_arguments)]
 fn write_human(
     out: &mut String,
-    file: &FileRecord,
-    target: &SymbolRecord,
-    relations: &[scippy_metalayer::RelationRecord],
+    path: &str,
+    target: &Symbol<'_>,
+    relations: &[Relation<'_>],
     supports: &[Value],
     ambiguous: &[Value],
-    unresolved_in_file: &Value,
+    unresolved_in_file: Option<usize>,
     source: &str,
 ) -> std::fmt::Result {
     writeln!(
         out,
         "{}  depends on  {}  {} {}{}",
-        file.path,
-        symbol_text(&target.symbol),
+        path,
+        symbol_text(target.symbol, target.file),
         target.kind,
-        if target.display_name.is_empty() {
+        if target.name.is_empty() {
             "-"
         } else {
-            &target.display_name
+            target.name
         },
-        match &target.defined_in {
+        match target.defined_in {
             Some(path) => format!("  defined in {path}"),
             None => "  external".to_owned(),
         },
@@ -300,7 +252,7 @@ fn write_human(
         writeln!(
             out,
             "relation  {}  x{}  limited {}",
-            relation.kind.as_str(),
+            relation.usage.code(),
             relation.supports,
             relation.limited
         )?;
@@ -309,22 +261,19 @@ fn write_human(
         write!(
             out,
             "  {}  {}",
-            place(&file.path, support),
+            place(path, support),
             support["kind"].as_str().unwrap_or("-")
         )?;
         if let Some(limited) = support["limited"].as_str() {
             write!(out, "  limited={limited}")?;
         }
-        if support["reference"].is_object() {
-            write!(out, "  [{}]", reference_text(&support["reference"]))?;
-        }
-        writeln!(out)?;
+        writeln!(out, "  [{}]", reference_text(&support["reference"]))?;
     }
     for item in ambiguous {
         write!(
             out,
             "  maybe  {}  [{}]  candidates",
-            place(&file.path, item),
+            place(path, item),
             reference_text(&item["reference"]),
         )?;
         for candidate in item["reference"]["candidates"]
@@ -336,7 +285,7 @@ fn write_human(
         }
         writeln!(out)?;
     }
-    if let Some(count) = unresolved_in_file.as_u64() {
+    if let Some(count) = unresolved_in_file {
         writeln!(
             out,
             "unresolved or ambiguous references in the file  {count}"

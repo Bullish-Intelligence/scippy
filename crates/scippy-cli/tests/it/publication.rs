@@ -4,8 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use scippy::store::{FACTS_VERSION, Facts, FactsStore, StoreError};
+use scippy::{Databases, Error, IndexFailure, IndexRun, Strictness, index_and_publish};
 use scippy_core::{IndexRequest, LanguagePack, encode_calls};
-use scippy_metalayer::{IndexFailure, Metalayer, PublishTarget, Strictness, index_and_publish};
 use scippy_python::PythonScippyPack;
 
 const GOOD: &str = "def f():\n    return 1\n\n\nf()\n";
@@ -35,11 +36,11 @@ impl Project {
         IndexRequest::new(&self.root, &self.output)
     }
 
-    fn target(&self) -> PublishTarget {
-        PublishTarget {
-            database: self.database.clone(),
+    /// The facts database only, without an identity store.
+    fn databases(&self) -> Databases {
+        Databases {
             identity: None,
-            replace_root_set: false,
+            ..Databases::new(&self.database)
         }
     }
 
@@ -48,22 +49,29 @@ impl Project {
         request: &IndexRequest,
         strictness: &Strictness,
         with_database: bool,
-    ) -> Result<scippy_metalayer::IndexRun, IndexFailure> {
+    ) -> Result<IndexRun, IndexFailure> {
         let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
-        let target = self.target();
+        let databases = self.databases();
         index_and_publish(
             request,
             &packs,
             strictness,
-            with_database.then_some(&target),
+            with_database.then_some(&databases),
         )
     }
 
+    fn facts(&self) -> Facts {
+        let mut store = FactsStore::open_read_only(&self.database).unwrap();
+        store.read().unwrap().unwrap()
+    }
+
     fn revision(&self) -> (i64, bool, bool) {
-        let mut layer = Metalayer::open_read_only(&self.database).unwrap();
-        let view = layer.view().unwrap().unwrap();
-        let info = view.revision();
-        (info.id, info.input_complete, info.analysis_exact)
+        let facts = self.facts();
+        (
+            facts.revision.id,
+            facts.snapshot.input_complete(),
+            facts.snapshot.analysis_exact(),
+        )
     }
 
     fn lose_input(&self) {
@@ -85,7 +93,7 @@ fn one_publication_encodes_once_with_a_database_and_without() {
     // An unchanged rerun skips the facts, and it still encodes once and writes the same file.
     let before = encode_calls(&p.root);
     let again = p.run(&p.request(), &Strictness::Off, true).unwrap();
-    assert!(again.publication.unwrap().skipped);
+    assert!(again.published.unwrap().skipped);
     assert_eq!(encode_calls(&p.root) - before, 1, "an unchanged rerun");
     assert_eq!(fs::read(&p.output).unwrap(), first);
     let before = encode_calls(&p.root);
@@ -98,11 +106,10 @@ fn one_publication_encodes_once_with_a_database_and_without() {
 fn the_revision_records_the_size_of_the_file_that_the_run_wrote() {
     let p = project();
     p.run(&p.request(), &Strictness::Run, true).unwrap();
-    let mut layer = Metalayer::open_read_only(&p.database).unwrap();
-    let view = layer.view().unwrap().unwrap();
+    let facts = p.facts();
     let written = fs::read(&p.output).unwrap();
-    assert_eq!(view.revision().scip_sha256.len(), 64);
-    assert_eq!(view.revision().scip_size, written.len() as u64);
+    assert_eq!(facts.revision.scip_sha256.len(), 64);
+    assert_eq!(facts.revision.scip_size, written.len() as u64);
 }
 
 #[test]
@@ -120,7 +127,7 @@ fn a_strict_refusal_encodes_nothing_and_opens_no_writer() {
         };
         assert!(matches!(
             failure.error,
-            scippy_core::ScippyError::Incomplete
+            Error::Store(StoreError::Incomplete)
         ));
         assert!(!failure.diagnostics.is_empty());
     }
@@ -149,44 +156,26 @@ fn a_run_that_is_not_strict_publishes_the_lost_input() {
     let p = project();
     p.lose_input();
     let run = p.run(&p.request(), &Strictness::Off, true).unwrap();
-    assert!(!run.facts.input_complete);
+    assert!(!run.indexed.input_complete());
     assert_eq!(p.revision(), (1, false, true));
     assert!(exists(&p.output));
 }
 
-// ---- A schema bump: every refusal comes before the drop ----
+// ---- Refusals and other format versions ----
 
-/// The version, the revision count, and the file count of a database file.
-fn stored_state(path: &Path) -> (i64, i64, i64) {
-    let db = rusqlite::Connection::open(path).unwrap();
-    let version = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    let count = |table: &str| -> i64 {
-        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-            .unwrap()
-    };
-    (version, count("revision"), count("file"))
-}
-
-/// Make the facts database look like the previous format: the next open rebuilds it.
-fn downgrade(path: &Path) {
+/// Set the format version of a database file.
+fn set_version(path: &Path, version: i32) {
     rusqlite::Connection::open(path)
         .unwrap()
-        .execute_batch(&format!(
-            "PRAGMA user_version={};",
-            scippy_metalayer::SCHEMA_VERSION - 1
-        ))
+        .execute_batch(&format!("PRAGMA user_version={version};"))
         .unwrap();
 }
 
 #[test]
-fn a_schema_bump_refuses_another_root_set_and_keeps_the_facts() {
+fn another_root_set_is_refused_and_the_facts_stay() {
     let p = project();
     p.run(&p.request(), &Strictness::Off, true).unwrap();
-    downgrade(&p.database);
-    let before = stored_state(&p.database);
-    assert_eq!(before.1, 1);
+    let before = p.facts();
     // Another project root indexes into the same database.
     let other = project();
     let request = IndexRequest::new(&other.root, &p.output);
@@ -195,48 +184,65 @@ fn a_schema_bump_refuses_another_root_set_and_keeps_the_facts() {
         Ok(_) => panic!("another root set must be refused"),
     };
     assert!(
-        matches!(refused, scippy_core::ScippyError::RootSetMismatch { .. }),
+        matches!(refused, Error::Store(StoreError::RootSetMismatch { .. })),
         "{refused}"
     );
-    // The refusal came before the rebuild: the old database is as it was.
-    assert_eq!(stored_state(&p.database), before);
-    // With `replace_root_set`, the run rebuilds and publishes.
-    let target = PublishTarget {
+    assert!(
+        refused
+            .to_string()
+            .starts_with("the database holds the root set "),
+        "{refused}"
+    );
+    assert_eq!(p.facts(), before);
+    // With `replace_root_set`, the run publishes.
+    let databases = Databases {
         replace_root_set: true,
-        ..p.target()
+        ..p.databases()
     };
     let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
-    index_and_publish(&request, &packs, &Strictness::Off, Some(&target)).unwrap();
-    let after = stored_state(&p.database);
-    assert_eq!(after.0, i64::from(scippy_metalayer::SCHEMA_VERSION));
-    assert_eq!(after.1, 1);
+    index_and_publish(&request, &packs, &Strictness::Off, Some(&databases)).unwrap();
+    let after = p.facts();
+    assert_eq!(after.revision.id, 2);
+    assert_ne!(
+        after.snapshot.run.project_root,
+        before.snapshot.run.project_root
+    );
 }
 
 #[test]
-fn an_identity_refusal_after_a_schema_bump_keeps_the_facts() {
+fn an_identity_refusal_keeps_the_facts() {
     let p = project();
     let identity = p.output.with_file_name("layer.identity.db");
-    let target = PublishTarget {
+    let databases = Databases {
         identity: Some(identity.clone()),
-        ..p.target()
+        ..p.databases()
     };
     let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
-    index_and_publish(&p.request(), &packs, &Strictness::Off, Some(&target)).unwrap();
-    downgrade(&p.database);
+    index_and_publish(&p.request(), &packs, &Strictness::Off, Some(&databases)).unwrap();
     // A newer identity store is a refusal that only the identity store can make.
-    rusqlite::Connection::open(&identity)
-        .unwrap()
-        .execute_batch("PRAGMA user_version=99;")
-        .unwrap();
-    let before = stored_state(&p.database);
-    assert_eq!(before.1, 1);
-    let refused = index_and_publish(&p.request(), &packs, &Strictness::Off, Some(&target));
+    set_version(&identity, 99);
+    let before = p.facts();
+    // The next run has other facts, so a publish would change the database.
+    fs::write(p.root.join("more.py"), "x = 1\n").unwrap();
+    let refused = index_and_publish(&p.request(), &packs, &Strictness::Off, Some(&databases));
     assert!(refused.is_err(), "a newer identity store must be refused");
-    assert_eq!(
-        stored_state(&p.database),
-        before,
-        "the refusal left the facts database wiped"
-    );
+    assert_eq!(p.facts(), before);
+}
+
+/// The facts database is made again by a run, so `index` rebuilds any other version of it.
+#[test]
+fn another_format_version_is_refused_by_a_reader_and_rebuilt_by_a_run() {
+    for version in [FACTS_VERSION - 1, FACTS_VERSION + 1] {
+        let p = project();
+        p.run(&p.request(), &Strictness::Off, true).unwrap();
+        set_version(&p.database, version);
+        assert!(matches!(
+            FactsStore::open_read_only(&p.database),
+            Err(StoreError::Format(_))
+        ));
+        p.run(&p.request(), &Strictness::Off, true).unwrap();
+        assert_eq!(p.revision(), (1, true, true), "version {version}");
+    }
 }
 
 #[test]
@@ -245,8 +251,6 @@ fn a_selection_of_the_whole_project_records_strict_in_the_revision() {
         let p = project();
         let strictness = Strictness::from_flags(false, &[scope.to_string()]).unwrap();
         p.run(&p.request(), &strictness, true).unwrap();
-        let mut layer = Metalayer::open_read_only(&p.database).unwrap();
-        let view = layer.view().unwrap().unwrap();
-        assert_eq!(view.revision().strict, strict, "{scope}");
+        assert_eq!(p.facts().revision.strict, strict, "{scope}");
     }
 }

@@ -5,9 +5,11 @@ use std::fmt::Write;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
+use scippy::model::sha256_hex;
+use scippy::store::{FACTS_VERSION, Facts};
 use serde_json::json;
 
-use super::common::{CliError, Common, Output, execute};
+use super::common::{CliError, Common, Output, POSITION_ENCODING, execute};
 
 /// Print the revision, the root set, the flags, and the counts.
 #[derive(ClapArgs, Debug)]
@@ -17,14 +19,14 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> ExitCode {
-    execute("show", &args.common, |view| {
-        let revision = view.revision();
-        let root_set = view.root_set()?;
-        let counts = view.counts()?;
+    execute("show", &args.common, |facts| {
+        let Facts { revision, snapshot } = facts;
+        let run = &snapshot.run;
+        let counts = facts.counts();
         let value = json!({
             "strict": revision.strict,
-            "project_root_only": revision.project_root_only,
-            "roots_links_only": revision.roots_links_only,
+            "project_root_only": run.root_mode.is_project_only(),
+            "roots_links_only": run.root_mode.is_links_only(),
             "counts": {
                 "files": counts.files,
                 "symbols": counts.symbols,
@@ -33,7 +35,7 @@ pub fn run(args: Args) -> ExitCode {
                 "diagnostics": counts.diagnostics,
             },
         });
-        let group = |map: &BTreeMap<String, u64>| {
+        let group = |map: &BTreeMap<&str, usize>| {
             map.iter()
                 .map(|(key, n)| format!("{key}={n}"))
                 .collect::<Vec<_>>()
@@ -45,25 +47,25 @@ pub fn run(args: Args) -> ExitCode {
         };
         line("revision", &revision.id)?;
         line("created_at", &revision.created_at)?;
-        line("tool_version", &revision.tool_version)?;
-        line("input_digest", &revision.input_digest)?;
+        line("tool_version", &run.tool_version)?;
+        line("input_digest", &revision.digest)?;
         line("scip_sha256", &revision.scip_sha256)?;
         line("scip_size", &revision.scip_size)?;
-        line("project_root", &root_set.project_root)?;
-        line("root_key", &root_set.key)?;
-        let shards = if root_set.shards.is_empty() {
+        line("project_root", &run.project_root)?;
+        line("root_key", &sha256_hex(run.project_root.as_bytes()))?;
+        let shards = if run.shards.is_empty() {
             "-".to_owned()
         } else {
-            root_set.shards.join(" ")
+            run.shards.join(" ")
         };
         line("shards", &shards)?;
-        line("input_complete", &revision.input_complete)?;
-        line("analysis_exact", &revision.analysis_exact)?;
+        line("input_complete", &snapshot.input_complete())?;
+        line("analysis_exact", &snapshot.analysis_exact())?;
         line("strict", &revision.strict)?;
-        line("project_root_only", &revision.project_root_only)?;
-        line("roots_links_only", &revision.roots_links_only)?;
-        line("position_encoding", &revision.position_encoding)?;
-        line("schema_version", &view.schema_version()?)?;
+        line("project_root_only", &run.root_mode.is_project_only())?;
+        line("roots_links_only", &run.root_mode.is_links_only())?;
+        line("position_encoding", &POSITION_ENCODING)?;
+        line("schema_version", &FACTS_VERSION)?;
         line("files", &group(&counts.files))?;
         line("symbols", &counts.symbols)?;
         line("references", &group(&counts.references))?;

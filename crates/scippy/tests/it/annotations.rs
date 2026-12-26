@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
-use scippy::{Databases, Published, Scippy};
+use scippy::{Databases, Error, Published, Scippy};
 use scippy_store::{
     AnnotationFilter, BindOutcome, FixedIds, IdentityOptions, IdentityStore, StoreError,
 };
@@ -58,9 +58,14 @@ impl Project {
         fs::remove_file(self.root.join(path)).unwrap();
     }
 
-    fn try_publish(&self) -> Result<Published, StoreError> {
+    /// The path of the identity database.
+    fn identity(&self) -> &Path {
+        self.databases.identity.as_deref().unwrap()
+    }
+
+    fn try_publish(&self) -> Result<Published, Error> {
         let indexed = Scippy::open(&self.root).index().unwrap();
-        scippy::publish(indexed.snapshot(), &self.databases, &self.ids)
+        indexed.publish_with_ids(&self.databases, &self.ids)
     }
 
     fn publish(&self) -> Published {
@@ -68,7 +73,7 @@ impl Project {
     }
 
     fn store(&self) -> IdentityStore {
-        IdentityStore::open(&self.databases.identity, &IdentityOptions::default()).unwrap()
+        IdentityStore::open(self.identity(), &IdentityOptions::default()).unwrap()
     }
 
     /// Annotate the entity at `locator`. The text of the annotation is the locator.
@@ -97,7 +102,7 @@ impl Project {
 
     /// The rows of the identity tables that hold entities and annotations.
     fn rows(&self) -> Vec<String> {
-        let db = Connection::open(&self.databases.identity).unwrap();
+        let db = Connection::open(self.identity()).unwrap();
         let mut out = Vec::new();
         for table in ["entity", "locator", "outcome", "veto", "annotation", "meta"] {
             let mut st = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
@@ -370,15 +375,18 @@ fn another_project_root_is_refused_until_the_caller_replaces_the_root_set() {
     let facts = fs::read(&first.databases.facts).unwrap();
     let indexed = Scippy::open(&second).index().unwrap();
     let mut databases = first.databases.clone();
-    let refused = scippy::publish(indexed.snapshot(), &databases, &first.ids);
+    let refused = indexed.publish_with_ids(&databases, &first.ids);
     assert!(
-        matches!(refused, Err(StoreError::RootSetMismatch { .. })),
+        matches!(
+            refused,
+            Err(Error::Store(StoreError::RootSetMismatch { .. }))
+        ),
         "{refused:?}"
     );
     assert_eq!(first.rows(), rows);
     assert_eq!(fs::read(&first.databases.facts).unwrap(), facts);
     databases.replace_root_set = true;
-    scippy::publish(indexed.snapshot(), &databases, &first.ids).unwrap();
+    indexed.publish_with_ids(&databases, &first.ids).unwrap();
     assert_eq!(first.place("a.py::alpha"), "matched a.py alpha");
 }
 
@@ -387,7 +395,10 @@ fn an_unchanged_project_is_published_once() {
     let p = Project::annotated(&[("a.py", &function("alpha"))], &["a.py::alpha"]);
     let rows = p.rows();
     let again = p.publish();
-    assert!(again.bind.skipped && again.skipped, "{again:?}");
+    assert!(
+        again.bind.as_ref().unwrap().skipped && again.skipped,
+        "{again:?}"
+    );
     assert_eq!(p.rows(), rows);
 }
 
@@ -453,7 +464,7 @@ fn an_edited_note_keeps_its_note_heading_and_block() {
     );
     p.write("a.md", &note("a different intro"));
     let found = p.publish();
-    assert_eq!(found.bind.minted, 0);
+    assert_eq!(found.bind.as_ref().unwrap().minted, 0);
     assert_eq!(p.place("a.md"), "matched a.md a.md");
     assert_eq!(p.place("a.md#Top"), "matched a.md Top");
     assert_eq!(p.place("a.md#Top/Sub"), "matched a.md Top/Sub");
@@ -665,7 +676,7 @@ fn duplicates(after: &[&str]) -> Project {
     let p = Project::new(&[("a.md", &items(&["alpha alpha", "beta beta"]))]);
     p.publish();
     let ids: Vec<String> = {
-        let db = Connection::open(&p.databases.identity).unwrap();
+        let db = Connection::open(p.identity()).unwrap();
         let mut st = db
             .prepare("SELECT entity_id FROM locator WHERE name = 'Item' AND seq = 0 ORDER BY key")
             .unwrap();
@@ -1057,7 +1068,7 @@ fn a_new_equal_heading_at_another_place_takes_nothing() {
 
 /// The id of the heading `name` with this ordinal.
 fn ordinal_entity(p: &Project, name: &str, ordinal: u32) -> String {
-    let db = Connection::open(&p.databases.identity).unwrap();
+    let db = Connection::open(p.identity()).unwrap();
     db.query_row(
         "SELECT entity_id FROM locator WHERE seq = 0 AND name = ?1 AND key LIKE ?2",
         [name.to_owned(), format!("%#{ordinal}")],
@@ -1135,11 +1146,11 @@ fn a_stop_inside_the_bind_changes_nothing() {
             &format!("{}\n{}", function("alpha"), function("added")),
         );
         p.write("n.md", &note("changed"));
-        trap(&p.databases.identity, table, condition);
+        trap(p.identity(), table, condition);
         let stopped = p.try_publish();
         assert!(stopped.is_err(), "{table}: {stopped:?}");
         assert_eq!(p.rows(), rows, "{table}");
-        release(&p.databases.identity);
+        release(p.identity());
         p.publish();
         // The file has a new function, so no hash pairs it: T3 binds.
         assert_eq!(p.place("a.py::alpha"), "moved:T3 b.py alpha");
@@ -1148,130 +1159,33 @@ fn a_stop_inside_the_bind_changes_nothing() {
 }
 
 #[test]
-fn a_stop_between_the_identity_and_the_facts_commits_loses_nothing() {
+fn a_stop_around_the_two_commits_loses_nothing() {
     let p = Project::annotated(&[("a.py", &function("alpha"))], &["a.py::alpha"]);
     p.remove("a.py");
     p.write("b.py", &function("alpha"));
-    trap(&p.databases.facts, "meta", "NEW.key = 'revision'");
+    // The facts do not write: the identity database stays as it was.
+    let rows = p.rows();
+    trap(&p.databases.facts, "revision", "1");
+    assert!(p.try_publish().is_err());
+    assert_eq!(p.rows(), rows);
+    release(&p.databases.facts);
+    // The facts write, and their commit fails.
+    Connection::open(&p.databases.facts)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE child (id REFERENCES revision(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER trap AFTER INSERT ON revision BEGIN INSERT INTO child VALUES (99); END;",
+        )
+        .unwrap();
     assert!(p.try_publish().is_err());
     // The identity database committed first. The next publish binds nothing again.
     assert_eq!(p.place("a.py::alpha"), "moved:T2f b.py alpha");
     let rows = p.rows();
     release(&p.databases.facts);
     let again = p.publish();
-    assert!(again.bind.skipped && !again.skipped, "{again:?}");
+    assert!(
+        again.bind.as_ref().unwrap().skipped && !again.skipped,
+        "{again:?}"
+    );
     assert_eq!(p.rows(), rows);
-}
-
-// ---- A database of format version 1 ----
-
-/// The headings of the fixture that hold an annotation: the file, the enclosing headings and the
-/// heading, and the ordinal among equal headings.
-const V1_PLACES: [(&str, &str, &str, u32); 17] = [
-    ("repeat.md", "`repeat.md`/Item.", "Repeat/Item", 0),
-    ("repeat.md", "`repeat.md`/`Item~2`.", "Repeat/Item", 1),
-    ("repeat.md", "`repeat.md`/`Item~3`.", "Repeat/Item", 2),
-    ("repeat.md", "`repeat.md`/`Item~4`.", "Other/Item", 0),
-    ("repeat.md", "`repeat.md`/Other.", "Other", 0),
-    ("repeat.md", "`repeat.md`/Repeat.", "Repeat", 0),
-    ("slash.md", "`slash.md`/A.", "A", 0),
-    ("slash.md", "`slash.md`/`A/B`.", "A/B", 0),
-    ("slash.md", "`slash.md`/B.", "A/B", 0),
-    ("slash.md", "`slash.md`/C.", "A/B/C", 0),
-    ("suffix.md", "`suffix.md`/A.", "A", 0),
-    ("suffix.md", "`suffix.md`/`A~2`.", "A", 1),
-    ("suffix.md", "`suffix.md`/`A~2`.", "A", 1),
-    ("unique.md", "`unique.md`/Alpha.", "Alpha", 0),
-    ("unique.md", "`unique.md`/Beta.", "Alpha/Beta", 0),
-    ("unique.md", "`unique.md`/Delta.", "Alpha/Delta", 0),
-    ("unique.md", "`unique.md`/Gamma.", "Alpha/Beta/Gamma", 0),
-];
-
-fn copy_tree(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
-
-/// The place of each annotation of a store: the file, the text, the heading path, the ordinal,
-/// and the state.
-fn places(identity: &Path) -> Vec<(String, String, String, u32, BindOutcome)> {
-    let store = IdentityStore::open(identity, &IdentityOptions::default()).unwrap();
-    let mut out: Vec<_> = store
-        .list(&AnnotationFilter::default())
-        .unwrap()
-        .into_iter()
-        .map(|a| {
-            let detail = store.detail(&a.annotation.entity_id).unwrap();
-            let locator = detail.locator().unwrap();
-            let mut names: Vec<&str> = locator
-                .container
-                .split('\u{1f}')
-                .filter(|n| !n.is_empty())
-                .collect();
-            names.push(&locator.name);
-            let body = a
-                .annotation
-                .body
-                .strip_prefix("note on scippy loci vault . ")
-                .unwrap_or(&a.annotation.body);
-            (
-                locator.path.clone(),
-                body.to_owned(),
-                names.join("/"),
-                locator.key.rsplit('#').next().unwrap().parse().unwrap(),
-                detail.state(),
-            )
-        })
-        .collect();
-    out.sort_by_key(|p| format!("{p:?}"));
-    out
-}
-
-#[test]
-fn every_annotation_of_a_version_1_database_stays_on_its_heading() {
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../scippy-cli/tests/fixtures/identity_v1");
-    let p = Project::new(&[]);
-    copy_tree(&fixture.join("vault"), &p.root);
-    fs::copy(fixture.join("facts.identity.db"), &p.databases.identity).unwrap();
-    let mut expected: Vec<_> = V1_PLACES
-        .iter()
-        .map(|(file, body, heading, ordinal)| {
-            (
-                (*file).to_owned(),
-                (*body).to_owned(),
-                (*heading).to_owned(),
-                *ordinal,
-                BindOutcome::Matched,
-            )
-        })
-        .collect();
-    expected.sort_by_key(|p| format!("{p:?}"));
-
-    // The fixture was made under another root.
-    let mut p = p;
-    p.databases.replace_root_set = true;
-    let found = p.publish();
-    assert_eq!(found.bind.bound.get("T1"), Some(&20), "{found:?}");
-    assert_eq!((found.bind.orphaned, found.bind.ambiguous), (0, 0));
-    p.databases.replace_root_set = false;
-    // Each call opens the store again.
-    assert_eq!(places(&p.databases.identity), expected);
-
-    let text = fs::read_to_string(p.root.join("unique.md")).unwrap();
-    p.write("unique.md", &format!("{text}\nAn edit.\n"));
-    let text = fs::read_to_string(p.root.join("repeat.md")).unwrap();
-    p.write("repeat.md", &format!("{text}\n# Appendix\n\nmore\n"));
-    let found = p.publish();
-    assert!(!found.bind.skipped);
-    assert_eq!((found.bind.orphaned, found.bind.ambiguous), (0, 0));
-    assert_eq!(places(&p.databases.identity), expected);
 }

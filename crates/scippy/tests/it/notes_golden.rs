@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use scippy::Scippy;
-use scippy_model::{Outcome, Target};
+use scippy_model::Target;
 use scippy_store::{BindOptions, FixedIds, IdentityOptions, IdentityStore};
 
 fn fixture() -> std::path::PathBuf {
@@ -26,11 +26,11 @@ fn the_owner_shaped_notes_fixture_is_indexed_to_a_golden_fact_set() {
         .iter()
         .find(|f| f.path.as_str() == "notes/Home.md")
         .expect("home");
-    let src = home.source.as_deref().unwrap();
+    let src = std::fs::read_to_string(fixture().join("notes/Home.md")).unwrap();
     let mut resolved = Vec::new();
     for reference in &home.references {
         let text = &src[reference.span.start as usize..reference.span.end as usize];
-        if let Outcome::Resolved(Target::Entity(id)) = &reference.outcome {
+        if let Some(Target::Entity(id)) = reference.outcome.target() {
             resolved.push((
                 text.to_owned(),
                 snapshot.entities[id.0 as usize].name.clone(),
@@ -57,14 +57,12 @@ fn the_owner_shaped_notes_fixture_is_indexed_to_a_golden_fact_set() {
         .iter()
         .find(|f| f.path.as_str() == "notes/Projects/Project.md")
         .unwrap();
-    let psrc = project.source.as_deref().unwrap();
+    let psrc = std::fs::read_to_string(fixture().join("notes/Projects/Project.md")).unwrap();
     let project_resolved: Vec<_> = project
         .references
         .iter()
-        .filter_map(|r| match &r.outcome {
-            Outcome::Resolved(Target::Entity(id)) => {
-                Some(snapshot.entities[id.0 as usize].name.clone())
-            }
+        .filter_map(|r| match r.outcome.target() {
+            Some(Target::Entity(id)) => Some(snapshot.entities[id.0 as usize].name.clone()),
             _ => None,
         })
         .collect();
@@ -145,10 +143,8 @@ fn the_first_line_of_a_note_counts_and_similar_names_stay_apart() {
     let targets: Vec<&str> = links
         .references
         .iter()
-        .filter_map(|r| match &r.outcome {
-            Outcome::Resolved(Target::Entity(id)) => {
-                Some(snapshot.entities[id.0 as usize].name.as_str())
-            }
+        .filter_map(|r| match r.outcome.target() {
+            Some(Target::Entity(id)) => Some(snapshot.entities[id.0 as usize].name.as_str()),
             _ => None,
         })
         .collect();

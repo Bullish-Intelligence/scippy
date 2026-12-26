@@ -1,25 +1,19 @@
-//! The identity store: a second SQLite file with entities, locators, and annotations.
+//! The identity database: entities, locators, and annotations.
 //!
-//! The facts store drops its tables when its version changes. This store never drops a table.
-//! This file holds the tables, the
-//! open rules, the record types, and the low-level helpers. The rebinding engine and the
-//! annotation API (`identity/ops.rs`) call the helpers.
+//! Only the user has this data, so the code never drops it: a file with another format version
+//! is refused. This file holds the tables, the record types, and the low-level helpers. The
+//! binding engine (`identity/rebind.rs`) and the annotation API (`identity/ops.rs`) call them.
 
 use std::borrow::Cow;
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::StoreError as ScippyError;
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::schema::{BUSY_TIMEOUT, Header, enable_wal, header, storage};
+use crate::StoreError;
+use crate::schema::{Format, OtherVersion, storage};
 
-/// Marks a database file as a Scippy identity store. The bytes spell "SCID".
-pub(crate) const IDENTITY_APPLICATION_ID: i32 = 0x5343_4944;
 /// The identity store format version that this code reads and writes.
 pub const IDENTITY_VERSION: i32 = 2;
 /// A locator history holds the newest entries only. Seq 0 is the current locator.
@@ -30,8 +24,14 @@ pub(crate) const CONTAINER_SEPARATOR: char = '\u{1f}';
 /// escape inside a name. It also stands alone for the one empty name.
 pub(crate) const CONTAINER_ESCAPE: char = '\u{1e}';
 
-/// The tables.
-pub(crate) const IDENTITY_DDL: &str = "
+const FORMAT: Format = Format {
+    // The bytes spell "SCID".
+    application_id: 0x5343_4944,
+    version: IDENTITY_VERSION,
+    name: "identity store",
+    advice: "it holds annotations, so nothing changes it; move the file away to start a new one",
+    other_version: OtherVersion::Refuse,
+    tables: "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE entity (
   id TEXT PRIMARY KEY,
@@ -64,20 +64,13 @@ CREATE TABLE annotation (
   snapshot TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX annotation_entity ON annotation(entity_id);
-";
+",
+};
 
 /// The `meta` key of the root set that the store belongs to.
 const META_ROOT_KEY: &str = "root_key";
 /// The `meta` key of the facts input of the last rebinding.
 const META_BOUND_INPUT_DIGEST: &str = "bound_input_digest";
-
-/// One forward migration. It runs in the transaction of the open and must not commit.
-pub(crate) type Migration = fn(&Transaction<'_>) -> Result<(), ScippyError>;
-
-/// The forward migrations. Entry `n` changes version `n` to version `n + 1`.
-/// Entry 0 refuses: no format older than version 1 exists. Entry 1 rewrites the heading locators
-/// to the version 2 encoding (`migrate.rs`).
-pub(crate) const MIGRATIONS: &[Migration] = &[migrate::no_version_0, migrate::heading_locators_v2];
 
 /// The default path of the identity store: `<db dir>/<db stem>.identity.db`.
 pub fn default_identity_path(db: &Path) -> PathBuf {
@@ -386,7 +379,6 @@ impl Locator {
 /// [`CONTAINER_ESCAPE`] before it. The list of one empty name is the escape alone: no list of
 /// names has this text otherwise, and the empty text means no names. A name with neither
 /// character, the usual case, joins as plain text.
-#[allow(dead_code)]
 pub(crate) fn join_container<S: AsRef<str>>(names: &[S]) -> String {
     if let [only] = names
         && only.as_ref().is_empty()
@@ -464,13 +456,12 @@ pub struct Annotation {
     pub snapshot: String,
 }
 
-mod migrate;
 mod ops;
 mod rebind;
 
 pub use ops::{
     AcceptAction, AcceptResult, AnnotationEntry, AnnotationFilter, EntityDetail, IdentityError,
-    IdentityProbe, LocatorMatch, StatusEntry,
+    LocatorMatch, StatusEntry,
 };
 pub use rebind::{BindOptions, BindReport, MIN_BODY_TOKENS, PreviousFiles};
 
@@ -497,227 +488,40 @@ impl IdentityOptions {
 }
 
 /// The identity store. It holds entities, locators, outcomes, vetoes, and annotations.
+#[derive(Debug)]
 pub struct IdentityStore {
     /// The connection. The rebinding engine runs its own transaction on it.
     pub(crate) db: Connection,
-    path: PathBuf,
-    version: i32,
-}
-
-impl fmt::Debug for IdentityStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IdentityStore")
-            .field("path", &self.path)
-            .field("version", &self.version)
-            .finish()
-    }
-}
-
-fn not_identity() -> ScippyError {
-    ScippyError::Storage("the file is not a Scippy identity store".into())
-}
-
-/// Refuse a file that is not empty and not an identity store. The check reads only: it must run
-/// before any write, so that a foreign file stays as it was.
-fn refuse_foreign(found: &Header) -> Result<(), ScippyError> {
-    if found.application_id == 0 && found.version == 0 {
-        if found.has_tables {
-            return Err(ScippyError::Storage(
-                "the file is not a Scippy identity store: it has tables and no application id"
-                    .into(),
-            ));
-        }
-        Ok(())
-    } else if found.application_id != IDENTITY_APPLICATION_ID {
-        Err(not_identity())
-    } else {
-        Ok(())
-    }
-}
-
-fn newer(found: i32, reads: i32) -> ScippyError {
-    ScippyError::Storage(format!(
-        "the identity store has format version {found}, but this build reads version {reads}; use a newer scippy"
-    ))
-}
-
-/// The path of the backup that a migration from `version` writes.
-pub(crate) fn backup_path(path: &Path, version: i32) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".bak-v{version}"));
-    path.with_file_name(name)
-}
-
-/// Copy the store to its backup path. The caller holds the write lock, and has written nothing
-/// yet, so no other connection changes the file during the copy, and a reader sees the state that
-/// the migration starts from. A second, read-only connection makes the copy with the SQLite
-/// backup API: the connection of the lock cannot copy its own database. The copy goes to a
-/// temporary file first and replaces the old backup in one step, so a stop never leaves half a
-/// backup.
-fn write_backup(path: &Path, version: i32) -> Result<(), ScippyError> {
-    let backup = backup_path(path, version);
-    let mut partial = backup.clone().into_os_string();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    let io = |source| ScippyError::Io {
-        path: backup.clone(),
-        source,
-    };
-    // Remove what an earlier stop left, with the files of the WAL mode.
-    for suffix in ["", "-wal", "-shm"] {
-        let mut stale = partial.clone().into_os_string();
-        stale.push(suffix);
-        match std::fs::remove_file(&stale) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
-            _ => {}
-        }
-    }
-    {
-        let from =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
-        from.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
-        let mut copy = Connection::open(&partial).map_err(storage)?;
-        let run = rusqlite::backup::Backup::new(&from, &mut copy).map_err(storage)?;
-        // A busy or locked step can repeat. Wait a little, and give up after about 30 seconds.
-        let mut waits = 0;
-        loop {
-            match run.step(256).map_err(storage)? {
-                rusqlite::backup::StepResult::Done => break,
-                rusqlite::backup::StepResult::More => {}
-                _ => {
-                    waits += 1;
-                    if waits > 3000 {
-                        return Err(ScippyError::Storage(
-                            "the backup of the identity store stayed busy".into(),
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-        }
-    }
-    std::fs::rename(&partial, &backup).map_err(io)
 }
 
 impl IdentityStore {
     /// Open or create the identity store.
     ///
-    /// A new file gets the tables. A newer version is refused. An older version is copied to
-    /// `<name>.bak-v<N>` under the write lock, then migrated forward in one transaction. The function never drops a
-    /// table. A store that belongs to another root set is refused, unless
-    /// `options.replace_root_set` is set. Then the store binds to the new root set and keeps its data.
-    pub fn open(path: impl AsRef<Path>, options: &IdentityOptions) -> Result<Self, ScippyError> {
-        Self::open_with(path.as_ref(), options, IDENTITY_VERSION, MIGRATIONS)
-    }
-
-    /// Open the store for reading. It never writes, creates, or migrates the file.
-    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, ScippyError> {
-        let path = path.as_ref();
-        let db =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
-        db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
-        let found = header(&db)?;
-        if found.application_id != IDENTITY_APPLICATION_ID {
-            return Err(not_identity());
-        }
-        if found.version > IDENTITY_VERSION {
-            return Err(newer(found.version, IDENTITY_VERSION));
-        }
-        if found.version < IDENTITY_VERSION {
-            return Err(ScippyError::Storage(format!(
-                "the identity store has format version {}, but this build reads version {IDENTITY_VERSION}; run a command that writes the store to migrate it",
-                found.version
-            )));
-        }
-        Ok(Self {
-            db,
-            path: path.into(),
-            version: found.version,
-        })
-    }
-
-    /// The open with a chosen target version and migration list. Tests use fake lists.
-    pub(crate) fn open_with(
-        path: &Path,
-        options: &IdentityOptions,
-        target: i32,
-        steps: &[Migration],
-    ) -> Result<Self, ScippyError> {
-        let mut db = Connection::open(path).map_err(storage)?;
-        db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
-        // Check the application id first. The WAL pragma writes the header of the file.
-        refuse_foreign(&header(&db)?)?;
-        enable_wal(&db)?;
-        db.execute_batch("PRAGMA foreign_keys=OFF;")
-            .map_err(storage)?;
-
-        // An immediate transaction makes concurrent first opens take turns.
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
-        let found = header(&tx)?;
-        let mut version = found.version;
-        // The file can change between the first check and the lock. Check again.
-        refuse_foreign(&found)?;
-        // Back up under the lock, after the version check. Another open that held the lock first
-        // has migrated the file by now, and then this open has nothing to back up and must not
-        // replace the backup of that open.
-        if found.application_id == IDENTITY_APPLICATION_ID && found.version < target {
-            write_backup(path, found.version)?;
-        }
-        if found.application_id == 0 && found.version == 0 {
-            tx.execute_batch(IDENTITY_DDL).map_err(storage)?;
-            tx.execute_batch(&format!(
-                "PRAGMA application_id={IDENTITY_APPLICATION_ID}; PRAGMA user_version={target};"
-            ))
-            .map_err(storage)?;
-            version = target;
-        } else if found.version > target {
-            return Err(newer(found.version, target));
-        } else {
-            while version < target {
-                let step = usize::try_from(version)
-                    .ok()
-                    .and_then(|n| steps.get(n))
-                    .ok_or_else(|| {
-                        ScippyError::Storage(format!(
-                            "no migration from identity store version {version}"
-                        ))
-                    })?;
-                step(&tx)?;
-                version += 1;
-            }
-            if version != found.version {
-                tx.execute_batch(&format!("PRAGMA user_version={version};"))
-                    .map_err(storage)?;
-            }
-        }
+    /// A file with another format version is refused and stays as it is. So is a store that
+    /// belongs to another root set, unless `options.replace_root_set` is set. Then the store
+    /// binds to the new root set and keeps its data.
+    pub fn open(path: impl AsRef<Path>, options: &IdentityOptions) -> Result<Self, StoreError> {
+        let mut db = FORMAT.open(path.as_ref())?;
         if let Some(key) = &options.root_key {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage)?;
             guard_root_set(&tx, key, options.replace_root_set)?;
+            tx.commit().map_err(storage)?;
         }
-        tx.commit().map_err(storage)?;
-        db.execute_batch("PRAGMA foreign_keys=ON;")
-            .map_err(storage)?;
+        Ok(Self { db })
+    }
+
+    /// Open the store for reading. It never writes and never creates the file.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         Ok(Self {
-            db,
-            path: path.into(),
-            version,
+            db: FORMAT.open_read_only(path.as_ref())?,
         })
-    }
-
-    /// The path of the store file.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// The format version of the open store.
-    pub fn version(&self) -> i32 {
-        self.version
     }
 }
 
 /// Bind a store to a root set, or refuse a store that holds another one.
-fn guard_root_set(tx: &Transaction<'_>, key: &str, replace: bool) -> Result<(), ScippyError> {
+fn guard_root_set(tx: &Transaction<'_>, key: &str, replace: bool) -> Result<(), StoreError> {
     let stored: Option<String> = tx
         .query_row(
             "SELECT value FROM meta WHERE key = ?1",
@@ -728,7 +532,7 @@ fn guard_root_set(tx: &Transaction<'_>, key: &str, replace: bool) -> Result<(), 
         .map_err(storage)?;
     match stored {
         Some(stored) if stored == key => Ok(()),
-        Some(stored) if !replace => Err(ScippyError::RootSetMismatch {
+        Some(stored) if !replace => Err(StoreError::RootSetMismatch {
             stored,
             requested: key.into(),
         }),
@@ -798,7 +602,7 @@ fn annotation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Annotation> {
 }
 
 /// The body of [`IdentityStore::push_locator`], for a caller that holds a transaction.
-pub(crate) fn push_locator_in(tx: &Transaction<'_>, locator: &Locator) -> Result<(), ScippyError> {
+pub(crate) fn push_locator_in(tx: &Transaction<'_>, locator: &Locator) -> Result<(), StoreError> {
     // Two steps keep the primary key free of clashes while the seq numbers move.
     let run = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
         tx.prepare_cached(sql)
@@ -839,11 +643,10 @@ pub(crate) fn push_locator_in(tx: &Transaction<'_>, locator: &Locator) -> Result
     Ok(())
 }
 
-// The annotation API calls most of these helpers. The rebinding code calls the rest.
-#[allow(dead_code)]
+// The helpers of the annotation API. The tests use the ones that write single rows.
 impl IdentityStore {
     /// Read one `meta` value.
-    pub(crate) fn meta(&self, key: &str) -> Result<Option<String>, ScippyError> {
+    pub(crate) fn meta(&self, key: &str) -> Result<Option<String>, StoreError> {
         self.db
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional()
@@ -851,7 +654,8 @@ impl IdentityStore {
     }
 
     /// Write one `meta` value.
-    pub(crate) fn set_meta(&mut self, key: &str, value: &str) -> Result<(), ScippyError> {
+    #[cfg(test)]
+    pub(crate) fn set_meta(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
         self.db
             .execute(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)
@@ -863,22 +667,25 @@ impl IdentityStore {
     }
 
     /// The root set key that binds the store.
-    pub(crate) fn root_key(&self) -> Result<Option<String>, ScippyError> {
+    #[cfg(test)]
+    pub(crate) fn root_key(&self) -> Result<Option<String>, StoreError> {
         self.meta(META_ROOT_KEY)
     }
 
     /// The facts `input_digest` of the last rebinding. `None` before the first rebinding.
-    pub fn bound_input_digest(&self) -> Result<Option<String>, ScippyError> {
+    pub fn bound_input_digest(&self) -> Result<Option<String>, StoreError> {
         self.meta(META_BOUND_INPUT_DIGEST)
     }
 
     /// Record the facts `input_digest` of the last rebinding.
-    pub(crate) fn set_bound_input_digest(&mut self, digest: &str) -> Result<(), ScippyError> {
+    #[cfg(test)]
+    pub(crate) fn set_bound_input_digest(&mut self, digest: &str) -> Result<(), StoreError> {
         self.set_meta(META_BOUND_INPUT_DIGEST, digest)
     }
 
     /// Add an entity. An existing id is an error: an id is minted once.
-    pub(crate) fn insert_entity(&mut self, entity: &Entity) -> Result<(), ScippyError> {
+    #[cfg(test)]
+    pub(crate) fn insert_entity(&mut self, entity: &Entity) -> Result<(), StoreError> {
         self.db
             .execute(
                 "INSERT INTO entity (id, family, kind, parent_id, created_at)
@@ -896,7 +703,7 @@ impl IdentityStore {
     }
 
     /// Read one entity.
-    pub(crate) fn get_entity(&self, id: &str) -> Result<Option<Entity>, ScippyError> {
+    pub(crate) fn get_entity(&self, id: &str) -> Result<Option<Entity>, StoreError> {
         self.db
             .query_row(
                 "SELECT id, family, kind, parent_id, created_at FROM entity WHERE id = ?1",
@@ -909,14 +716,15 @@ impl IdentityStore {
 
     /// Make `locator` the current locator of its entity (seq 0). Older locators move up by
     /// one. The store keeps the newest [`LOCATOR_HISTORY`]. The `seq` of the argument is ignored.
-    pub(crate) fn push_locator(&mut self, locator: &Locator) -> Result<(), ScippyError> {
+    #[cfg(test)]
+    pub(crate) fn push_locator(&mut self, locator: &Locator) -> Result<(), StoreError> {
         let tx = self.db.transaction().map_err(storage)?;
         push_locator_in(&tx, locator)?;
         tx.commit().map_err(storage)
     }
 
     /// The locators of an entity, current first.
-    pub(crate) fn locators(&self, entity_id: &str) -> Result<Vec<Locator>, ScippyError> {
+    pub(crate) fn locators(&self, entity_id: &str) -> Result<Vec<Locator>, StoreError> {
         let mut statement = self
             .db
             .prepare(&format!(
@@ -930,7 +738,7 @@ impl IdentityStore {
     }
 
     /// The current locator of an entity (seq 0).
-    pub(crate) fn current_locator(&self, entity_id: &str) -> Result<Option<Locator>, ScippyError> {
+    pub(crate) fn current_locator(&self, entity_id: &str) -> Result<Option<Locator>, StoreError> {
         self.db
             .query_row(
                 &format!("SELECT {LOCATOR_COLUMNS} FROM locator WHERE entity_id = ?1 AND seq = 0"),
@@ -943,9 +751,10 @@ impl IdentityStore {
 
     /// Set the outcome of an entity. An existing row is replaced. `Matched` has no row:
     /// use [`IdentityStore::clear_outcome`].
-    pub(crate) fn set_outcome(&mut self, row: &OutcomeRow) -> Result<(), ScippyError> {
+    #[cfg(test)]
+    pub(crate) fn set_outcome(&mut self, row: &OutcomeRow) -> Result<(), StoreError> {
         if row.outcome == BindOutcome::Matched {
-            return Err(ScippyError::Storage(
+            return Err(StoreError::Storage(
                 "a matched entity has no outcome row".into(),
             ));
         }
@@ -954,7 +763,7 @@ impl IdentityStore {
         } else {
             Some(
                 serde_json::to_string(&row.candidates)
-                    .map_err(|e| ScippyError::Serialize(e.to_string()))?,
+                    .map_err(|e| StoreError::Storage(e.to_string()))?,
             )
         };
         self.db
@@ -977,7 +786,8 @@ impl IdentityStore {
     }
 
     /// Remove the outcome row of an entity: the entity is `matched` again.
-    pub(crate) fn clear_outcome(&mut self, entity_id: &str) -> Result<(), ScippyError> {
+    #[cfg(test)]
+    pub(crate) fn clear_outcome(&mut self, entity_id: &str) -> Result<(), StoreError> {
         self.db
             .execute("DELETE FROM outcome WHERE entity_id = ?1", [entity_id])
             .map_err(storage)?;
@@ -985,7 +795,7 @@ impl IdentityStore {
     }
 
     /// The outcome row of an entity. `None` means `matched`.
-    pub(crate) fn get_outcome(&self, entity_id: &str) -> Result<Option<OutcomeRow>, ScippyError> {
+    pub(crate) fn get_outcome(&self, entity_id: &str) -> Result<Option<OutcomeRow>, StoreError> {
         let row = self
             .db
             .query_row(
@@ -1008,17 +818,17 @@ impl IdentityStore {
             return Ok(None);
         };
         let outcome = BindOutcome::parse(&outcome)
-            .ok_or_else(|| ScippyError::Storage(format!("unknown outcome {outcome:?}")))?;
+            .ok_or_else(|| StoreError::Storage(format!("unknown outcome {outcome:?}")))?;
         let tier = match tier {
             Some(text) => Some(
                 Tier::parse(&text)
-                    .ok_or_else(|| ScippyError::Storage(format!("unknown tier {text:?}")))?,
+                    .ok_or_else(|| StoreError::Storage(format!("unknown tier {text:?}")))?,
             ),
             None => None,
         };
         let candidates = match candidates {
             Some(text) => serde_json::from_str(&text)
-                .map_err(|e| ScippyError::Storage(format!("bad candidates: {e}")))?,
+                .map_err(|e| StoreError::Storage(format!("bad candidates: {e}")))?,
             None => Vec::new(),
         };
         Ok(Some(OutcomeRow {
@@ -1031,7 +841,8 @@ impl IdentityStore {
     }
 
     /// Forbid a binding of an entity to a key. Repeating a veto does nothing.
-    pub(crate) fn add_veto(&mut self, entity_id: &str, key: &str) -> Result<(), ScippyError> {
+    #[cfg(test)]
+    pub(crate) fn add_veto(&mut self, entity_id: &str, key: &str) -> Result<(), StoreError> {
         self.db
             .execute(
                 "INSERT OR IGNORE INTO veto (entity_id, key) VALUES (?1, ?2)",
@@ -1042,7 +853,7 @@ impl IdentityStore {
     }
 
     /// The keys that an entity must not bind to, sorted.
-    pub(crate) fn vetoes(&self, entity_id: &str) -> Result<Vec<String>, ScippyError> {
+    pub(crate) fn vetoes(&self, entity_id: &str) -> Result<Vec<String>, StoreError> {
         let mut statement = self
             .db
             .prepare("SELECT key FROM veto WHERE entity_id = ?1 ORDER BY key")
@@ -1054,7 +865,7 @@ impl IdentityStore {
     }
 
     /// Add an annotation. The entity must exist.
-    pub(crate) fn insert_annotation(&mut self, annotation: &Annotation) -> Result<(), ScippyError> {
+    pub(crate) fn insert_annotation(&mut self, annotation: &Annotation) -> Result<(), StoreError> {
         self.db
             .execute(
                 "INSERT INTO annotation (id, entity_id, created_at, author, tag, body, snapshot)
@@ -1074,7 +885,7 @@ impl IdentityStore {
     }
 
     /// Read one annotation.
-    pub(crate) fn get_annotation(&self, id: &str) -> Result<Option<Annotation>, ScippyError> {
+    pub(crate) fn get_annotation(&self, id: &str) -> Result<Option<Annotation>, StoreError> {
         self.db
             .query_row(
                 "SELECT id, entity_id, created_at, author, tag, body, snapshot
@@ -1087,7 +898,7 @@ impl IdentityStore {
     }
 
     /// The annotations of an entity, oldest first (`created_at`, then `id`).
-    pub(crate) fn list_annotations(&self, entity_id: &str) -> Result<Vec<Annotation>, ScippyError> {
+    pub(crate) fn list_annotations(&self, entity_id: &str) -> Result<Vec<Annotation>, StoreError> {
         let mut statement = self
             .db
             .prepare(
@@ -1102,7 +913,7 @@ impl IdentityStore {
     }
 
     /// Delete one annotation. The result is `false` when the id does not exist.
-    pub(crate) fn delete_annotation(&mut self, id: &str) -> Result<bool, ScippyError> {
+    pub(crate) fn delete_annotation(&mut self, id: &str) -> Result<bool, StoreError> {
         let n = self
             .db
             .execute("DELETE FROM annotation WHERE id = ?1", [id])
@@ -1112,7 +923,11 @@ impl IdentityStore {
 }
 
 #[cfg(test)]
-mod migrate_tests;
+mod bind_note_tests;
+#[cfg(test)]
+mod bind_test_world;
+#[cfg(test)]
+mod bind_tests;
 #[cfg(test)]
 mod ops_tests;
 #[cfg(test)]

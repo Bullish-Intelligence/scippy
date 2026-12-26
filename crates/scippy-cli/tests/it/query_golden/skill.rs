@@ -134,7 +134,7 @@ fn is_the_index_fresh() {
 
     // Exit 4: no revision. The error kind is `no-revision`.
     let db = scratch_db("skill-no-revision");
-    scippy_metalayer::Metalayer::open(&db).unwrap();
+    scippy::store::FactsStore::open(&db).unwrap();
     let (exit, envelope) = query(&db, &["check"]);
     assert_eq!(exit, 4);
     assert_eq!(envelope["ok"], false);

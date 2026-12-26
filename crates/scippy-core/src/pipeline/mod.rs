@@ -15,10 +15,11 @@ mod run;
 pub use run::{PreparedWorkspace, analyze};
 
 use crate::IndexRequest;
+use crate::RootMode;
 use crate::emit::{Document, SymbolInfo};
 use crate::error::ScippyError;
 use crate::extract::{DeclarationFact, Facts};
-use crate::language::{LanguagePack, PreparedPack, RootMode, WalkRules};
+use crate::language::{LanguagePack, PreparedPack, WalkRules};
 use crate::project::ExtraFile;
 use crate::project::{self, FoundFile, Router};
 use crate::report::IndexReport;

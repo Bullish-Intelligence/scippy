@@ -5,17 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use scippy::store::default_identity_path;
+use scippy::{Databases, IndexFailure, Scippy, Strictness, index_and_publish};
 use scippy_core::{IndexRequest, LimitOverrides, RootMode};
-use scippy_metalayer::{
-    IndexFailure, IndexRun, PublishTarget, Strictness, default_identity_path, index_and_publish,
-};
-
-use index_output::RunOutput;
-use registry::registry;
 
 mod index_output;
 mod metalayer;
-mod registry;
 
 #[derive(Parser)]
 #[command(
@@ -206,7 +201,7 @@ fn check_paths(args: &IndexArgs) -> Result<(), String> {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Languages => {
-            for pack in registry() {
+            for pack in Scippy::packs() {
                 println!("{}", pack.id());
             }
             ExitCode::SUCCESS
@@ -256,12 +251,10 @@ fn main() -> ExitCode {
             if let Some(jobs) = jobs {
                 request.jobs = usize::try_from(jobs).unwrap_or(usize::MAX);
             }
-            // The library applies `--strict` itself, so that the CLI can print the diagnostics
-            // first. Every run needs the snapshot flags for its exit code.
-            let target = metalayer.map(|database| PublishTarget {
-                database,
+            let databases = metalayer.map(|facts| Databases {
                 identity,
                 replace_root_set,
+                ..Databases::new(facts)
             });
             let strictness = match Strictness::from_flags(strict, &strict_scope) {
                 Ok(strictness) => strictness,
@@ -270,28 +263,23 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let indexed = index_and_publish(&request, &registry(), &strictness, target.as_ref());
-            match indexed {
-                Ok(IndexRun {
-                    report,
-                    facts,
-                    publication,
-                }) => {
-                    for diagnostic in &report.diagnostics {
+            let run =
+                index_and_publish(&request, &Scippy::packs(), &strictness, databases.as_ref());
+            match run {
+                Ok(run) => {
+                    for diagnostic in &run.indexed.report().diagnostics {
                         eprintln!("{diagnostic}");
                     }
-                    let run = RunOutput {
-                        report,
-                        output: request.output,
-                        publication,
-                        strict_scope: facts.strict_scope.clone(),
-                    };
                     if json {
-                        println!("{}", run.envelope(&facts));
+                        let database = databases.as_ref().map(|d| d.facts.as_path());
+                        println!(
+                            "{}",
+                            index_output::envelope(&run, &request.output, database)
+                        );
                     } else {
-                        print!("{}", run.text());
+                        print!("{}", index_output::text(&run));
                     }
-                    index_output::exit_code(&facts)
+                    index_output::exit_code(&run.indexed)
                 }
                 Err(IndexFailure {
                     error,
