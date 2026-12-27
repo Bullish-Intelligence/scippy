@@ -218,6 +218,7 @@ fn translate(
                 kind: Some(site.kind),
                 supertype_of: site.base.and_then(|b| declarations.get(&b.class).copied()),
                 union: one.route() == Some(Route::Union),
+                unordered: one.route() == Some(Route::Unordered),
             });
         }
         output.documents.push(document);

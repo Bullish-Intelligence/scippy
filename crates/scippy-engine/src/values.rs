@@ -221,9 +221,12 @@ impl Resolver<'_> {
             .and_then(|f| facts.scope_of_extent(f.extent))
             .and_then(|scope| facts.index.parameters.get(&scope))
             .is_some_and(|params| {
-                params
-                    .iter()
-                    .any(|p| facts.def(*p).written().is_some_and(|w| w.receiver.is_some()))
+                params.iter().any(|p| {
+                    facts
+                        .def(*p)
+                        .written()
+                        .is_some_and(|w| w.receiver.is_some())
+                })
             })
     }
 
@@ -344,7 +347,7 @@ impl Resolver<'_> {
                     });
                 }
                 Lookup::TooDeep => return Err(too_deep()),
-                Lookup::NoOrder => return Err(unknown()),
+                Lookup::NoOrder(_) => return Err(unknown()),
                 Lookup::Poison | Lookup::Missing => {}
             }
         }
@@ -448,7 +451,7 @@ impl Resolver<'_> {
             // A class that has no such member adds nothing: the value is not of that class
             // where the code reads the member.
             Lookup::Missing => return Ty::new(),
-            Lookup::Poison | Lookup::NoOrder => return unknown(),
+            Lookup::Poison | Lookup::NoOrder(_) => return unknown(),
         };
         let mut out = Ty::new();
         for member in found {

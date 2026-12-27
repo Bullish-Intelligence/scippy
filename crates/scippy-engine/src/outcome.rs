@@ -244,6 +244,9 @@ pub enum Route {
     /// A member that several written types of the object give. The object has one of the types when
     /// the code runs, so each candidate is a target.
     Union,
+    /// A member that several classes of a hierarchy declare, and the hierarchy has no consistent
+    /// order. The candidates compete.
+    Unordered,
     /// The name of a keyword argument.
     Keyword,
     /// A name that a star import brings.
@@ -263,6 +266,7 @@ impl Route {
             Self::Module => "module",
             Self::Typed => "typed",
             Self::Union => "union",
+            Self::Unordered => "unordered",
             Self::Keyword => "keyword",
             Self::Glob => "glob",
             Self::Segment => "segment",

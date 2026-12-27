@@ -1344,7 +1344,21 @@ mod class_order {
     #[test]
     fn an_inconsistent_hierarchy_has_no_order() {
         let r = run(&[("m.py", INCONSISTENT)]);
-        assert_eq!(r.at("m.py", "m", 1), "unresolved no-class-order");
+        assert_eq!(r.route("m.py", "m", 1), "unordered");
+    }
+
+    #[test]
+    fn a_name_that_no_order_is_needed_for_stays_what_it_is() {
+        let code = format!("{INCONSISTENT}    z.n\n    z.own()\n");
+        let code = code.replace(
+            "class Z(X, Y): ...",
+            "class Z(X, Y):\n    def own(self): ...",
+        );
+        let r = run(&[("m.py", &code)]);
+        // No class declares `n`, so the order would choose nothing.
+        assert_eq!(r.at("m.py", "n", 1), "unresolved no-class-order");
+        // The class itself comes first in any order.
+        assert_eq!(r.at("m.py", "own", 1), "m.py:own@8");
     }
 
     #[test]

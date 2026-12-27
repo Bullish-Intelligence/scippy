@@ -323,6 +323,8 @@ pub struct PackReference {
     /// The object before the name has several types, and each target is the member of one of them.
     /// `false`: several targets compete, and the pack does not say which one is right.
     pub union: bool,
+    /// The choice between the targets needs the order of a class that has none.
+    pub unordered: bool,
 }
 
 impl PackReference {
@@ -336,6 +338,7 @@ impl PackReference {
             kind: None,
             supertype_of: None,
             union: false,
+            unordered: false,
         }
     }
 }

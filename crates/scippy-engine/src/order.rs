@@ -99,7 +99,7 @@ impl Resolver<'_> {
         }
     }
 
-    fn depth_first(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
+    pub(crate) fn depth_first(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
         let mut out = Vec::new();
         self.walk(Ancestor::Class(class), &mut out)?;
         Ok(out.into())

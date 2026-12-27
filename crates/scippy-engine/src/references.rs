@@ -101,6 +101,7 @@ impl Resolver<'_> {
             return Answer::unresolved(Reason::ReceiverUnknown);
         }
         let mut groups: Vec<Entity> = Vec::new();
+        let mut unordered = false;
         for atom in object {
             match atom {
                 Atom::Inst(class, _) | Atom::Class(class) | Atom::Super(class) => {
@@ -114,7 +115,13 @@ impl Resolver<'_> {
                         Lookup::Poison => {
                             return Answer::unresolved(Reason::MemberMayBeInExternalBase);
                         }
-                        Lookup::NoOrder => return Answer::unresolved(Reason::NoClassOrder),
+                        Lookup::NoOrder(sites) if sites.is_empty() => {
+                            return Answer::unresolved(Reason::NoClassOrder);
+                        }
+                        Lookup::NoOrder(sites) => {
+                            unordered = true;
+                            groups.extend(self.entities(&sites));
+                        }
                         Lookup::TooDeep => return Answer::unresolved(Reason::TooDeep),
                         Lookup::Missing => {}
                     }
@@ -128,10 +135,15 @@ impl Resolver<'_> {
                 | Atom::OutsideModule(_) => {}
             }
         }
-        // Each class of the object gives one entity at most, so several come from several classes.
+        // Each class with an order gives one entity at most, so several come from several classes.
         let mut answer = self.answer_of(groups, Reason::MemberNotFound, Route::Typed);
         if matches!(answer.outcome, Outcome::Ambiguous(_)) {
-            answer.route = Some(Route::Union);
+            let route = if unordered {
+                Route::Unordered
+            } else {
+                Route::Union
+            };
+            answer.route = Some(route);
         }
         answer
     }
@@ -256,7 +268,7 @@ impl Resolver<'_> {
                 fields if fields.is_empty() => Err(Reason::CalleeUnknown),
                 fields => Ok(fields),
             },
-            Lookup::NoOrder => Err(Reason::NoClassOrder),
+            Lookup::NoOrder(_) => Err(Reason::NoClassOrder),
             Lookup::TooDeep => Err(Reason::TooDeep),
         }
     }
@@ -302,7 +314,7 @@ impl Resolver<'_> {
         let found = match self.class_members(class, name, Search::OwnAndBases) {
             Lookup::Found(found) => found,
             Lookup::TooDeep => return Err(Reason::TooDeep),
-            Lookup::NoOrder => return Err(Reason::NoClassOrder),
+            Lookup::NoOrder(_) => return Err(Reason::NoClassOrder),
             Lookup::Poison | Lookup::Missing => return Ok(Vec::new()),
         };
         let fields: Vec<DefId> = found

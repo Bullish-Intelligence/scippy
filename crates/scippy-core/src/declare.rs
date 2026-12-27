@@ -21,15 +21,9 @@ pub(crate) struct Declared {
     /// The entity of each declaration of the document, in the order of the pack.
     pub declarations: Vec<EntityId>,
     pub sites: Vec<Site>,
-    pub members: Vec<Member>,
-}
-
-/// A global member of a global class: a method, an attribute, or a property. The numbers are
-/// positions in the declarations of the document.
-pub(crate) struct Member {
-    pub class: usize,
-    pub declaration: usize,
-    pub is_method: bool,
+    /// Each global method with its global class, as positions in the declarations: the class, and
+    /// then the method.
+    pub methods: Vec<(usize, usize)>,
 }
 
 /// What the declarations of one pack share.
@@ -217,7 +211,7 @@ impl Declarer<'_> {
 
         let mut locals: BTreeMap<LocalKey, u32> = BTreeMap::new();
         let mut declarations: Vec<EntityId> = Vec::with_capacity(count);
-        let mut members = Vec::new();
+        let mut methods = Vec::new();
         let identities = document
             .declarations
             .iter()
@@ -274,23 +268,14 @@ impl Declarer<'_> {
                 container: None,
             });
             let in_class = scopes.last().is_some_and(|s| s.kind.is_class_like());
-            let is_member = match d.kind {
-                DeclKind::Field => true,
-                DeclKind::Function | DeclKind::Variable => in_class,
-                _ => false,
-            };
-            if is_member && global(i) {
+            if in_class && d.kind == DeclKind::Function && global(i) {
                 let classes = around[i]
                     .iter()
                     .copied()
                     .filter(|h| h.declaration.is_some() && h.scope.kind.is_class_like());
                 let class = innermost(classes).and_then(|h| h.declaration);
                 if let Some(class) = class.filter(|c| global(*c)) {
-                    members.push(Member {
-                        class,
-                        declaration: i,
-                        is_method: d.kind == DeclKind::Function,
-                    });
+                    methods.push((class, i));
                 }
             }
         }
@@ -330,7 +315,7 @@ impl Declarer<'_> {
             module,
             declarations,
             sites,
-            members,
+            methods,
         })
     }
 
@@ -691,8 +676,8 @@ mod tests {
         assert_eq!(seen[0].0, ["@10"]);
         assert_eq!(seen[1].0, ["T"]);
         assert_eq!(symbols(&declared), ["local 0", "scippy m n 1 T.f."]);
-        // The block declares no class, so the function is no member of one.
-        assert!(declared.members.is_empty());
+        // The block declares no class, so the function is no method.
+        assert!(declared.methods.is_empty());
     }
 
     #[test]

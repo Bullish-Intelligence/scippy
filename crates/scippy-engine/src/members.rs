@@ -15,8 +15,10 @@ pub(crate) enum Lookup {
     /// A base outside the project can hold the member.
     Poison,
     Missing,
-    /// The bases of the class have no consistent order.
-    NoOrder,
+    /// The bases of the class have no consistent order, and the answer needs it. These are the
+    /// declarations of the classes of the hierarchy, when two classes or more declare the name,
+    /// and none otherwise.
+    NoOrder(Vec<DefId>),
     /// The hierarchy is deeper than the engine follows.
     TooDeep,
 }
@@ -71,7 +73,7 @@ impl Resolver<'_> {
         }
         let order = match self.class_order(class) {
             Ok(order) => order,
-            Err(Failure::NoOrder) => return Lookup::NoOrder,
+            Err(Failure::NoOrder) => return self.without_order(class, name, search),
             Err(Failure::TooDeep) => return Lookup::TooDeep,
         };
         let skip = usize::from(search == Search::BasesOnly);
@@ -100,6 +102,35 @@ impl Resolver<'_> {
             }
         }
         Lookup::Missing
+    }
+
+    /// The class itself comes first in any order. Behind it, the classes that declare the name
+    /// compete.
+    fn without_order(&self, class: DefId, name: &str, search: Search) -> Lookup {
+        if search == Search::OwnAndBases {
+            let own = self.own_members(class, name);
+            if !own.is_empty() {
+                return Lookup::Found(own);
+            }
+        }
+        let Ok(hierarchy) = self.depth_first(class) else {
+            return Lookup::TooDeep;
+        };
+        let declared: Vec<Vec<DefId>> = hierarchy
+            .iter()
+            .skip(1)
+            .filter_map(|ancestor| match ancestor {
+                Ancestor::Class(c) => Some(self.own_members(*c, name)),
+                Ancestor::Outside(_) => None,
+            })
+            .filter(|own| !own.is_empty())
+            .collect();
+        let competing = if declared.len() > 1 {
+            declared.concat()
+        } else {
+            Vec::new()
+        };
+        Lookup::NoOrder(competing)
     }
 
     /// A base outside the project is known to add no members that matter.

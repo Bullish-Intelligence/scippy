@@ -69,17 +69,8 @@ struct Merged<'p> {
     import: bool,
     /// A reference at the place names targets that compete.
     competing: bool,
+    unordered: bool,
     supertype_of: Option<usize>,
-}
-
-/// What a reference names, before the choice between a union and a tie.
-struct Decided {
-    file: FileIx,
-    span: (u32, u32),
-    kind: Option<ReferenceKind>,
-    usage: ReferenceUse,
-    union: bool,
-    targets: Result<Vec<Target>, String>,
 }
 
 impl Facts {
@@ -181,11 +172,10 @@ impl Facts {
             self.entities.push(entity);
         }
         let declarations: Vec<EntityId> = declared.declarations.into_iter().map(id).collect();
-        for member in declared.members {
-            let entity = declarations[member.declaration];
-            let name = &self.entities[entity.0 as usize].name;
-            self.hierarchy
-                .add_member(declarations[member.class], name, entity, member.is_method);
+        for (class, method) in declared.methods {
+            let method = declarations[method];
+            let name = &self.entities[method.0 as usize].name;
+            self.hierarchy.add_method(declarations[class], name, method);
         }
         self.files[file.0 as usize].sites = declared
             .sites
@@ -206,22 +196,10 @@ impl Facts {
     /// Resolve the references and the links of every pack. Call it once, after the last pack.
     pub fn resolve(&mut self, root: &Path) {
         let units = std::mem::take(&mut self.units);
-        let mut decided = Vec::new();
         for unit in &units {
             for at in 0..unit.documents.len() {
-                self.decide(unit, at, &mut decided);
+                self.resolve_references(unit, at);
             }
-        }
-        // Every class is known now, so a union can be told from a tie.
-        for one in decided {
-            let outcome = match one.targets {
-                Err(reason) => Outcome::Unresolved { reason },
-                Ok(targets) => {
-                    let union = one.union && self.hierarchy.is_union(&targets);
-                    outcome_of(targets, union)
-                }
-            };
-            self.push_reference(one.file, one.span, one.usage, one.kind, outcome);
         }
         for (method, bases) in self.hierarchy.overrides() {
             self.edges.extend(bases.into_iter().map(|base| Edge {
@@ -264,7 +242,7 @@ impl Facts {
     }
 
     /// Decide what each reference of a document names. References at one place merge.
-    fn decide(&mut self, unit: &Unit, at: usize, out: &mut Vec<Decided>) {
+    fn resolve_references(&mut self, unit: &Unit, at: usize) {
         let Placed {
             file,
             document,
@@ -286,6 +264,7 @@ impl Facts {
             merged.kind = merged.kind.or(r.kind);
             merged.import |= r.import;
             merged.competing |= !r.union;
+            merged.unordered |= r.unordered;
             merged.supertype_of = merged.supertype_of.or(r.supertype_of);
         }
         for (span, merged) in places {
@@ -310,14 +289,16 @@ impl Facts {
             } else {
                 ReferenceUse::Use
             };
-            out.push(Decided {
-                file: *file,
-                span,
-                kind: merged.kind,
-                usage,
-                union: !merged.competing,
-                targets,
-            });
+            let ambiguity = if merged.competing {
+                AmbiguityKind::Competing
+            } else {
+                AmbiguityKind::Union
+            };
+            let outcome = match targets {
+                Ok(targets) => outcome_of(targets, ambiguity, merged.unordered),
+                Err(reason) => Outcome::Unresolved { reason },
+            };
+            self.push_reference(*file, span, usage, merged.kind, outcome);
         }
     }
 
@@ -431,7 +412,8 @@ impl Facts {
                     reason: reason.to_owned(),
                 },
                 LinkTarget::Entities(entities) => {
-                    outcome_of(entities.into_iter().map(Target::Entity).collect(), false)
+                    let targets = entities.into_iter().map(Target::Entity).collect();
+                    outcome_of(targets, AmbiguityKind::Competing, false)
                 }
             };
             let state = match outcome {
@@ -468,17 +450,12 @@ impl Facts {
 }
 
 /// The outcome of a reference with these targets.
-fn outcome_of(targets: Vec<Target>, union: bool) -> Outcome<Target> {
-    let kind = if union {
-        AmbiguityKind::Union
-    } else {
-        AmbiguityKind::Competing
-    };
+fn outcome_of(targets: Vec<Target>, kind: AmbiguityKind, unordered: bool) -> Outcome<Target> {
     match Candidates::new(targets) {
         Ok(candidates) => Outcome::Ambiguous {
             candidates,
             kind,
-            unordered: false,
+            unordered,
         },
         Err(one) => match one.first() {
             Some(target) => Outcome::resolved(*target),
