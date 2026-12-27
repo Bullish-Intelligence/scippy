@@ -218,6 +218,8 @@ pub struct Def {
     /// The code marks the name as visible outside its module.
     pub public: bool,
     pub reach: Reach,
+    /// Parts of the reach where later bindings have replaced this one.
+    pub hidden: Vec<Span>,
     pub binding: Binding,
 }
 
@@ -235,6 +237,11 @@ impl Def {
 
     pub fn kind(&self) -> Option<DeclKind> {
         self.decl().map(|d| d.kind)
+    }
+
+    /// The binding still holds when the code of its scope has run: nothing replaced it.
+    pub(crate) fn lasts(&self, scope: &Scope) -> bool {
+        !self.hidden.iter().any(|h| h.end == scope.visible().end)
     }
 
     /// The name belongs to the code around it and not to a module or a type: a parameter, or a

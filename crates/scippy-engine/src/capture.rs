@@ -102,6 +102,9 @@ enum Capture {
     NoDefinition,
     Owner,
     Loop,
+    Choice,
+    ChoiceBranch,
+    Maybe,
     Deferred,
     Binds,
     NoReceiver,
@@ -160,7 +163,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 69] = [
+const FIXED: [(&str, Capture); 72] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -193,6 +196,9 @@ const FIXED: [(&str, Capture); 69] = [
     ("no-definition", Capture::NoDefinition),
     ("owner", Capture::Owner),
     ("loop", Capture::Loop),
+    ("choice", Capture::Choice),
+    ("choice.branch", Capture::ChoiceBranch),
+    ("maybe", Capture::Maybe),
     ("deferred", Capture::Deferred),
     ("binds", Capture::Binds),
     ("no-receiver", Capture::NoReceiver),
@@ -310,6 +316,12 @@ pub(crate) enum Rule {
     NoDefinition(Slot),
     /// A loop: its code can run again, so a name that the loop binds is visible from all of it.
     Loop(Slot),
+    /// A branch of a statement that runs exactly one of its branches. A name that every branch
+    /// binds hides, after the statement, the bindings before it.
+    Choice { whole: Slot, branch: Slot },
+    /// Code that can bind nothing: it can be skipped, as a block can, or it only names what it
+    /// declares.
+    Maybe(Slot),
     /// Code in this span runs later than its place in the text says, such as an annotation that
     /// the program reads as a text. It sees every binding.
     Deferred(Slot),
@@ -765,6 +777,11 @@ impl<'q> Shape<'q> {
             Anchor::Unbind => Rule::Unbind(self.required(C::Unbind)?),
             Anchor::NoDefinition => Rule::NoDefinition(self.required(C::NoDefinition)?),
             Anchor::Loop => Rule::Loop(self.required(C::Loop)?),
+            Anchor::Choice => Rule::Choice {
+                whole: self.required(C::Choice)?,
+                branch: self.required(C::ChoiceBranch)?,
+            },
+            Anchor::Maybe => Rule::Maybe(self.required(C::Maybe)?),
             Anchor::Deferred => Rule::Deferred(self.required(C::Deferred)?),
             Anchor::Binds => Rule::Binds(BindsRule {
                 target: self.required(C::Binds)?,
@@ -951,6 +968,8 @@ enum Anchor {
     Unbind,
     NoDefinition,
     Loop,
+    Choice,
+    Maybe,
     Deferred,
     Binds,
     NoReceiver,
@@ -984,6 +1003,8 @@ impl Anchor {
             Capture::Unbind => Self::Unbind,
             Capture::NoDefinition => Self::NoDefinition,
             Capture::Loop => Self::Loop,
+            Capture::ChoiceBranch => Self::Choice,
+            Capture::Maybe => Self::Maybe,
             Capture::Deferred => Self::Deferred,
             Capture::Binds => Self::Binds,
             Capture::NoReceiver => Self::NoReceiver,

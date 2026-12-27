@@ -218,7 +218,8 @@ impl<'a> Resolver<'a> {
             return false;
         };
         let hidden = !explicit && facts.scope(def.scope).hide_from_children && def.scope != here;
-        if !visible.holds(pos) || hidden || in_own_head(def, pos) {
+        let replaced = def.hidden.iter().any(|h| h.holds(pos));
+        if !visible.holds(pos) || hidden || replaced || in_own_head(def, pos) {
             return false;
         }
         let owner = facts.scope(def.scope);

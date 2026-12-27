@@ -106,7 +106,9 @@ impl Resolver<'_> {
             .iter()
             .filter(|l| {
                 let def = facts.def(**l);
-                def.scope == scope && matches!(def.binding, Binding::Declared(_))
+                def.scope == scope
+                    && def.lasts(facts.scope(scope))
+                    && matches!(def.binding, Binding::Declared(_))
             })
             .map(|l| Self::id(class.file(), *l))
             .collect()

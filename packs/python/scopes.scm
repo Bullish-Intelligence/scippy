@@ -35,6 +35,29 @@
   name: (aliased_import name: (dotted_name) @import.item alias: (identifier) @import.name)) @import
 (import_from_statement module_name: (_) @import.module (wildcard_import) @import.glob) @import
 
+; An `if` with an `else` runs exactly one of its blocks.
+((if_statement consequence: (block) @choice.branch alternative: (else_clause)) @choice)
+((if_statement alternative: (elif_clause consequence: (block) @choice.branch) alternative: (else_clause)) @choice)
+((if_statement alternative: (else_clause body: (block) @choice.branch)) @choice)
+
+; Code that can bind nothing: code that the program can skip, and a bare annotation. A span here
+; is never the whole of a block that is a branch above, so take the part of an expression that can
+; be skipped, not the expression.
+(block) @maybe
+(for_statement left: (_) @maybe)
+(except_clause) @maybe
+(case_clause) @maybe
+(boolean_operator right: (_) @maybe)
+(conditional_expression . (_) @maybe)
+(conditional_expression (_) @maybe .)
+(list_comprehension body: (_) @maybe)
+(set_comprehension body: (_) @maybe)
+(dictionary_comprehension body: (_) @maybe)
+(generator_expression body: (_) @maybe)
+(for_in_clause) @maybe
+(if_clause) @maybe
+(assignment left: (_) @maybe !right)
+
 ; The names in a module path are not lexical references.
 (import_from_statement module_name: (_) @ignore)
 (import_statement name: (dotted_name (identifier) @ignore))

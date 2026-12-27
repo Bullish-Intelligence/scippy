@@ -2220,6 +2220,327 @@ fn a_set_above_the_cap_stays_ambiguous() {
     );
 }
 
+#[test]
+fn an_if_with_else_hides_the_binding_before_it() {
+    let lib = "def f():\n    return 0\n\n\ndef g():\n    return 0\n";
+    let text = "\
+from lib import f, g
+
+if cond:
+    def f():
+        return 1
+else:
+    def f():
+        return 2
+
+value = f()
+
+if cond:
+    def g():
+        return 1
+
+other = g()
+";
+    let (_scratch, indexed) = index_files(&[("lib.py", lib), ("use.py", text)]);
+    // Both branches define `f`, so the import of `f` is not reachable after the statement.
+    assert_eq!(
+        indexed.symbols_of("use.py", "value = f()", "f"),
+        [global("use/f().")]
+    );
+    // An `elif` chain with an `else`, and a branch that nests a loop with an `if`.
+    // Every path through the statement binds the name.
+    let more = "\
+from lib import f, g
+
+if cond:
+    def f():
+        return 1
+elif other:
+    def f():
+        return 2
+else:
+    def f():
+        return 3
+
+chain = f()
+
+if cond:
+    def g():
+        return 1
+else:
+    for item in items:
+        if item:
+            def g():
+                return 2
+    def g():
+        return 3
+
+nested = g()
+";
+    let (_more_scratch, more_indexed) = index_files(&[("lib.py", lib), ("use.py", more)]);
+    assert_eq!(
+        more_indexed.symbols_of("use.py", "chain = f()", "f"),
+        [global("use/f().")]
+    );
+    assert_eq!(
+        more_indexed.symbols_of("use.py", "nested = g()", "g"),
+        [global("use/g().")]
+    );
+    // One branch only: the import stays reachable. The reference has two targets and none is
+    // chosen.
+    assert!(indexed.find("use.py", "other = g()", "g").is_empty());
+    assert_eq!(indexed.report.references_ambiguous, 1);
+}
+
+#[test]
+fn a_nested_function_and_a_trailing_comment_do_not_drop_a_path_at_a_join() {
+    let lib = "def f():\n    return 0\n";
+    let text = "\
+from lib import f
+
+
+def outer():
+    def inner():
+        return 1
+    # a comment after the nested function
+
+
+if cond:
+    def f():
+        return 1
+    # a comment in the branch
+else:
+    def f():
+        return 2
+# a comment after the join
+
+value = f()
+
+
+def run(cond):
+    if cond:
+        def helper():
+            return 1
+        # a comment after the nested function
+    else:
+        def helper():
+            return 2
+    # a comment after the join
+    return helper()
+";
+    let (_scratch, indexed) = index_files(&[("lib.py", lib), ("use.py", text)]);
+    assert_eq!(
+        indexed.symbols_of("use.py", "value = f()", "f"),
+        [global("use/f().")]
+    );
+    let helper = indexed.symbols_of("use.py", "return helper()", "helper");
+    assert_eq!(helper.len(), 1, "{helper:?}");
+    assert!(helper[0].starts_with("local "), "{helper:?}");
+    assert_eq!(indexed.report.references_ambiguous, 0);
+}
+
+/// Each case starts with `from lib import f`. A later `use(f)` names one target when every path
+/// through the code before it binds `f` anew, and none when the import is still one choice.
+#[test]
+fn a_binding_is_replaced_only_when_every_path_binds_the_name_anew() {
+    let cases: &[(&str, bool, &str)] = &[
+        (
+            "both_import",
+            true,
+            "if c:\n    from one import f\nelse:\n    from one import f\nuse(f)",
+        ),
+        (
+            "nested",
+            true,
+            "if c:\n    if d:\n        f = 1\n    else:\n        f = 2\nelse:\n    f = 3\nuse(f)",
+        ),
+        (
+            "inner_block",
+            true,
+            "for x in c:\n    if x:\n        f = 1\n    else:\n        f = 2\n    use(f)",
+        ),
+        (
+            "in_function",
+            true,
+            "def run():\n    from lib import f\n    if c:\n        f = 1\n    else:\n        f = 2\n    use(f)",
+        ),
+        (
+            "later_function",
+            true,
+            "if c:\n    f = 1\nelse:\n    f = 2\ndef run():\n    use(f)",
+        ),
+        (
+            "with_body",
+            true,
+            "if c:\n    with c as f:\n        pass\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "earlier_function",
+            false,
+            "def run():\n    use(f)\nif c:\n    f = 1\nelse:\n    f = 2",
+        ),
+        (
+            "outer_block",
+            false,
+            "if d:\n    if c:\n        f = 1\n    else:\n        f = 2\nuse(f)",
+        ),
+        (
+            "after_loop",
+            false,
+            "for x in c:\n    if x:\n        f = 1\n    else:\n        f = 2\nuse(f)",
+        ),
+        (
+            "no_else",
+            false,
+            "if c:\n    f = 1\nelif d:\n    f = 2\nuse(f)",
+        ),
+        (
+            "elif_misses",
+            false,
+            "if c:\n    f = 1\nelif d:\n    pass\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "loop_in_branch",
+            false,
+            "if c:\n    for x in d:\n        f = 1\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "loop_target",
+            false,
+            "if c:\n    for f in d:\n        pass\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "try_in_branch",
+            false,
+            "if c:\n    try:\n        f = 1\n    except E:\n        pass\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "match_in_branch",
+            false,
+            "if c:\n    match d:\n        case 1:\n            f = 1\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "annotation",
+            false,
+            "if c:\n    f: int\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "short_circuit",
+            false,
+            "if c:\n    d and (f := 1)\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "class_in_branch",
+            false,
+            "if c:\n    class K:\n        f = 1\nelse:\n    f = 2\nuse(f)",
+        ),
+        (
+            "loop_else",
+            false,
+            "for x in c:\n    f = 1\nelse:\n    f = 2\nuse(f)",
+        ),
+    ];
+    let mut files: Vec<(String, String)> = ["lib", "one"]
+        .iter()
+        .map(|name| (format!("{name}.py"), "def f():\n    pass\n".to_owned()))
+        .collect();
+    for (name, _, code) in cases {
+        files.push((
+            format!("{name}.py"),
+            format!("from lib import f\n\n{code}\n"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    let (_scratch, indexed) = index_files(&files);
+    for (name, replaced, _) in cases {
+        let found = indexed.symbols_of(&format!("{name}.py"), "use(f)", "f");
+        // Two targets give no occurrence: none is chosen.
+        let one = found.len() == 1 && found[0] != global("lib/f().");
+        assert_eq!(one, *replaced, "{name}: {found:?}");
+        assert!(one || found.is_empty(), "{name}: {found:?}");
+    }
+}
+
+/// A written type holds for later assignments, so the statement does not replace its binding.
+#[test]
+fn an_annotation_before_an_if_with_else_keeps_its_type() {
+    let text = "\
+class Base:
+    def go(self):
+        pass
+
+
+class One(Base):
+    def go(self):
+        pass
+
+
+class Two(Base):
+    pass
+
+
+def run(c, arg: Base):
+    value: Base
+    if c:
+        value = One()
+        arg = One()
+    else:
+        value = Two()
+        arg = Two()
+    value.go()
+    arg.go()
+";
+    let (_scratch, indexed) = index_files(&[("use.py", text)]);
+    for context in ["value.go()", "arg.go()"] {
+        assert_eq!(
+            indexed.symbols_of("use.py", context, "go"),
+            [global("use/Base#go().")],
+            "{context}"
+        );
+    }
+}
+
+/// What a module and a class give to other code is what the last block of it left.
+#[test]
+fn a_replaced_binding_is_no_member_of_its_module_or_class() {
+    let lib = "def f():\n    pass\n";
+    let both = "from lib import f\n\nif c:\n    def f():\n        pass\nelse:\n    def f():\n        pass\n";
+    let classes = "\
+from lib import f
+
+
+class K:
+    f = f
+    if c:
+        def f(self):
+            pass
+    else:
+        def f(self):
+            pass
+
+
+K().f()
+";
+    let text = "from both import f\n\nf()\n";
+    let (_scratch, indexed) = index_files(&[
+        ("lib.py", lib),
+        ("both.py", both),
+        ("classes.py", classes),
+        ("use.py", text),
+    ]);
+    assert_eq!(
+        indexed.symbols_of("use.py", "f()", "f"),
+        [global("both/f().")]
+    );
+    assert_eq!(
+        indexed.symbols_of("classes.py", "K().f()", "f"),
+        [global("classes/K#f().")]
+    );
+}
+
 /// What the engine does not do yet, or does wrong. Each test states the wanted answer and fails
 /// today, so no task runs this module. `docs/plan.md` lists the gaps ("Review", step 6).
 /// To see them, run `cargo nextest run -p scippy-python --run-ignored only -E 'test(/^open::/)'`.
@@ -2263,127 +2584,6 @@ mod open {
         assert!(is_definition(kept[0]));
         assert_eq!(at("return kept, y", "y")[0].symbol, kept[0].symbol);
         assert_eq!(at("x + total", "total")[0].symbol, global("walrus/total."));
-    }
-
-    #[test]
-    #[ignore = "open: a name that both branches bind still sees the binding before the `if`"]
-    fn an_if_with_else_hides_the_binding_before_it() {
-        let lib = "def f():\n    return 0\n\n\ndef g():\n    return 0\n";
-        let text = "\
-    from lib import f, g
-
-    if cond:
-        def f():
-            return 1
-    else:
-        def f():
-            return 2
-
-    value = f()
-
-    if cond:
-        def g():
-            return 1
-
-    other = g()
-    ";
-        let (_scratch, indexed) = index_files(&[("lib.py", lib), ("use.py", text)]);
-        // Both branches define `f`, so the import of `f` is not reachable after the statement.
-        assert_eq!(
-            indexed.symbols_of("use.py", "value = f()", "f"),
-            [global("use/f().")]
-        );
-        // An `elif` chain with an `else`, and a branch that nests a loop with an `if`.
-        // Every path through the statement binds the name.
-        let more = "\
-    from lib import f, g
-
-    if cond:
-        def f():
-            return 1
-    elif other:
-        def f():
-            return 2
-    else:
-        def f():
-            return 3
-
-    chain = f()
-
-    if cond:
-        def g():
-            return 1
-    else:
-        for item in items:
-            if item:
-                def g():
-                    return 2
-        def g():
-            return 3
-
-    nested = g()
-    ";
-        let (_more_scratch, more_indexed) = index_files(&[("lib.py", lib), ("use.py", more)]);
-        assert_eq!(
-            more_indexed.symbols_of("use.py", "chain = f()", "f"),
-            [global("use/f().")]
-        );
-        assert_eq!(
-            more_indexed.symbols_of("use.py", "nested = g()", "g"),
-            [global("use/g().")]
-        );
-        // One branch only: the import stays reachable. The reference has two targets and none is
-        // chosen.
-        assert!(indexed.find("use.py", "other = g()", "g").is_empty());
-        assert_eq!(indexed.report.references_ambiguous, 1);
-    }
-
-    #[test]
-    #[ignore = "open: a name that both branches bind still sees the binding before the `if`"]
-    fn a_nested_function_and_a_trailing_comment_do_not_drop_a_path_at_a_join() {
-        let lib = "def f():\n    return 0\n";
-        let text = "\
-    from lib import f
-
-
-    def outer():
-        def inner():
-            return 1
-        # a comment after the nested function
-
-
-    if cond:
-        def f():
-            return 1
-        # a comment in the branch
-    else:
-        def f():
-            return 2
-    # a comment after the join
-
-    value = f()
-
-
-    def run(cond):
-        if cond:
-            def helper():
-                return 1
-            # a comment after the nested function
-        else:
-            def helper():
-                return 2
-        # a comment after the join
-        return helper()
-    ";
-        let (_scratch, indexed) = index_files(&[("lib.py", lib), ("use.py", text)]);
-        assert_eq!(
-            indexed.symbols_of("use.py", "value = f()", "f"),
-            [global("use/f().")]
-        );
-        let helper = indexed.symbols_of("use.py", "return helper()", "helper");
-        assert_eq!(helper.len(), 1, "{helper:?}");
-        assert!(helper[0].starts_with("local "), "{helper:?}");
-        assert_eq!(indexed.report.references_ambiguous, 0);
     }
 
     #[test]

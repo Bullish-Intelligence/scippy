@@ -138,6 +138,10 @@ impl<'a> Collector<'a> {
             Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
+            Rule::Choice { whole, branch } => {
+                self.drafts.branches.push((m.one(*whole), m.one(*branch)))
+            }
+            Rule::Maybe(slot) => self.drafts.maybe.push(m.one(*slot)),
             Rule::Binds(r) => self.binds(r, m, text),
             Rule::NoReceiver(slot) => self.drafts.not_receivers.push(m.one(*slot)),
             Rule::Embedded(slot) => self.embedded.push(m.one(*slot)),

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
-use crate::binding_order::order_bindings;
+use crate::binding_order::{hide_replaced, order_bindings};
 use crate::exports::export_list;
 use crate::facts::{
     ANY, BaseSite, Binding, Decl, Def, Expr, Extension, FIELDS, FileFacts, Glob, Import, Index,
@@ -39,6 +39,10 @@ pub struct Drafts {
     pub globs: Vec<Glob>,
     /// Loops: their code can run again.
     pub loops: Vec<Span>,
+    /// The branches of the statements that run exactly one branch: the statement and the branch.
+    pub branches: Vec<(Span, Span)>,
+    /// Code that can bind nothing.
+    pub maybe: Vec<Span>,
     /// A declaration with decorators: the span of the declaration, and the span with the decorators.
     pub decorated: Vec<(Span, Span)>,
     /// Code in these spans runs later than its place in the text says.
@@ -156,6 +160,7 @@ fn assemble_parts(
     defs.extend(members);
     defs.sort_by_key(|d| (d.name_span, d.kind().map(|k| k.code())));
     order_bindings(&scopes, &mut defs, &drafts.loops);
+    hide_replaced(&scopes, &mut defs, &drafts.branches, &drafts.maybe);
     summarize(&mut defs, &drafts.decorated);
     if let Some(tree) = tree {
         digest(tree, text, &mut defs);
@@ -380,6 +385,7 @@ fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) 
         namespace,
         public: false,
         reach,
+        hidden: Vec::new(),
         binding: Binding::Declared(Decl {
             kind: d.kind,
             body: d.body,
@@ -454,6 +460,7 @@ fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
         namespace: ANY,
         public: false,
         reach: whole_scope(scopes, scope),
+        hidden: Vec::new(),
         binding: Binding::Imported(Import {
             module: draft.module.clone(),
             item: draft.item.map(|s| slice(text, s).to_owned()),
@@ -482,6 +489,7 @@ fn module_file(scopes: &Scopes, text: &str, name: Span, path: &Option<String>) -
         namespace: TYPES,
         public: false,
         reach: whole_scope(scopes, scope),
+        hidden: Vec::new(),
         binding: Binding::ModuleFile { path: path.clone() },
     }
 }

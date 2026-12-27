@@ -140,6 +140,7 @@ impl Resolver<'_> {
                 let def = facts.def(*l);
                 def.scope == ScopeId::ROOT
                     && !matches!(def.reach, Reach::Member)
+                    && def.lasts(facts.scope(ScopeId::ROOT))
                     && (*namespace == 2 || def.namespace == 2 || def.namespace == *namespace)
             })
             .collect();
