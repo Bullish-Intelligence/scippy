@@ -268,13 +268,11 @@ impl ProjectModel for DataModel {
 }
 
 /// The declaration that `declaration` binds again, or itself. The siblings are the other
-/// declarations of its container. The list is empty for a language where each is an entity.
+/// declarations of its name in its container. The list is empty for a language where each is an
+/// entity.
 fn rebound(declaration: &Scope, scopes: &[Scope], siblings: &[Scope]) -> Scope {
     let in_function = scopes.last().is_some_and(|s| s.kind == DeclKind::Function);
-    let first = |kinds: &[DeclKind]| {
-        let mut same = siblings.iter().filter(|s| s.name == declaration.name);
-        same.find(|s| kinds.contains(&s.kind))
-    };
+    let first = |kinds: &[DeclKind]| siblings.iter().find(|s| kinds.contains(&s.kind));
     let member = [DeclKind::Class, DeclKind::Function];
     let earlier = match declaration.kind {
         DeclKind::Variable if in_function => {

@@ -335,7 +335,8 @@ func use(t T) {
     linked(TABLE, code, |facts| {
         let file = facts.inventory().ids().next().expect("one file");
         let methods = facts.declarations(file).filter(|d| d.name == "String");
-        let bound: Vec<Option<u32>> = methods.map(|d| facts.local_binding(d.id)).collect();
+        let bindings = facts.local_bindings(file);
+        let bound: Vec<Option<&u32>> = methods.map(|d| bindings.get(&d.id)).collect();
         assert_eq!(bound, [None, None]);
     });
 }
@@ -502,7 +503,8 @@ func use(p int) {
         linked(table, code, |facts| {
             let file = facts.inventory().ids().next().expect("one file");
             let all = facts.declarations(file);
-            let local: Vec<bool> = all.map(|d| facts.local_binding(d.id).is_some()).collect();
+            let bound = facts.local_bindings(file);
+            let local: Vec<bool> = all.map(|d| bound.contains_key(&d.id)).collect();
             local
         })
     };

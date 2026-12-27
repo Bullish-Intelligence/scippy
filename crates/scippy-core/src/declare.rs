@@ -137,13 +137,30 @@ fn scope_of(declaration: &PackDeclaration) -> Scope {
     }
 }
 
-/// The holders of a declaration, from the outermost to the innermost.
-fn enclosing(all: &[Holder], at: usize, extent: (u32, u32)) -> Vec<&Holder> {
-    let mut out: Vec<&Holder> = all
-        .iter()
-        .filter(|h| h.declaration != Some(at) && h.extent.0 <= extent.0 && extent.1 <= h.extent.1)
-        .collect();
-    out.sort_by_key(|h| (h.extent.0, Reverse(h.extent.1)));
+/// The holders of each declaration, from the outermost to the innermost. Holders of one extent
+/// keep their order in `all`.
+///
+/// One pass over the declarations and the holders, both sorted by start. `open` has the holders
+/// that started and have not ended, so only they are looked at. It does not need the extents to
+/// nest.
+fn enclosing<'h>(all: &'h [Holder], declarations: &[PackDeclaration]) -> Vec<Vec<&'h Holder>> {
+    let mut holders: Vec<&Holder> = all.iter().collect();
+    holders.sort_by_key(|h| (h.extent.0, Reverse(h.extent.1)));
+    let mut holders = holders.into_iter().peekable();
+    let mut order: Vec<usize> = (0..declarations.len()).collect();
+    order.sort_by_key(|&i| declarations[i].whole.0);
+    let mut open: Vec<&Holder> = Vec::new();
+    let mut out = vec![Vec::new(); declarations.len()];
+    for at in order {
+        let (start, end) = declarations[at].whole;
+        while let Some(holder) = holders.next_if(|h| h.extent.0 <= start) {
+            open.push(holder);
+        }
+        // A holder that ends before this start holds no later declaration.
+        open.retain(|h| h.extent.1 >= start);
+        let holds = |h: &&Holder| end <= h.extent.1 && h.declaration != Some(at);
+        out[at] = open.iter().copied().filter(holds).collect();
+    }
     out
 }
 
@@ -154,10 +171,8 @@ fn scopes_of(holders: &[&Holder]) -> Vec<Scope> {
 /// The scopes of the types that declarations outside their type belong to.
 struct Owners<'d> {
     documents: &'d [PackDocument],
-    /// The holders of each document that has a type, made once.
-    holders: HashMap<usize, Vec<Holder>>,
-    /// By document and declaration: the scopes around the type, and the type.
-    found: HashMap<(usize, usize), Vec<Scope>>,
+    /// The scopes around each declaration of a document that has a type, made once.
+    around: HashMap<usize, Vec<Vec<Scope>>>,
 }
 
 impl Owners<'_> {
@@ -171,16 +186,15 @@ impl Owners<'_> {
                 }];
             }
         };
-        let documents = self.documents;
-        let found = self.found.entry((document, at)).or_insert_with(|| {
-            let holders = self.holders.entry(document);
-            let all = holders.or_insert_with(|| holders_of(&documents[document]));
-            let class = &documents[document].declarations[at];
-            let mut scopes = scopes_of(&enclosing(all, at, class.whole));
-            scopes.push(scope_of(class));
-            scopes
+        let declarations = &self.documents[document].declarations;
+        let around = self.around.entry(document).or_insert_with(|| {
+            let all = holders_of(&self.documents[document]);
+            let around = enclosing(&all, declarations);
+            around.iter().map(|holders| scopes_of(holders)).collect()
         });
-        found.clone()
+        let mut scopes = around[at].clone();
+        scopes.push(scope_of(&declarations[at]));
+        scopes
     }
 
     /// The scopes of the declaration `at`, from the outermost to the innermost. `around` holds
@@ -259,18 +273,18 @@ impl Declarer<'_> {
             None => None,
         };
 
-        let around: Vec<Vec<&Holder>> = document
-            .declarations
-            .iter()
-            .enumerate()
-            .map(|(i, d)| enclosing(&all, i, d.whole))
-            .collect();
-        // The declarations that each container holds directly, by the extent of the container.
-        let mut held: HashMap<Option<(u32, u32)>, Vec<Scope>> = HashMap::new();
+        let around = enclosing(&all, &document.declarations);
+        // The declarations that each container holds directly, by the extent of the container
+        // and the name. Each kind of a name once: that is all that a model can tell apart.
+        let mut held: Held = HashMap::new();
         if self.model.reads_siblings() {
             for (d, around) in document.declarations.iter().zip(&around) {
                 let holder = innermost(around.iter().copied()).map(|h| h.extent);
-                held.entry(holder).or_default().push(scope_of(d));
+                let named = held.entry((holder, &d.name)).or_default();
+                let scope = scope_of(d);
+                if !named.contains(&scope) {
+                    named.push(scope);
+                }
             }
         }
 
@@ -279,8 +293,7 @@ impl Declarer<'_> {
         let mut methods = Vec::new();
         let mut owners = Owners {
             documents,
-            holders: HashMap::new(),
-            found: HashMap::new(),
+            around: HashMap::new(),
         };
         let identities =
             document
@@ -511,10 +524,14 @@ fn add(drafts: &mut Vec<Draft>, by_symbol: &mut HashMap<SymbolId, usize>, new: D
     EntityId(at as u32)
 }
 
-/// The declarations next to `d`. A field belongs to its class, so its siblings are the members of
-/// the class: a field can share the symbol of a method or a property of the same name.
+/// The declarations of each container, by name.
+type Held<'d> = HashMap<(Option<(u32, u32)>, &'d str), Vec<Scope>>;
+
+/// The declarations next to `d` that have its name. A field belongs to its class, so its siblings
+/// are the members of the class: a field can share the symbol of a method or a property of the same
+/// name.
 fn siblings(
-    held: &HashMap<Option<(u32, u32)>, Vec<Scope>>,
+    held: &Held<'_>,
     d: &PackDeclaration,
     declaration: &Scope,
     around: &[&Holder],
@@ -526,7 +543,7 @@ fn siblings(
     let holder = innermost(classes)
         .or_else(|| innermost(around.iter().copied()))
         .map(|h| h.extent);
-    let beside = held.get(&holder).into_iter().flatten();
+    let beside = held.get(&(holder, d.name.as_str())).into_iter().flatten();
     beside.filter(|s| *s != declaration).cloned().collect()
 }
 
@@ -664,6 +681,54 @@ mod tests {
         }
     }
 
+    /// The holders of one declaration by a scan of all holders. It defines the rule of
+    /// [`enclosing`].
+    fn enclosing_by_scan(all: &[Holder], at: usize, extent: (u32, u32)) -> Vec<&Holder> {
+        let mut out: Vec<&Holder> = all
+            .iter()
+            .filter(|h| {
+                h.declaration != Some(at) && h.extent.0 <= extent.0 && extent.1 <= h.extent.1
+            })
+            .collect();
+        out.sort_by_key(|h| (h.extent.0, Reverse(h.extent.1)));
+        out
+    }
+
+    #[test]
+    fn the_holders_of_the_sweep_are_those_of_the_scan() {
+        // Short extents over a few places, so that equal, empty, and crossing ones are common.
+        let mut seed = 7_u64;
+        let mut next = |limit: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((seed >> 33) % limit) as u32
+        };
+        let kinds = [DeclKind::Class, DeclKind::Function, DeclKind::Variable];
+        for round in 0..2000 {
+            let mut extent = || {
+                let start = next(12);
+                (start, start + next(8))
+            };
+            let mut document = document(
+                (0..round % 13)
+                    .map(|i| declaration(kinds[i % 3], &format!("d{i}"), extent()))
+                    .collect(),
+            );
+            document.scopes = (0..round % 3).map(|_| extent()).collect();
+            document.named_scopes = (0..round % 4)
+                .map(|i| (extent(), format!("n{i}")))
+                .collect();
+            let all = holders_of(&document);
+            let swept = enclosing(&all, &document.declarations);
+            let names = |holders: &[&Holder]| -> Vec<String> {
+                holders.iter().map(|h| h.scope.name.clone()).collect()
+            };
+            for (at, d) in document.declarations.iter().enumerate() {
+                let scan = enclosing_by_scan(&all, at, d.whole);
+                assert_eq!(names(&swept[at]), names(&scan), "round {round}, {at}");
+            }
+        }
+    }
+
     /// A model that says what it sees: the scopes, the declaration, and the siblings.
     struct Talking {
         reads: bool,
@@ -752,11 +817,16 @@ mod tests {
 
     #[test]
     fn a_model_that_ignores_the_siblings_gets_none_and_the_symbols_do_not_change() {
-        let names = ["a", "b", "c", "a2"];
-        let one = |(n, name): (usize, &&str)| {
-            declaration(DeclKind::Section, name, (n as u32 * 10, n as u32 * 10 + 5))
+        let kinds = [
+            DeclKind::Section,
+            DeclKind::Variable,
+            DeclKind::Class,
+            DeclKind::Function,
+        ];
+        let one = |(n, kind): (usize, &DeclKind)| {
+            declaration(*kind, "a", (n as u32 * 10, n as u32 * 10 + 5))
         };
-        let document = document(names.iter().enumerate().map(one).collect());
+        let document = document(kinds.iter().enumerate().map(one).collect());
         let (with, seen) = declare(&document, true);
         assert!(seen.iter().all(|(_, siblings)| siblings.len() == 3));
         let (without, seen) = declare(&document, false);

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use scippy_model::{DeclKind, InputLoss, LossReason, ReferenceKind, Role};
 
-use crate::facts::RefKind;
+use crate::facts::{Def, Reach, RefKind, ScopeId};
 use crate::inventory::{FileId, Inventory};
 use crate::outcome::{DefId, Linked};
 use crate::parsed::{ParsedFile, ParsedFiles};
@@ -314,35 +314,42 @@ impl<'a> LinkedFacts<'a> {
         extensions.chain(variants).collect()
     }
 
-    /// The local binding that the declaration belongs to, in a pack where a name that two places
-    /// bind is not one entity (no `symbols.rebinding`): the place of its first site. A name that
-    /// a later one of the same scope hides is another binding.
-    /// `None` for a declaration that code outside the function can name.
-    pub fn local_binding(&self, id: DefId) -> Option<u32> {
+    /// The local binding that each declaration of a file belongs to, in a pack where a name that
+    /// two places bind is not one entity (no `symbols.rebinding`): the place of its first site. A
+    /// name that a later one of the same scope hides is another binding. A declaration that code
+    /// outside the function can name has none.
+    pub fn local_bindings(&self, file: FileId) -> HashMap<DefId, u32> {
         if self.inventory().pack().symbols.rebinding {
-            return None;
+            return HashMap::new();
         }
-        let facts = self.file(id.file).facts();
-        let def = facts.def(id.local);
-        let in_function = facts
-            .scope_chain(def.scope)
-            .any(|s| facts.scope(s).hides_locals || facts.scope(s).deferred);
-        // Nothing can name a member of a type without a name from outside its file.
-        let of_unnamed = facts.scope_chain(def.scope).any(|s| {
-            let class = facts.index.by_extent.get(&facts.scope(s).span);
-            class.is_some_and(|c| facts.def(*c).decl().is_some_and(|d| d.unnamed))
-        });
-        if !def.is_local() && !in_function && !of_unnamed {
-            return None;
+        let facts = self.file(file).facts();
+        fn group(def: &Def) -> (&str, ScopeId, u8, Reach) {
+            (&def.name, def.scope, def.namespace, def.reach)
         }
-        let same = |other: &&crate::facts::Def| {
-            other.scope == def.scope
-                && other.namespace == def.namespace
-                && other.reach == def.reach
-                && other.decl().is_some()
+        let declared = || {
+            let all = facts.def_ids().map(|local| (local, facts.def(local)));
+            all.filter(|(_, def)| def.decl().is_some())
         };
-        let sites = facts.defs_named(&def.name).iter().map(|l| facts.def(*l));
-        sites.filter(same).map(|d| d.name_span.start).min()
+        let mut first = HashMap::new();
+        for (_, def) in declared() {
+            let site = first.entry(group(def)).or_insert(def.name_span.start);
+            *site = def.name_span.start.min(*site);
+        }
+        // Nothing can name a member of a type without a name from outside its file.
+        let unnamed = |scope: ScopeId| {
+            let class = facts.index.by_extent.get(&facts.scope(scope).span);
+            class.is_some_and(|c| facts.def(*c).decl().is_some_and(|d| d.unnamed))
+        };
+        let enclosed = |def: &Def| {
+            facts.scope_chain(def.scope).any(|s| {
+                let scope = facts.scope(s);
+                scope.hides_locals || scope.deferred || unnamed(s)
+            })
+        };
+        declared()
+            .filter(|(_, def)| def.is_local() || enclosed(def))
+            .map(|(local, def)| (DefId { file, local }, first[&group(def)]))
+            .collect()
     }
 
     /// The declaration with this id. An import has none.

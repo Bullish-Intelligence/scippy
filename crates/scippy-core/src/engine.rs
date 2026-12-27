@@ -143,6 +143,7 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
                 apart: (!unit.main).then(|| unit.name.map_or_else(file, str::to_owned)),
             }
         });
+        let local = linked.local_bindings(id);
         document.declarations = linked
             .declarations(id)
             .map(|d| PackDeclaration {
@@ -165,7 +166,7 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
                         Some(Owner::Declared(documents[&o.file()], at))
                     })
                     .or_else(|| d.member_of.map(|name| Owner::Written(name.to_owned()))),
-                local: linked.local_binding(d.id),
+                local: local.get(&d.id).copied(),
             })
             .collect();
         document.scopes = linked.nameless_scopes(id).into_iter().map(span).collect();

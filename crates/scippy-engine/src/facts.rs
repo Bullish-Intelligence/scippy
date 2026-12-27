@@ -113,7 +113,7 @@ impl Scopes {
 }
 
 /// Where code can see a name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reach {
     /// Code inside `visible` sees the name. The pack gave the range when `explicit` is true, so
     /// a scope that hides its names from its children does not apply. In a scope that runs in

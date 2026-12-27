@@ -106,9 +106,10 @@ pub trait ProjectModel: Send + Sync {
     /// Assign an identity to a declaration.
     ///
     /// `scopes` lists the enclosing declarations from the outermost to the innermost.
-    /// `siblings` lists the other declarations that the same innermost container holds
-    /// directly, in source order. A language can let a later binding share the entity of an
-    /// earlier one, for example a variable that rebinds a parameter.
+    /// `siblings` lists the other declarations of the same name that the same innermost
+    /// container holds directly, each kind once, in source order. A language can let a later
+    /// binding share the entity of an earlier one, for example a variable that rebinds a
+    /// parameter.
     fn identity(
         &self,
         document: &PackDocument,
@@ -119,8 +120,7 @@ pub trait ProjectModel: Send + Sync {
 
     /// Say whether [`ProjectModel::identity`] reads `siblings`.
     ///
-    /// The core builds the list of siblings for each declaration, and a document with many
-    /// declarations in one container makes that list quadratic. A language that ignores
+    /// The core builds the list of siblings for each declaration. A language that ignores
     /// `siblings` returns `false`, and `identity` then gets an empty list. The default is `true`.
     fn reads_siblings(&self) -> bool {
         true
