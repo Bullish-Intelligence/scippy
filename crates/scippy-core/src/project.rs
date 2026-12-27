@@ -156,7 +156,7 @@ pub(crate) fn discover(
 }
 
 /// Resolve the output path even when the file does not exist yet.
-fn absolute_output(output: &Path) -> PathBuf {
+pub(crate) fn absolute_output(output: &Path) -> PathBuf {
     if let Ok(path) = fs::canonicalize(output) {
         return path;
     }

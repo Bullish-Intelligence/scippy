@@ -277,7 +277,8 @@ fn states(database: &Path) -> Vec<(String, String, Option<String>)> {
 }
 
 /// A link to a file or a folder that no pack indexes is not missing. Nothing outside the project
-/// counts, and no symbolic link is followed. `check` looks for these paths again.
+/// counts, and no symbolic link is followed: the link itself is such a file. `check` looks for
+/// these paths again.
 #[test]
 fn a_link_to_what_no_pack_indexes_is_not_missing() {
     let dir = tempfile::tempdir().unwrap();
@@ -314,7 +315,7 @@ fn a_link_to_what_no_pack_indexes_is_not_missing() {
         ("[[Gone]]", "missing"),
         ("[h](../../outside.png)", "missing"),
         ("[i](away/in.png)", "missing"),
-        ("[j](alias.pdf)", "missing"),
+        ("[j](alias.pdf)", "unindexed"),
     ];
     let text: String = cases.iter().map(|(link, _)| format!("{link}\n")).collect();
     write(&root, "notes/Links.md", text);
@@ -328,7 +329,7 @@ fn a_link_to_what_no_pack_indexes_is_not_missing() {
         json["value"]["references"]["unresolved_reasons"].clone()
     };
     let reasons = publish();
-    let want = serde_json::json!({"not-indexed": 8, "missing-target": 6, "outside-project": 1});
+    let want = serde_json::json!({"not-indexed": 9, "missing-target": 5, "outside-project": 1});
     assert_eq!(reasons, want);
     let found = states(&database);
     let found: Vec<(&str, &str)> = found.iter().map(|f| (f.0.as_str(), f.1.as_str())).collect();
@@ -344,6 +345,31 @@ fn a_link_to_what_no_pack_indexes_is_not_missing() {
     assert_eq!(check["changed"], serde_json::json!(["img/gone.png"]));
     publish();
     assert_eq!(metalayer(&database, &["check"]).0, Some(0));
+}
+
+/// The first run of a project has no database yet. Its links to the files of the run have the
+/// same state as in every later run, so `check` finds the index fresh.
+#[test]
+fn a_link_to_the_files_of_the_run_does_not_depend_on_an_earlier_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    fs::create_dir_all(root.join(".store")).unwrap();
+    let cases = [
+        "[a](../.store/)",
+        "[b](../.store/layer.sqlite)",
+        "[c](../index.scip)",
+    ];
+    write(&root, "notes/Links.md", cases.join("\n"));
+    let database = root.join(".store/layer.sqlite");
+    let args = ["--metalayer", database.to_str().unwrap()];
+    for _ in 0..2 {
+        let run = index(&root, &root.join("index.scip"), &args);
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        let found = states(&database);
+        let found: Vec<(&str, &str)> = found.iter().map(|f| (f.0.as_str(), f.1.as_str())).collect();
+        assert_eq!(found, cases.map(|link| (link, "unindexed")));
+        assert_eq!(metalayer(&database, &["check"]).0, Some(0));
+    }
 }
 
 /// Reference links and percent codes lead where the inline link leads.
@@ -396,7 +422,7 @@ fn reference_links_and_percent_codes_reach_their_targets() {
 /// A tag in the text and a tag in the front matter are one symbol.
 #[test]
 fn an_inline_tag_is_the_tag_of_the_front_matter() {
-    let found = links("---\ntags: [area/sub]\n---\n# T #area/sub\ntext #area/sub `#no`\n");
+    let found = links("---\ntags: [\"#area/sub\"]\n---\n# T #area/sub\ntext #area/sub `#no`\n");
     let tag = "scippy notes workspace . tags/`area/sub`.";
     let lines: Vec<(i32, &str)> = found.iter().map(|(l, f)| (*l, f.0.as_str())).collect();
     assert_eq!(lines, [(1, tag), (3, tag), (4, tag)]);

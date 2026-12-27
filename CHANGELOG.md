@@ -40,7 +40,7 @@ This release reads no database of an older version. The next `scippy index` rebu
 - Notes: a `#tag` or `#area/sub` in the text of a note is the same tag as in the front matter.
 - Notes: the reference links `[text][label]`, `[label][]` and `[label]` lead where the inline link leads.
 - Notes: percent encoded bytes in the path and the place of a Markdown link are decoded.
-- A link to a file or a folder that no pack indexes, such as an image, has the state `unindexed` and the reason `not-indexed`, not `missing`. `metalayer check` reports such a path when it goes away, and a path of a link that appears.
+- A link to a file or a folder that no pack indexes, such as an image, has the state `unindexed` and the reason `not-indexed`, not `missing`. Such a state depends on the files on the machine, also on git-ignored ones. `metalayer check` reports such a path when it goes away, and a file that appears at a path that a link names beside the note or from the root. It does not search by name, so it misses a file that appears elsewhere for a wikilink, and a `.md` file for a link without the extension.
 - For packs: a `[modules]` table turns on lookup in a tree of modules, and `(#adjacent? @a @b)` in a query keeps a match only when nothing but whitespace stands between two captures.
 - The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. The store keeps an annotation on its code or note through edits, moves and renames, and leaves it for review when it is not sure. `Indexed::publish` binds and writes a run.
 

@@ -25,6 +25,8 @@ use crate::stagelog::StageLog;
 pub struct IndexRequest {
     pub root: PathBuf,
     pub output: PathBuf,
+    /// The database files that the run writes after the analysis.
+    pub databases: Vec<PathBuf>,
     pub limits: InputLimits,
     /// Take the input limits from the packs. When this is set, each pack has the limits that it
     /// suggests, with these overrides on top. The field `limits` then does not apply.
@@ -46,6 +48,7 @@ impl IndexRequest {
         Self {
             root: root.into(),
             output: output.into(),
+            databases: Vec::new(),
             limits: InputLimits::default(),
             limit_overrides: None,
             package_name: None,
@@ -289,7 +292,10 @@ pub fn analyze(workspace: &PreparedWorkspace<'_>) -> Result<AnalysisResult, Scip
         ..
     } = run;
     let mark = stages.start();
-    facts.resolve(&found.root, &found.all_files);
+    let written = [&request.output].into_iter();
+    let written = written.chain(&request.databases).chain(&request.trace);
+    let written: Vec<PathBuf> = written.map(|p| project::absolute_output(p)).collect();
+    facts.resolve(&found.root, &found.all_files, &written);
     report.diagnostics.append(&mut facts.diagnostics);
     stages.add("resolve", mark);
     let mark = stages.start();

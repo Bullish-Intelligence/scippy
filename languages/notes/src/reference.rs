@@ -25,6 +25,8 @@ impl Definitions {
         // The line before is text of a paragraph, which a definition cannot interrupt.
         let mut paragraph = false;
         let mut quotes = 0;
+        // That paragraph started in a list item.
+        let mut in_item = false;
         for line in text[body..].split_inclusive('\n') {
             let start = offset;
             offset += line.len();
@@ -39,6 +41,12 @@ impl Definitions {
             let marker = list_marker(inner);
             let depth = line[..line.len() - inner.len()].matches('>').count();
             let starts_block = !paragraph || depth > quotes || marker.is_some();
+            // A lazy line, with less indent or fewer quote marks, underlines no heading.
+            let lazy = depth < quotes || (in_item && !inner.starts_with([' ', '\t']));
+            let rule = is_rule(inner, paragraph && !lazy);
+            if starts_block {
+                in_item = marker.is_some();
+            }
             quotes = depth;
             let mut content = inner.trim_start();
             if let Some(marker) = marker {
@@ -57,10 +65,11 @@ impl Definitions {
                 continue;
             }
             let trimmed = content.trim();
-            let heading = trimmed.starts_with('#')
-                && trimmed.trim_start_matches('#').starts_with([' ', '\t']);
+            let rest = trimmed.trim_start_matches('#');
+            let heading = (1..=6).contains(&(trimmed.len() - rest.len()))
+                && (rest.is_empty() || rest.starts_with([' ', '\t']));
             // A comment on lines of its own ends where it closes.
-            paragraph = !(trimmed.is_empty() || heading || trimmed.ends_with("-->"));
+            paragraph = !(trimmed.is_empty() || heading || rule || trimmed.ends_with("-->"));
         }
         found
     }
@@ -68,6 +77,22 @@ impl Definitions {
     fn get(&self, label: &str) -> Option<&Option<(String, LinkPlace)>> {
         self.targets.get(&normal_label(label))
     }
+}
+
+/// Say whether a line is a thematic break, or the underline of a heading below a paragraph. No
+/// paragraph goes on after it.
+fn is_rule(line: &str, paragraph: bool) -> bool {
+    let text = line.trim_start_matches(' ');
+    if line.len() - text.len() > 3 {
+        return false;
+    }
+    let text = text.trim_end();
+    let only = |mark: char| !text.is_empty() && text.chars().all(|c| c == mark);
+    let broken = ['-', '*', '_'].into_iter().any(|mark| {
+        let marks = text.chars().filter(|c| *c == mark).count();
+        marks >= 3 && text.chars().all(|c| c == mark || c == ' ' || c == '\t')
+    });
+    broken || (paragraph && (only('=') || only('-')))
 }
 
 /// A label as CommonMark matches it: case folded, and each run of white space is one space.
@@ -78,7 +103,7 @@ fn normal_label(label: &str) -> String {
 }
 
 /// Say whether a line between the first and the last is empty, below its quote marks.
-fn holds_empty_line(text: &str) -> bool {
+pub(crate) fn holds_empty_line(text: &str) -> bool {
     let mut lines = text.split('\n').skip(1).peekable();
     while let Some(line) = lines.next() {
         if lines.peek().is_some() && unquoted(line).trim().is_empty() {
@@ -247,6 +272,40 @@ mod tests {
         assert_eq!(to("[x]\n\n- [x]: a.md\n"), [a("[x]")]);
         assert_eq!(to("# T\n[x]: a.md\n[y]: a.md\n\n[y]"), [a("[y]")]);
         assert_eq!(to("<!-- refs -->\n[x]: a.md\n\n[x]"), [a("[x]")]);
+    }
+
+    #[test]
+    fn a_definition_follows_a_line_that_ends_a_paragraph() {
+        for before in [
+            "---",
+            "text\n***",
+            "_ _ _",
+            "- - -",
+            "Title\n===",
+            "Title\n-",
+            "> Title\n> ===",
+            "- Title\n  ===",
+            "#",
+            "## Title",
+            "```\ncode\n```",
+            "> # Title",
+        ] {
+            let text = format!("[x]\n\n{before}\n[x]: a.md");
+            assert_eq!(to(&text), [a("[x]")], "{before}");
+        }
+        // Text of a paragraph, also as a lazy line below a quote or a list item.
+        for before in [
+            "===",
+            "text\n**",
+            "text\n    ---",
+            "> text\n===",
+            "- text\n===",
+            "####### text",
+            "- text",
+        ] {
+            let text = format!("[x]\n\n{before}\n[x]: a.md");
+            assert_eq!(to(&text), [], "{before}");
+        }
     }
 
     #[test]

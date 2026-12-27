@@ -47,7 +47,15 @@ pub fn index_and_publish(
 ) -> Result<IndexRun, IndexFailure> {
     let mut stages = StageLog::new();
     let mark = stages.start();
-    let indexed = Indexed::new(request, packs)?;
+    // The analysis needs every file that the run writes: links to them must not depend on
+    // whether an earlier run left them there.
+    let mut analyzed = request.clone();
+    analyzed.databases = databases
+        .iter()
+        .flat_map(|d| [&d.facts].into_iter().chain(&d.identity))
+        .cloned()
+        .collect();
+    let indexed = Indexed::new(&analyzed, packs)?;
     stages.add("analyze", mark);
     let strict_scope = strictness
         .check(indexed.snapshot())

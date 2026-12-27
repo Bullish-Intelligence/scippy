@@ -928,6 +928,7 @@ dependencies = [
 name = "scippy-notes"
 version = "0.7.0"
 dependencies = [
+ "regex",
  "scippy-core",
  "scippy-model",
 ]

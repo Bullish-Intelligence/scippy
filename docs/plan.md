@@ -529,8 +529,10 @@ format of each database and no code for an older one.
 - **Missing in Notes**: a configurable id key. Nested ignore files and `!` lines are not read. A link to
   a file or a folder that no pack indexes has the state `unindexed` and the reason `not-indexed`. A link
   with the state `missing` and the reason `outside-project` leaves the project: it has no state of its own.
-- Open: `check` does not see a `.md` file that appears for a link written without the extension, or for a
-  wikilink by name, unless `--discover` is given. Tags differ by case, unlike in Obsidian.
+- Open: `check` looks again at the paths that links named, and searches no names. It does not see a `.md`
+  file that appears for a link written without the extension (`--discover` lists it as new), or a file that
+  appears in another folder for a wikilink by name. Tags differ by case, unlike in Obsidian.
+- The state `unindexed` depends on the files on the machine, also on git-ignored ones.
 - Fixed: a Markdown file that is a symbolic link gave the exit code 3. Projects often link `CLAUDE.md` to
   `AGENTS.md`. `input_complete` stays false for it.
 - The stage `identities` of the Notes pack takes 16 s for 4,622 notes, more than any other stage of the

@@ -297,6 +297,10 @@ fn front_matter(text: &str) -> Front {
         }
     }
     front.aliases.retain(|a| !a.is_empty());
+    // `#tag` and `tag` are one tag, as in the text.
+    for tag in &mut front.tags {
+        *tag = tag.trim_start_matches('#').to_owned();
+    }
     front.tags.retain(|t| !t.is_empty());
     // `loci: { id: "x" }` on one line.
     if front.id.is_none() {

@@ -13,15 +13,18 @@
 //! only it names something.
 //!
 //! A path can name a file or a folder that no pack indexes, such as an image. Such a target is
-//! not missing: it is [`LinkTarget::Unindexed`]. No symbolic link is followed to find it, and
-//! nothing outside the root is looked at. The answer depends on the disk, so each path that was
-//! looked for is kept as a [`PathProbe`].
+//! not missing: it is [`LinkTarget::Unindexed`], also when it is a symbolic link. No link is
+//! followed to find it, and nothing outside the root is looked at. The answer depends on the
+//! disk, so each path that was looked for is kept as a [`PathProbe`].
+//!
+//! The files that the run writes, and the folders that hold them, are taken to exist. A look for
+//! them would give another answer in the first run than in the next one.
 //!
 //! A path in plain text counts from the folder of the note, and then from each folder above it.
 //! No name search: notes often name files of other projects.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use scippy_model::{DeclKind, Entity, EntityId, LineIndex, OutlineRecord, PathProbe, Site};
 
@@ -467,6 +470,9 @@ pub(crate) struct Links<'a> {
     root: &'a Path,
     /// The files that no document holds, by their name.
     others: HashMap<&'a str, BTreeSet<&'a str>>,
+    /// The files that the run writes below the root, and the folders above them. `true` marks a
+    /// folder.
+    written: HashMap<String, bool>,
     /// The paths that were looked for, and whether an entry stood there.
     probes: BTreeMap<String, bool>,
 }
@@ -481,19 +487,30 @@ pub(crate) struct LinkedDocument<'a> {
 }
 
 impl<'a> Links<'a> {
-    /// `files` lists every file of the project.
+    /// `files` lists every file of the project, and `written` the files that the run writes, by
+    /// their full paths.
     pub fn new(
         root: &'a Path,
         files: &'a [ProjectFile],
+        written: &[PathBuf],
         entities: &'a [Entity],
         documents: &[LinkedDocument<'a>],
     ) -> Self {
         let named = documents.iter().map(|d| (d.path, d.names));
         let directory = Directory::new(root, named);
         let mut others: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        let mut own = HashMap::new();
+        for file in written.iter().filter_map(|p| p.strip_prefix(root).ok()) {
+            for (at, path) in file.ancestors().enumerate() {
+                let path = normalize(path);
+                if !path.is_empty() {
+                    own.insert(path, at > 0);
+                }
+            }
+        }
         for file in files {
             let path = file.path.as_str();
-            if !directory.by_path.contains_key(path) {
+            if !directory.by_path.contains_key(path) && !own.contains_key(path) {
                 let name = path.rsplit('/').next().unwrap_or(path);
                 others.entry(name).or_default().insert(path);
             }
@@ -502,6 +519,7 @@ impl<'a> Links<'a> {
             directory,
             root,
             others,
+            written: own,
             probes: BTreeMap::new(),
             documents: documents
                 .iter()
@@ -539,16 +557,9 @@ impl<'a> Links<'a> {
         let folder_only = target.ends_with('/');
         let mut found = false;
         for path in self.directory.candidates(from, target) {
-            let entry = PathProbe::entry(self.root, &path);
             // The root itself always exists.
-            let exists = path.is_empty() || entry.is_some();
-            found |= !self.directory.by_path.contains_key(&path)
-                && (path.is_empty()
-                    || entry
-                        .is_some_and(|e| (e.is_dir() && !wiki) || (e.is_file() && !folder_only)));
-            if !path.is_empty() {
-                self.probes.insert(path, exists);
-            }
+            let fits = path.is_empty() || self.looked_for(&path, wiki, folder_only);
+            found |= fits && !self.directory.by_path.contains_key(&path);
         }
         if found || !wiki {
             return found;
@@ -563,6 +574,18 @@ impl<'a> Links<'a> {
             self.probes.insert(path.to_owned(), true);
         }
         first.is_some()
+    }
+
+    /// Say whether a file or a folder of the kind that the link wants stands at a path below
+    /// the root. A symbolic link can be either: nothing follows it to tell.
+    fn looked_for(&mut self, path: &str, wiki: bool, folder_only: bool) -> bool {
+        let fits = |folder: bool| if folder { !wiki } else { !folder_only };
+        if let Some(folder) = self.written.get(path) {
+            return fits(*folder);
+        }
+        let entry = PathProbe::entry(self.root, path);
+        self.probes.insert(path.to_owned(), entry.is_some());
+        entry.is_some_and(|e| e.is_symlink() || fits(e.is_dir()))
     }
 
     /// The file that a path of a link names.

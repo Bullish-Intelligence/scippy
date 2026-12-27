@@ -37,7 +37,12 @@ file or no declaration of the project is only text, and the result does not list
 
 A tag in the text, such as `#area/sub`, is the same tag as one in the front matter. Reference links
 (`[text][label]`) work, and `%20` and the like are decoded in a path. A link to a file or a folder that
-exists and that no pack indexes, such as an image, has the state `unindexed`, not `missing`.
+exists and that no pack indexes, such as an image, has the state `unindexed`, not `missing`. So has a link
+to a symbolic link, which nothing follows. The state depends on the files that are on the machine, also
+on files that git ignores, such as build output: two machines can give different states for one commit.
+`scippy metalayer check` looks again at the paths that such a link named. It does not search the project
+again, so it misses a note that appears for a link without `.md`, and a file that appears for a wikilink in
+another folder than the note or the root.
 
 ## Check packs
 

@@ -8,5 +8,6 @@ rust-version.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+regex.workspace = true
 scippy-core = { path = "../../crates/scippy-core" }
 scippy-model = { path = "../../crates/scippy-model" }

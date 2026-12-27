@@ -5,7 +5,7 @@
 //! links find their targets among the documents of every pack.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use scippy_model::{
@@ -199,8 +199,8 @@ impl Facts {
     }
 
     /// Resolve the references and the links of every pack. Call it once, after the last pack.
-    /// `files` lists every file of the project.
-    pub fn resolve(&mut self, root: &Path, files: &[ProjectFile]) {
+    /// `files` lists every file of the project, and `written` the files that the run writes.
+    pub fn resolve(&mut self, root: &Path, files: &[ProjectFile], written: &[PathBuf]) {
         let units = std::mem::take(&mut self.units);
         for unit in &units {
             for at in 0..unit.documents.len() {
@@ -217,7 +217,7 @@ impl Facts {
                 link: None,
             }));
         }
-        self.resolve_links(root, files, &units);
+        self.resolve_links(root, files, written, &units);
     }
 
     fn push_reference(
@@ -386,7 +386,13 @@ impl Facts {
         });
     }
 
-    fn resolve_links(&mut self, root: &Path, files: &[ProjectFile], units: &[Unit]) {
+    fn resolve_links(
+        &mut self,
+        root: &Path,
+        files: &[ProjectFile],
+        written: &[PathBuf],
+        units: &[Unit],
+    ) {
         let mut placed: Vec<&Placed> = units.iter().flat_map(|u| &u.documents).collect();
         if placed.iter().all(|p| p.document.links.is_empty()) {
             return;
@@ -403,7 +409,7 @@ impl Facts {
                     names: &p.document.names,
                 })
                 .collect();
-            let mut links = Links::new(root, files, &self.entities, &documents);
+            let mut links = Links::new(root, files, written, &self.entities, &documents);
             for p in &placed {
                 for link in &p.document.links {
                     if let Some(target) = links.target(p.document.path.as_str(), link) {

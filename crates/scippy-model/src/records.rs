@@ -192,17 +192,17 @@ pub struct PathProbe {
 
 impl PathProbe {
     /// The entry at `path` below `root`. It follows no symbolic link, so it never leaves the
-    /// root: a path with a link in it has no entry. `path` has no `.` and no `..`.
+    /// root: the entry of a link is the link, and a path through a link has no entry. `path` has
+    /// no `.` and no `..`.
     pub fn entry(root: &Path, path: &str) -> Option<Metadata> {
         let mut at = root.to_path_buf();
-        let mut found = None;
+        let mut found: Option<Metadata> = None;
         for part in path.split('/').filter(|part| !part.is_empty()) {
-            at.push(part);
-            let entry = std::fs::symlink_metadata(&at).ok()?;
-            if entry.is_symlink() {
+            if found.as_ref().is_some_and(Metadata::is_symlink) {
                 return None;
             }
-            found = Some(entry);
+            at.push(part);
+            found = Some(std::fs::symlink_metadata(&at).ok()?);
         }
         found
     }
