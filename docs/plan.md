@@ -540,10 +540,10 @@ format of each database and no code for an older one.
   `AGENTS.md`. `input_complete` stays false for it.
 - Fixed on 2026-12-27: the symbols of 4,622 notes took 16 s. The parser of `scip` 0.10.0 formats the whole
   symbol as text for each part of it, and each symbol was parsed twice to check it. Now its parts are checked.
-- Fixed in the source of `ast-summary` (commit `9609568` on 0.5.0, pushed, not released or installed): it leaves
+- Fixed in `ast-summary` 0.6.0, released and installed with Scippy 0.8.0 on 2026-12-27: it leaves
   Markdown files out, unless `--notes` is given. Before, a dry run with one Python file and two notes went
-  from 2 to 4 units and from at most 4 to at most 8 requests with the new Scippy. Now it stays at 2 and 4. The
-  installed 0.5.0 still plans pages for notes, so install the new `ast-summary` before the new Scippy.
+  from 2 to 4 units and from at most 4 to at most 8 requests with the new Scippy. Now it stays at 2 and 4.
+  0.6.0 also reads the new symbols of tags, and no longer passes the removed flag `--roots-links-only`.
 - Fixed: the eight cases where the Python engine gave less than the Stack Graphs engine. No test is left in
   a module `open`. In five projects about 7,600 references more have a target, none lost its target, and the
   four that changed were wrong before (`list.extend` reached `Span.extend` in `rich`).
@@ -564,9 +564,8 @@ format of each database and no code for an older one.
 - Fixed: a member of more than four types, or of related classes that each set the attribute, stayed
   `competing` with no occurrence. The engine knows a union, so the limits of the core are gone.
 - Open: an edit of an ignore file does not make the index stale for `metalayer check`.
-- The inventory test of `ast-summary` (`tests/test_fixture.py`, only with `AST_SUMMARY_SCIPPY`) fails with the
-  new Scippy. `pong.pong(n - 1)` and `ping.ping(n)` now resolve to the functions. Both links are right, and
-  the inventory has to change when the new Scippy is installed.
+- Fixed in `ast-summary` 0.6.0: the inventory test (`tests/test_fixture.py`, only with `AST_SUMMARY_SCIPPY`)
+  follows the new Scippy. `pong.pong(n - 1)` and `ping.ping(n)` now resolve to the functions, which is right.
 
 ## Open: units, members and Go
 
