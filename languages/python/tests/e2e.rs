@@ -663,6 +663,76 @@ fn a_keyword_argument_names_a_field_of_a_synthesized_init() {
 }
 
 #[test]
+fn a_keyword_argument_names_a_field_of_a_model_class_or_a_typeddict() {
+    let indexed = shared("synth");
+    let at = |context, word| indexed.symbols_of("use.py", context, word);
+    assert_eq!(at("Model(title", "title"), [global("lib/Model#title.")]);
+    // A model class takes the fields of its model base classes.
+    assert_eq!(
+        at("Grandchild(title", "title"),
+        [global("lib/Model#title.")]
+    );
+    assert_eq!(at("extra=1", "extra"), [global("lib/Child#extra.")]);
+    assert_eq!(at("deep=True", "deep"), [global("lib/Grandchild#deep.")]);
+    // A call of a generic class names the fields of the class.
+    assert_eq!(at("Item[int](value", "value"), [global("lib/Item#value.")]);
+    assert_eq!(at("Opts(quiet", "quiet"), [global("lib/Opts#quiet.")]);
+    assert_eq!(at("MoreOpts(quiet", "quiet"), [global("lib/Opts#quiet.")]);
+    assert_eq!(at("level=1", "level"), [global("lib/MoreOpts#level.")]);
+    // A class that derives from a class that is no model class takes no field.
+    assert!(at("NotModel(own", "own").is_empty());
+}
+
+#[test]
+fn keywords_of_models_read_inherited_fields_aliases_and_collectors() {
+    let lib = "\
+from dataclasses import dataclass
+from typing import Generic, TypeVar
+
+T = TypeVar(\"T\")
+
+
+@dataclass
+class Base:
+    size: int
+
+
+class Derived(Base):
+    pass
+
+
+@dataclass
+class Box(Generic[T]):
+    value: T
+
+    def get(self) -> int:
+        return 1
+
+
+class Collects:
+    other: int
+
+    def __init__(self, **kwargs):
+        pass
+";
+    let text = "\
+from lib import Box, Collects, Derived as Alias
+
+
+Alias(size=1)
+Box[int](value=1).get()
+Collects(other=1)
+";
+    let (_scratch, indexed) = index_files(&[("lib.py", lib), ("use.py", text)]);
+    let at = |context, word| indexed.symbols_of("use.py", context, word);
+    assert_eq!(at("Alias(size", "size"), [global("lib/Base#size.")]);
+    assert_eq!(at("Box[int](value", "value"), [global("lib/Box#value.")]);
+    assert_eq!(at(".get()", "get"), [global("lib/Box#get().")]);
+    // The constructor collects the keyword, so it names no field.
+    assert!(at("Collects(other", "other").is_empty());
+}
+
+#[test]
 fn a_global_name_resolves_to_the_module_binding() {
     let indexed = shared("synth");
     let at = |context, word| indexed.symbols_of("use.py", context, word);
@@ -2757,28 +2827,6 @@ class Doc(Doc):
 /// Take a test out of the module when it passes.
 mod open {
     use super::*;
-
-    #[test]
-    #[ignore = "open: a keyword argument of a model class has no target"]
-    fn a_keyword_argument_names_a_field_of_a_model_class_or_a_typeddict() {
-        let indexed = shared("synth");
-        let at = |context, word| indexed.symbols_of("use.py", context, word);
-        assert_eq!(at("Model(title", "title"), [global("lib/Model#title.")]);
-        // A model class takes the fields of its model base classes.
-        assert_eq!(
-            at("Grandchild(title", "title"),
-            [global("lib/Model#title.")]
-        );
-        assert_eq!(at("extra=1", "extra"), [global("lib/Child#extra.")]);
-        assert_eq!(at("deep=True", "deep"), [global("lib/Grandchild#deep.")]);
-        // A call of a generic class names the fields of the class.
-        assert_eq!(at("Item[int](value", "value"), [global("lib/Item#value.")]);
-        assert_eq!(at("Opts(quiet", "quiet"), [global("lib/Opts#quiet.")]);
-        assert_eq!(at("MoreOpts(quiet", "quiet"), [global("lib/Opts#quiet.")]);
-        assert_eq!(at("level=1", "level"), [global("lib/MoreOpts#level.")]);
-        // A class that derives from a class that is no model class takes no field.
-        assert!(at("NotModel(own", "own").is_empty());
-    }
 
     #[test]
     #[ignore = "open: a class with no order gives no reference with `unordered`"]

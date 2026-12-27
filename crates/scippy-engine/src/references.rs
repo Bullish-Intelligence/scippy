@@ -6,6 +6,7 @@ use crate::capture::Packing;
 use crate::facts::{LocalDef, RefIndex, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
+use crate::order::Ancestor;
 use crate::outcome::{DefId, Entity, Outcome, Outside, Reason, Route, Target};
 use crate::paths::Located;
 use crate::resolver::{Answer, Resolver};
@@ -164,7 +165,7 @@ impl Resolver<'_> {
     fn keyword(&self, file: FileId, name: &str, callee: Span) -> Answer {
         let mut groups: Vec<Entity> = Vec::new();
         let mut limit = None;
-        let callee_ty = self.ty_of_expr(file, callee);
+        let callee_ty = self.ty_of_callee(file, callee);
         if callee_ty.contains(&Atom::TooDeep) {
             return Answer::unresolved(Reason::TooDeep);
         }
@@ -238,15 +239,19 @@ impl Resolver<'_> {
         }
     }
 
-    /// The keywords of a call of a class name the parameters of its constructor. A class with
-    /// no constructor in a known chain takes keywords for its fields.
+    /// The keywords of a call of a class name the parameters of its constructor. A class with no
+    /// constructor takes keywords for its fields, when something can build a constructor from them:
+    /// a base outside the project, or a decorator of a class in the order.
     fn class_keyword(&self, class: DefId, name: &str) -> Result<Vec<Entity>, Reason> {
         let Some(constructor) = self.pack.types.constructor.as_deref() else {
             return Ok(Vec::new());
         };
         match self.class_members(class, constructor, Search::OwnAndBases) {
             Lookup::Found(found) => self.constructor_keyword(&found, name),
-            Lookup::Missing => self.fields_named(class, name, Chain::Known),
+            Lookup::Missing if self.has_decorated_class(class) => {
+                self.fields_named(class, name, Chain::Known)
+            }
+            Lookup::Missing => Ok(Vec::new()),
             Lookup::Poison => match self.fields_named(class, name, Chain::Open)? {
                 fields if fields.is_empty() => Err(Reason::CalleeUnknown),
                 fields => Ok(fields),
@@ -254,6 +259,20 @@ impl Resolver<'_> {
             Lookup::NoOrder => Err(Reason::NoClassOrder),
             Lookup::TooDeep => Err(Reason::TooDeep),
         }
+    }
+
+    /// The class, or a class of the project that it derives from, has a decorator.
+    fn has_decorated_class(&self, class: DefId) -> bool {
+        let decorated = |ancestor: &Ancestor| match ancestor {
+            Ancestor::Class(c) => {
+                let def = self.def(*c);
+                def.decl()
+                    .is_some_and(|d| d.summary.start < def.extent.start)
+            }
+            Ancestor::Outside(_) => false,
+        };
+        self.class_order(class)
+            .is_ok_and(|order| order.iter().any(decorated))
     }
 
     /// The parameters that the constructors of a class give to the keyword.

@@ -1156,9 +1156,15 @@ mod keywords {
     }
 
     #[test]
-    fn a_class_with_no_constructor_takes_keywords_for_its_fields() {
+    fn a_decorated_class_with_no_constructor_takes_keywords_for_its_fields() {
+        let r = run(&[("m.py", "@model\nclass P:\n    x: int = 0\nP(x=1)\n")]);
+        assert_eq!(r.at("m.py", "x", 1), "m.py:x@3");
+    }
+
+    #[test]
+    fn a_plain_class_with_no_constructor_takes_no_keyword() {
         let r = run(&[("m.py", "class P:\n    x: int = 0\nP(x=1)\n")]);
-        assert_eq!(r.at("m.py", "x", 1), "m.py:x@2");
+        assert_eq!(r.at("m.py", "x", 1), "unresolved keyword-not-a-parameter");
     }
 
     #[test]

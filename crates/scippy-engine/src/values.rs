@@ -165,7 +165,7 @@ impl Resolver<'_> {
                 .map_or_else(unknown, |class| vec![Atom::Super(class)]);
         }
         let mut out = Ty::new();
-        for atom in self.ty_of_expr(file, callee) {
+        for atom in self.ty_of_callee(file, callee) {
             let result = match (&atom, calling) {
                 (Atom::Class(class), Calling::Direct) => vec![Atom::Inst(*class, Vec::new())],
                 (Atom::Func(func, bound), _) => self.returned(*func, bound.as_deref(), calling),
@@ -174,6 +174,17 @@ impl Resolver<'_> {
             extend_unique(&mut out, result);
         }
         out
+    }
+
+    /// The type of the called expression. A class with type arguments, `Box[int]()`, calls the
+    /// class.
+    pub(crate) fn ty_of_callee(&self, file: FileId, callee: Span) -> Ty {
+        if let Some(Expr::Index { head, .. }) = self.facts(file).exprs.get(&callee)
+            && let ty @ [Atom::Class(_)] = self.ty_of_expr(file, *head).as_slice()
+        {
+            return ty.to_vec();
+        }
+        self.ty_of_expr(file, callee)
     }
 
     /// The written return type of a function. An async function gives it to a call that the
