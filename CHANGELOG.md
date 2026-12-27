@@ -3,7 +3,7 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-27
 
 This release reads no database of an older version. The next `scippy index` rebuilds an older facts database. An older identity store is refused and stays as it is: move the file away to start a new one, or keep it with the scippy that wrote it.
 
