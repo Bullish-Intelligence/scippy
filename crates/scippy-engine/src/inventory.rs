@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use scippy_model::{InputLoss, LossReason, ProjectRelativePath, sha256_hex};
 
+use crate::manifest::Document;
 use crate::pack::{Claim, Pack};
 use crate::packages::Packages;
 use crate::roots::{Roots, dir_of};
@@ -127,10 +128,19 @@ impl Inventory {
         let Some(table) = &self.pack.paths else {
             return;
         };
-        let (roots, losses) = Roots::read(table, &self.manifests, |d| self.dirs.contains(d));
-        self.roots = roots;
-        self.packages = Packages::read(table, &self.manifests);
-        self.losses.extend(losses);
+        let mut documents = Vec::new();
+        for manifest in &self.manifests {
+            match Document::read(&self.pack, &manifest.path, &manifest.text) {
+                Some(Ok(document)) => documents.push(document),
+                Some(Err(())) => self.losses.push(InputLoss::at(
+                    manifest.path.clone(),
+                    LossReason::ManifestError,
+                )),
+                None => {}
+            }
+        }
+        self.roots = Roots::read(table, &documents, |d| self.dirs.contains(d));
+        self.packages = Packages::read(table, &documents);
     }
 
     /// A folder or a file of the inventory has this name.

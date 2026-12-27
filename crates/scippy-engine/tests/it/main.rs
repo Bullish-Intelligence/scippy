@@ -3,6 +3,7 @@
 mod cycles;
 mod engine;
 mod hand_facts;
+mod manifests;
 mod memo_order;
 mod symbols;
 mod units;

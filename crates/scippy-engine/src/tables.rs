@@ -396,7 +396,7 @@ pub(crate) struct RawPaths {
     separator: String,
     climb: String,
     templates: Vec<String>,
-    package_file: String,
+    package_file: Option<String>,
     version_mark: Option<String>,
     steps: Vec<Step>,
     #[serde(default)]
@@ -420,6 +420,54 @@ struct RawManifest {
     #[serde(default)]
     dependencies: Vec<String>,
     packages: Option<RawPackages>,
+    grammar: Option<String>,
+    query: Option<String>,
+    prefix: Option<String>,
+    requirements: Option<RawRequirements>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRequirements {
+    list: String,
+    name: String,
+    version: String,
+}
+
+/// The list of the packages that a manifest requires from outside the project.
+#[derive(Debug)]
+pub(crate) struct RequirementSpec {
+    pub list: KeyPath,
+    /// The keys of one requirement that hold the start of its module paths and its version.
+    pub name: String,
+    pub version: String,
+}
+
+/// The grammar and the query that read a manifest that is not TOML.
+pub(crate) struct ReaderNames<'a> {
+    pub file: &'a str,
+    pub grammar: &'a str,
+    pub query: &'a str,
+}
+
+impl RawPaths {
+    pub fn readers(&self) -> Result<Vec<ReaderNames<'_>>, TableError> {
+        self.manifests
+            .iter()
+            .filter_map(|m| match (&m.grammar, &m.query) {
+                (Some(grammar), Some(query)) => Some(Ok(ReaderNames {
+                    file: &m.file,
+                    grammar,
+                    query,
+                })),
+                (None, None) => None,
+                _ => Some(Err(bad(format!(
+                    "{}: a manifest needs both a grammar and a query, or neither",
+                    m.file
+                )))),
+            })
+            .collect()
+    }
 }
 
 /// A file name template with one `{path}` place.
@@ -456,6 +504,9 @@ pub(crate) struct ManifestSpec {
     /// Values are dependencies: a list of requirement texts, or a table with the names as keys.
     pub dependencies: Vec<KeyPath>,
     pub packages: Option<PackageSpec>,
+    /// The key of the text that the module paths of this folder start with.
+    pub prefix: Option<KeyPath>,
+    pub requirements: Option<RequirementSpec>,
 }
 
 /// How a module path becomes a file.
@@ -468,7 +519,8 @@ pub(crate) struct PathTable {
     /// The files that a module path can name, in the order of the search.
     pub templates: Vec<Template>,
     /// A directory that holds this file is a package, and the file is the module of the package.
-    pub package_file: String,
+    /// A pack whose packages are folders has none.
+    pub package_file: Option<String>,
     /// A segment of this mark and digits, or a suffix `.` of them, is a version and no name.
     pub version_mark: Option<String>,
     pub steps: Vec<Step>,
@@ -491,8 +543,8 @@ impl TryFrom<RawPaths> for PathTable {
             (Some(c), None) => c,
             _ => return Err(bad("paths.climb is one character")),
         };
-        if raw.separator.is_empty() || raw.templates.is_empty() || raw.steps.is_empty() {
-            return Err(bad("paths needs a separator, templates, and steps"));
+        if raw.separator.is_empty() || raw.steps.is_empty() {
+            return Err(bad("paths needs a separator and steps"));
         }
         let mut seen = Vec::new();
         for step in &raw.steps {
@@ -511,6 +563,17 @@ impl TryFrom<RawPaths> for PathTable {
                     package_parents: key_paths(m.package_parents)?,
                     dependencies: key_paths(m.dependencies)?,
                     packages: m.packages.map(PackageSpec::try_from).transpose()?,
+                    prefix: m.prefix.as_deref().map(KeyPath::parse).transpose()?,
+                    requirements: m
+                        .requirements
+                        .map(|r| {
+                            Ok::<_, TableError>(RequirementSpec {
+                                list: KeyPath::parse(&r.list)?,
+                                name: r.name,
+                                version: r.version,
+                            })
+                        })
+                        .transpose()?,
                 })
             })
             .collect::<Result<_, TableError>>()?;

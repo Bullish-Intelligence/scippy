@@ -7,8 +7,9 @@
 use scippy_model::ProjectRelativePath;
 use serde::Deserialize;
 
+use crate::manifest::ManifestDoc;
 use crate::pack::Pack;
-use crate::roots::values;
+use crate::roots::{Prefixes, dir_of, strip_dir, values};
 use crate::tables::{KeyPath, TableError, key_paths};
 
 /// What the namespaces of a module come from.
@@ -21,6 +22,8 @@ pub enum ModuleNames {
     /// The same, but the package file of a folder stands for the folder. It also hides a file
     /// beside the folder with the same name, because no import can reach that file.
     Package,
+    /// One namespace for a folder: the whole module path that an import writes for it.
+    Folder,
 }
 
 /// The package of the names that the language brings along.
@@ -112,50 +115,79 @@ impl SymbolTable {
         self.project.as_ref().map(|p| p.manifest.as_str())
     }
 
-    /// The name and the version that the text of the manifest gives, or `None` when the text is
-    /// no manifest.
-    pub fn project_name(&self, text: &str) -> Option<ProjectName> {
-        let doc: toml::Value = toml::from_str(text).ok()?;
+    /// The name and the version that the document of the manifest gives.
+    pub fn project_name(&self, doc: &ManifestDoc) -> ProjectName {
         let first = |keys: &[KeyPath]| {
-            let mut found = keys.iter().flat_map(|k| values(&doc, k));
+            let mut found = keys.iter().flat_map(|k| values(&doc.0, k));
             found.find_map(toml::Value::as_str).map(str::to_owned)
         };
-        let spec = self.project.as_ref()?;
-        Some(ProjectName {
-            name: first(&spec.name),
-            version: first(&spec.version),
-        })
+        self.project
+            .as_ref()
+            .map_or_else(ProjectName::default, |spec| ProjectName {
+                name: first(&spec.name),
+                version: first(&spec.version),
+            })
     }
 }
 
 impl Pack {
     /// The names of the module of a file, from the outermost to the innermost. The package file
-    /// of the project root has none when it stands for its folder.
-    pub fn module_names<'p>(&self, path: &'p ProjectRelativePath) -> Vec<&'p str> {
+    /// of the project root has none when it stands for its folder. With one namespace for a
+    /// folder, the files of the project root have none when no manifest gives a prefix.
+    pub fn module_names(&self, path: &ProjectRelativePath, prefixes: &Prefixes) -> Vec<String> {
         let path = path.as_str();
-        if let Some(folder) = self.package_folder(path) {
-            return folder.split('/').filter(|s| !s.is_empty()).collect();
+        if self.symbols.module == ModuleNames::Folder {
+            return self
+                .folder_module(dir_of(path), prefixes)
+                .into_iter()
+                .collect();
         }
-        self.source_stem(path).unwrap_or(path).split('/').collect()
+        let stem = match self.package_folder(path) {
+            Some(folder) => folder,
+            None => self.source_stem(path).unwrap_or(path),
+        };
+        let names = stem.split('/').filter(|s| !s.is_empty());
+        names.map(str::to_owned).collect()
+    }
+
+    /// The module path that names the folder `dir`: the prefix of the nearest manifest above and
+    /// the folders below it, or the path of the folder.
+    fn folder_module(&self, dir: &str, prefixes: &Prefixes) -> Option<String> {
+        let (mut names, below) = match prefixes.above(dir) {
+            Some((home, prefix)) => (prefix.to_vec(), strip_dir(dir, home).unwrap_or_default()),
+            None => (Vec::new(), dir),
+        };
+        names.extend(
+            below
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        );
+        (!names.is_empty()).then(|| names.join(self.separator()))
+    }
+
+    /// The text between the names of a module path.
+    pub fn separator(&self) -> &str {
+        self.paths.as_ref().map_or("/", |t| t.separator.as_str())
     }
 
     /// The path of the package file that would hide the file at `path`.
     pub fn hidden_by(&self, path: &ProjectRelativePath) -> Option<ProjectRelativePath> {
-        let table = self.paths.as_ref()?;
+        let package_file = self.paths.as_ref()?.package_file.as_deref()?;
         if self.symbols.module != ModuleNames::Package
             || self.package_folder(path.as_str()).is_some()
         {
             return None;
         }
-        let module = self.module_names(path).join("/");
-        ProjectRelativePath::new(&format!("{module}/{}", table.package_file)).ok()
+        let module = self.module_names(path, &Prefixes::default()).join("/");
+        ProjectRelativePath::new(&format!("{module}/{package_file}")).ok()
     }
 
     /// The folder that the file at `path` stands for, when it is a package file.
     fn package_folder<'p>(&self, path: &'p str) -> Option<&'p str> {
         let table = self.paths.as_ref()?;
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        (self.symbols.module == ModuleNames::Package && name == table.package_file)
+        (self.symbols.module == ModuleNames::Package && table.package_file.as_deref() == Some(name))
             .then_some(folder)
     }
 }

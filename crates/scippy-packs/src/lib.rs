@@ -24,6 +24,7 @@ pub fn grammars() -> Grammars {
             Grammar::new(tree_sitter_python::LANGUAGE).with_repair(python_syntax::repair),
         )
         .with("rust", Grammar::new(tree_sitter_rust::LANGUAGE))
+        .with("gomod", Grammar::new(tree_sitter_gomod_orchard::LANGUAGE))
 }
 
 /// The tests load each embedded pack, so a pack that does not load never reaches a user.

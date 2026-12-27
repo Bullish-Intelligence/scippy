@@ -161,13 +161,6 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The names of a module path.
-    pub fn split(&self, module: &str) -> Vec<String> {
-        self.paths
-            .as_ref()
-            .map_or_else(Vec::new, |p| p.segments(module))
-    }
-
     pub fn child_of_folder(&self, dir: &str, name: &str) -> Located {
         self.paths
             .as_ref()

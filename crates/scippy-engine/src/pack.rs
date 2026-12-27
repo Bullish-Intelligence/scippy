@@ -16,6 +16,7 @@ use crate::assemble::assemble;
 use crate::builtins::BuiltinClasses;
 use crate::capture::{Rule, rules_of};
 use crate::extract::extract;
+use crate::manifest::{ManifestDoc, ManifestReader};
 use crate::symbols::{RawSymbols, SymbolTable};
 use crate::syntax::{Grammar, Query, Tree};
 use crate::tables::{ImportTree, ModuleTable, PathTable, TableError, Targets, TypeTable};
@@ -234,6 +235,8 @@ pub struct Pack {
     pub(crate) symbols: SymbolTable,
     pub(crate) split_types: bool,
     pub(crate) paths: Option<PathTable>,
+    /// The readers of the manifests that are not TOML, by file name.
+    manifest_readers: HashMap<String, ManifestReader>,
     pub(crate) targets: Option<Targets>,
     pub(crate) import_tree: Option<ImportTree>,
     /// The modules of the language form a tree that the code declares. A path walks that tree.
@@ -254,7 +257,14 @@ impl Pack {
         grammar
             .check(&raw.pack.id, &raw.pack.grammar, "compiled-in")
             .map_err(PackError::Grammar)?;
-        let queries = load_queries(&raw.pack.queries, &source.queries, &grammar)?;
+        let (manifest_readers, manifest_queries) =
+            load_manifest_readers(raw.paths.as_ref(), &source.queries, grammars, &raw.pack.id)?;
+        let queries = load_queries(
+            &raw.pack.queries,
+            &source.queries,
+            &manifest_queries,
+            &grammar,
+        )?;
         let types = TypeTable::try_from(raw.types).map_err(PackError::Value)?;
         let paths = raw
             .paths
@@ -280,6 +290,7 @@ impl Pack {
             types,
             split_types: raw.namespaces.split_types,
             paths,
+            manifest_readers,
             targets,
             import_tree: raw.import_tree,
             modules: raw.modules,
@@ -296,6 +307,16 @@ impl Pack {
             pack.builtin_classes = BuiltinClasses::of(&facts, root_class);
         }
         Ok(pack)
+    }
+
+    /// The document of the manifest at `path`, or `None` when the text does not parse. This is
+    /// the one reader of every manifest.
+    pub fn manifest(&self, path: &ProjectRelativePath, text: &str) -> Option<ManifestDoc> {
+        let name = path.as_str().rsplit('/').next().unwrap_or("");
+        match self.manifest_readers.get(name) {
+            Some(reader) => reader.read(text),
+            None => toml::from_str(text).ok().map(ManifestDoc),
+        }
     }
 
     pub fn id(&self) -> &str {
@@ -393,6 +414,12 @@ impl Pack {
                 "the queries name units, and the pack has no [unit]",
             ));
         }
+        let templates = self.paths.as_ref().map(|p| p.templates.len());
+        if self.unit.is_none() && templates == Some(0) {
+            return Err(PackError::Mismatch(
+                "paths.templates is empty, and the pack has no [unit] of = \"folder\"",
+            ));
+        }
         if let Some(manifest) = self.symbols.manifest()
             && !self.manifests().any(|m| m == manifest)
         {
@@ -412,13 +439,48 @@ impl Pack {
     }
 }
 
+/// The reader of each manifest that has a grammar, and the query files that the readers use.
+fn load_manifest_readers<'r>(
+    paths: Option<&'r crate::tables::RawPaths>,
+    held: &[(String, String)],
+    grammars: &Grammars,
+    pack: &str,
+) -> Result<(HashMap<String, ManifestReader>, HashSet<&'r str>), PackError> {
+    let mut readers = HashMap::new();
+    let mut queries = HashSet::new();
+    let names = paths.map_or(Ok(Vec::new()), |p| p.readers());
+    for names in names.map_err(PackError::Value)? {
+        let grammar = grammars
+            .0
+            .get(names.grammar)
+            .ok_or_else(|| PackError::UnknownGrammar(names.grammar.to_owned()))?;
+        grammar
+            .check(pack, names.grammar, "compiled-in")
+            .map_err(PackError::Grammar)?;
+        let (file, text) = held
+            .iter()
+            .find(|(n, _)| n == names.query)
+            .ok_or_else(|| PackError::MissingQuery(names.query.to_owned()))?;
+        let reader =
+            ManifestReader::new(grammar.clone(), text).map_err(|message| PackError::Query {
+                file: file.clone(),
+                message,
+            })?;
+        readers.insert(names.file.to_owned(), reader);
+        queries.insert(names.query);
+    }
+    Ok((readers, queries))
+}
+
 fn load_queries(
     listed: &[String],
     held: &[(String, String)],
+    of_manifests: &HashSet<&str>,
     grammar: &Grammar,
 ) -> Result<Vec<QueryFile>, PackError> {
     let names: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
-    if let Some((name, _)) = held.iter().find(|(n, _)| !names.contains(n.as_str())) {
+    let unlisted = |n: &str| !names.contains(n) && !of_manifests.contains(n);
+    if let Some((name, _)) = held.iter().find(|(n, _)| unlisted(n)) {
         return Err(PackError::UnlistedQuery(name.clone()));
     }
     listed

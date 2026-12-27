@@ -122,6 +122,7 @@ pub struct Outside {
     path: Vec<String>,
     name: Option<String>,
     listing: Listing,
+    package: Option<(String, String)>,
 }
 
 impl Outside {
@@ -130,7 +131,27 @@ impl Outside {
             path,
             name,
             listing,
+            package: None,
         }
+    }
+
+    /// The same target, in the package that a manifest requires under this name and version.
+    pub(crate) fn in_package(mut self, package: Option<(String, String)>) -> Self {
+        self.package = package;
+        self
+    }
+
+    /// The name `name` in the module, or the module itself.
+    pub(crate) fn named(mut self, name: Option<String>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// The name and the version of the package that holds the module, when a manifest of the
+    /// project requires it.
+    pub fn package(&self) -> Option<(&str, &str)> {
+        let (name, version) = self.package.as_ref()?;
+        Some((name, version))
     }
 
     /// The names of the module path, from the outer to the inner one.

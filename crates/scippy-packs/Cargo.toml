@@ -10,6 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 scippy-core = { path = "../scippy-core" }
 scippy-engine = { path = "../scippy-engine" }
+tree-sitter-gomod-orchard.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true
 

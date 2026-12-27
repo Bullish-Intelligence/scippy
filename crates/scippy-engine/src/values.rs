@@ -460,7 +460,10 @@ impl Resolver<'_> {
         self.facts(file)
             .imported_paths
             .contains(&path.join(sep))
-            .then(|| Outside::new(path, None, module.listing()))
+            .then(|| {
+                let package = module.package().map(|(n, v)| (n.to_owned(), v.to_owned()));
+                Outside::new(path, None, module.listing()).in_package(package)
+            })
     }
 
     fn module_member_ty(&self, unit: FileId, name: &str) -> Ty {

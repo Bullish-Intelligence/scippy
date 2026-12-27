@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use scippy_engine::{Claim, Listing, Outside, Pack, ProjectName};
+use scippy_engine::{Claim, Listing, ModuleNames, Outside, Pack, Prefixes, ProjectName};
 use scippy_model::{
     DeclKind, InputProblem, LossReason, Package, ProjectRelativePath, Scope, Severity, Stage,
     SymbolKind,
@@ -71,29 +71,40 @@ impl PreparedPack for DataPack {
         manifests: &[Manifest],
         lose: &mut dyn FnMut(InputProblem),
     ) -> Box<dyn ProjectModel> {
-        let root = manifests
-            .iter()
-            .find(|m| Some(m.path.as_str()) == self.root_manifest());
-        let name = root.map(|m| {
-            self.0.symbols().project_name(&m.text).unwrap_or_else(|| {
-                lose(InputProblem::at(
+        // The engine reports the loss of the other manifests that do not parse.
+        let mut name = ProjectName::default();
+        let mut documents = Vec::new();
+        for m in manifests {
+            let root = Some(m.path.as_str()) == self.root_manifest();
+            match self.0.manifest(&m.path, &m.text) {
+                Some(doc) => {
+                    if root {
+                        name = self.0.symbols().project_name(&doc);
+                    }
+                    documents.push((&m.path, doc));
+                }
+                None if root => lose(InputProblem::at(
                     Severity::Warning,
                     Stage::Discover,
                     LossReason::ManifestError,
                     m.path.as_str(),
                     "the manifest does not parse. The project gets no name and no version from it"
                         .to_owned(),
-                ));
-                ProjectName::default()
-            })
-        });
+                )),
+                None => {}
+            }
+        }
+        let prefixes = self
+            .0
+            .prefixes(documents.iter().map(|(path, doc)| (*path, doc)));
         Box::new(DataModel {
             pack: Arc::clone(&self.0),
-            name: name.unwrap_or_default(),
+            name,
             modules: files
                 .iter()
-                .map(|f| self.0.module_names(f).join("/"))
+                .map(|f| self.0.module_names(f, &prefixes).join("/"))
                 .collect(),
+            prefixes,
             files: files.iter().cloned().collect(),
         })
     }
@@ -110,6 +121,7 @@ struct DataModel {
     files: HashSet<ProjectRelativePath>,
     /// The path of the module of each file.
     modules: HashSet<String>,
+    prefixes: Prefixes,
 }
 
 impl ProjectModel for DataModel {
@@ -127,11 +139,11 @@ impl ProjectModel for DataModel {
     }
 
     fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
-        let names = self.pack.module_names(path);
+        let names = self.pack.module_names(path, &self.prefixes);
         Some(Identity {
             reach: Reach::Global,
-            display_name: (*names.last()?).to_owned(),
-            descriptors: namespaces(names),
+            display_name: names.last()?.clone(),
+            descriptors: namespaces(names.iter().map(String::as_str)),
             kind: SymbolKind::Module,
         })
     }
@@ -152,9 +164,9 @@ impl ProjectModel for DataModel {
         };
         let declaration = &rebound(declaration, scopes, siblings);
 
-        let names = self.pack.module_names(path);
+        let names = self.pack.module_names(path, &self.prefixes);
         let mut module = names.join("/");
-        let mut descriptors = namespaces(names);
+        let mut descriptors = namespaces(names.iter().map(String::as_str));
         for scope in owners.iter().chain([declaration]) {
             let mut one = descriptor(scope);
             if scope.kind == DeclKind::Namespace {
@@ -316,7 +328,12 @@ pub(crate) fn outside_identity(pack: &Pack, outside: &Outside) -> OutsideIdentit
     let path = outside.path();
     let of_library = outside.listing() == Listing::Listed && pack.symbols().library.is_some();
     let first = path.first().filter(|_| !of_library);
-    let mut descriptors = namespaces(path.iter().map(String::as_str));
+    // A module that is one folder has one namespace: its whole path.
+    let whole = path.join(pack.separator());
+    let mut descriptors = match pack.symbols().module {
+        ModuleNames::Folder => namespaces([whole.as_str()]),
+        ModuleNames::File | ModuleNames::Package => namespaces(path.iter().map(String::as_str)),
+    };
     let (kind, display_name) = match outside.name() {
         Some(name) => {
             descriptors.push(Descriptor::Term(name.to_owned()));
@@ -324,8 +341,16 @@ pub(crate) fn outside_identity(pack: &Pack, outside: &Outside) -> OutsideIdentit
         }
         None => (SymbolKind::Module, path.last().map_or("", String::as_str)),
     };
+    let package = match outside.package() {
+        Some((name, version)) => Package {
+            manager: pack.symbols().manager.clone(),
+            name: name.to_owned(),
+            version: version.to_owned(),
+        },
+        None => outside_package(pack, first.map(String::as_str)),
+    };
     OutsideIdentity {
-        package: outside_package(pack, first.map(String::as_str)),
+        package,
         descriptors,
         kind,
         display_name: display_name.to_owned(),

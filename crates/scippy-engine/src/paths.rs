@@ -2,13 +2,14 @@
 //!
 //! The pack lists the steps of the lookup in order. The first step that decides gives the answer:
 //! a name outside the project, a root that holds the file, or the directory above the package of
-//! the importing file. A path that climbs from the importing file skips the steps.
+//! the importing file. A path that climbs from the importing file skips the steps. So does a path
+//! that starts with the prefix of a manifest: only the folder of that manifest can hold it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::inventory::{FileId, Inventory};
-use crate::outcome::Listing;
+use crate::outcome::{Listing, Outside};
 use crate::roots::{Root, dir_of, join, strip_dir};
 use crate::tables::{PathTable, Step};
 
@@ -22,7 +23,7 @@ pub(crate) enum Located {
     Folder(String),
     /// A module that lies outside the project: the pack lists it, or no file and no folder of the
     /// inventory has its first name.
-    Outside(Listing),
+    Outside(Outside),
     /// No step finds a file, and the project holds the first name somewhere. The module can be a
     /// file that the lookup did not find.
     Missing,
@@ -57,6 +58,13 @@ impl<'a> Paths<'a> {
         let Some(first) = segments.first() else {
             return Located::Missing;
         };
+        let path = self.inventory.file(from).path().as_str();
+        let prefixes = &self.inventory.roots().prefixes;
+        match prefixes.starting(&segments, path) {
+            Some(Ok((home, length))) => return self.below_prefix(home, &segments[length..]),
+            Some(Err(())) => return Located::Missing,
+            None => {}
+        }
         let mut folder = None;
         for step in &self.table.steps {
             let (file, found_folder) = match step {
@@ -65,7 +73,8 @@ impl<'a> Paths<'a> {
                         && (self.table.loaded.contains(first.as_str())
                             || !self.above(from, &segments[..1])) =>
                 {
-                    return Located::Outside(Listing::Listed);
+                    let outside = Outside::new(segments, None, Listing::Listed);
+                    return Located::Outside(outside);
                 }
                 Step::External => (None, None),
                 Step::Roots => (
@@ -86,10 +95,35 @@ impl<'a> Paths<'a> {
             }
             folder = folder.or(found_folder);
         }
-        match folder {
-            Some(dir) => Located::Folder(dir),
-            None if !self.inventory.holds_name(first) => Located::Outside(Listing::Unlisted),
-            None => Located::Missing,
+        if let Some(dir) = folder {
+            return Located::Folder(dir);
+        }
+        let package = self.inventory.packages().required(path, &segments);
+        if package.is_none() && self.inventory.holds_name(first) {
+            return Located::Missing;
+        }
+        let outside = Outside::new(segments, None, Listing::Unlisted);
+        Located::Outside(outside.in_package(package))
+    }
+
+    /// The module path `rest` below the folder `home` of a prefix: a file, a folder, or nothing.
+    /// A folder whose nearest prefix is not the one of `home` has other module paths.
+    fn below_prefix(&self, home: &str, rest: &[String]) -> Located {
+        let prefixes = &self.inventory.roots().prefixes;
+        let of_home = |dir: &str| prefixes.above(dir).is_some_and(|(near, _)| near == home);
+        if let Some(file) = self.file_in(home, rest) {
+            let dir = dir_of(self.inventory.file(file).path().as_str());
+            return if of_home(dir) {
+                Located::File(file)
+            } else {
+                Located::Missing
+            };
+        }
+        let dir = join(home, &rest.join("/"));
+        if self.inventory.is_dir(&dir) && of_home(&dir) {
+            Located::Folder(dir)
+        } else {
+            Located::Missing
         }
     }
 
@@ -173,11 +207,8 @@ impl<'a> Paths<'a> {
     /// The nearest directory above the file that holds no package file.
     fn package_parent(&self, from: FileId) -> Option<String> {
         let mut dir = dir_of(self.inventory.file(from).path().as_str()).to_owned();
-        while self
-            .inventory
-            .id_of(&join(&dir, &self.table.package_file))
-            .is_some()
-        {
+        let package_file = self.table.package_file.as_deref();
+        while package_file.is_some_and(|f| self.inventory.id_of(&join(&dir, f)).is_some()) {
             if dir.is_empty() {
                 return None;
             }
@@ -221,8 +252,8 @@ impl<'a> Paths<'a> {
         let stem = self
             .table
             .package_file
-            .rsplit_once('.')
-            .map_or(self.table.package_file.as_str(), |s| s.0);
+            .as_deref()
+            .map(|f| f.rsplit_once('.').map_or(f, |s| s.0));
         for root in self.candidate_roots(file) {
             let Some(inner) = strip_dir(path, &root) else {
                 continue;
@@ -239,7 +270,7 @@ impl<'a> Paths<'a> {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect();
-                if segments.len() > 1 && segments.last().is_some_and(|s| s == stem) {
+                if segments.len() > 1 && segments.last().map(String::as_str) == stem {
                     segments.pop();
                 }
                 if self.file_in(&root, &segments) == Some(file) {
@@ -268,7 +299,7 @@ impl<'a> Paths<'a> {
             .rsplit('/')
             .next()
             .unwrap_or("");
-        if name != self.table.package_file {
+        if self.table.package_file.as_deref() != Some(name) {
             segments.pop();
         }
         for _ in 1..dots {

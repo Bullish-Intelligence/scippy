@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 
-use crate::inventory::ManifestFile;
+use crate::manifest::Document;
 use crate::roots::{dir_of, join, place, values};
-use crate::tables::{PackageSpec, PathTable};
+use crate::tables::{PackageSpec, PathTable, RequirementSpec};
 
 /// What a package can use under one name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,17 +24,27 @@ pub(crate) enum Package {
 pub(crate) struct Packages {
     /// The names that the code of a folder can use, by the folder of the manifest.
     by_home: HashMap<String, HashMap<String, Package>>,
+    /// The packages that a manifest requires from outside the project, by its folder.
+    required: HashMap<String, Vec<Requirement>>,
+    /// The separator of module paths.
+    separator: String,
+}
+
+#[derive(Debug)]
+struct Requirement {
+    name: String,
+    version: String,
 }
 
 struct Doc<'a> {
     home: String,
-    value: toml::Value,
+    value: &'a toml::Value,
     spec: &'a PackageSpec,
 }
 
 impl Doc<'_> {
     fn text(&self, keys: &crate::tables::KeyPath) -> Option<String> {
-        let found = values(&self.value, keys);
+        let found = values(self.value, keys);
         found.first()?.as_str().map(str::to_owned)
     }
 
@@ -55,18 +65,15 @@ fn in_code(name: &str) -> String {
 }
 
 impl Packages {
-    /// Read the packages from the manifests. A manifest that is not valid is a loss that
-    /// [`crate::roots::Roots::read`] reports.
-    pub fn read(table: &PathTable, manifests: &[ManifestFile]) -> Self {
-        let docs: Vec<Doc<'_>> = manifests
+    /// Read the packages from the manifests.
+    pub fn read(table: &PathTable, documents: &[Document<'_>]) -> Self {
+        let docs: Vec<Doc<'_>> = documents
             .iter()
-            .filter_map(|m| {
-                let name = m.path.as_str().rsplit('/').next().unwrap_or("");
-                let spec = table.manifests.iter().find(|s| s.file == name)?;
+            .filter_map(|d| {
                 Some(Doc {
-                    home: dir_of(m.path.as_str()).to_owned(),
-                    value: toml::from_str(&m.text).ok()?,
-                    spec: spec.packages.as_ref()?,
+                    home: d.home.clone(),
+                    value: &d.value,
+                    spec: d.spec.packages.as_ref()?,
                 })
             })
             .collect();
@@ -76,23 +83,72 @@ impl Packages {
             .iter()
             .filter_map(|d| Some((d.home.clone(), usable(d, &d.name()?, &by_folder))))
             .collect();
-        Self { by_home }
+        let required = documents
+            .iter()
+            .filter_map(|d| {
+                let spec = d.spec.requirements.as_ref()?;
+                Some((d.home.clone(), requirements(spec, &d.value)))
+            })
+            .collect();
+        let separator = table.separator.clone();
+        Self {
+            by_home,
+            required,
+            separator,
+        }
+    }
+
+    /// The name and the version of the package outside the project that holds the module path
+    /// `segments`: the longest requirement of the nearest manifest above the file that the path
+    /// starts with.
+    pub fn required(&self, path: &str, segments: &[String]) -> Option<(String, String)> {
+        let list = nearest(&self.required, path)?;
+        let starts = |r: &&Requirement| {
+            let name = r.name.split(&self.separator).filter(|s| !s.is_empty());
+            let length = name.clone().count();
+            length > 0 && segments.len() >= length && name.eq(&segments[..length])
+        };
+        let longest = list.iter().filter(starts).max_by_key(|r| r.name.len())?;
+        Some((longest.name.clone(), longest.version.clone()))
     }
 
     /// The package that `name` stands for in the file at `path`. The second value says whether the
     /// file belongs to a package, so that its manifest lists every name.
     pub fn named(&self, path: &str, name: &str) -> (Option<&Package>, bool) {
-        let mut dir = dir_of(path);
-        loop {
-            if let Some(names) = self.by_home.get(dir) {
-                return (names.get(name), true);
-            }
-            if dir.is_empty() {
-                return (None, false);
-            }
-            dir = dir_of(dir);
+        match nearest(&self.by_home, path) {
+            Some(names) => (names.get(name), true),
+            None => (None, false),
         }
     }
+}
+
+/// What the nearest folder above the file at `path` has.
+fn nearest<'m, T>(by_home: &'m HashMap<String, T>, path: &str) -> Option<&'m T> {
+    let mut dir = dir_of(path);
+    loop {
+        if let Some(found) = by_home.get(dir) {
+            return Some(found);
+        }
+        if dir.is_empty() {
+            return None;
+        }
+        dir = dir_of(dir);
+    }
+}
+
+fn requirements(spec: &RequirementSpec, doc: &toml::Value) -> Vec<Requirement> {
+    let lists = values(doc, &spec.list).into_iter();
+    lists
+        .filter_map(toml::Value::as_array)
+        .flatten()
+        .filter_map(|one| {
+            let text = |key: &str| one.get(key).and_then(toml::Value::as_str);
+            Some(Requirement {
+                name: text(&spec.name)?.to_owned(),
+                version: text(&spec.version).unwrap_or_default().to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// The names that the code of a package can use: its own name, and its dependencies.
@@ -100,7 +156,7 @@ fn usable(doc: &Doc<'_>, name: &str, all: &HashMap<&str, &Doc<'_>>) -> HashMap<S
     let mut names = HashMap::new();
     names.insert(in_code(name), Package::Entry(doc.entry()));
     for keys in &doc.spec.dependencies {
-        for table in values(&doc.value, keys)
+        for table in values(doc.value, keys)
             .into_iter()
             .filter_map(toml::Value::as_table)
         {
@@ -132,7 +188,7 @@ fn folder_of(
     loop {
         let above = all.get(dir).copied();
         let entry = above.and_then(|d| {
-            let tables = values(&d.value, &spec.shared);
+            let tables = values(d.value, &spec.shared);
             tables.first()?.get(key).cloned()
         });
         if let Some(entry) = entry {

@@ -18,6 +18,7 @@ scippy-scip = { path = "../scippy-scip" }
 scippy-engine = { path = "../scippy-engine" }
 
 [dev-dependencies]
+tree-sitter-python.workspace = true
 protobuf.workspace = true
 scip.workspace = true
 tempfile.workspace = true

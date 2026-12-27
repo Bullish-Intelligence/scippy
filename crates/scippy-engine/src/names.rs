@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use crate::facts::Binding;
 use crate::inventory::FileId;
-use crate::outcome::{DefId, Outcome, Outside, Reason};
+use crate::outcome::{DefId, Outcome, Reason};
 use crate::paths::Located;
 use crate::resolver::{Reached, Resolver, Settled};
 use crate::store::Cost;
@@ -94,9 +94,8 @@ impl Resolver<'_> {
         };
         let unit = match self.locate(id.file, &import.module) {
             Located::File(unit) => unit,
-            Located::Outside(listing) => {
-                let path = self.split(&import.module);
-                let outside = Outside::new(path, import.item.clone(), listing);
+            Located::Outside(outside) => {
+                let outside = outside.named(import.item.clone());
                 return Step::End(Outcome::Resolved(crate::outcome::Target::Outside(outside)));
             }
             Located::Missing => return Step::End(Outcome::no(Reason::ModuleNotFound)),

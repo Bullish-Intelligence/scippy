@@ -2,14 +2,16 @@
 //!
 //! A pack names the manifests that declare packages and the keys that hold the locations. This
 //! module reads those keys. It also adds the implicit roots that the pack lists, for the project
-//! and for the directory of each manifest.
+//! and for the directory of each manifest. A manifest can also say what the module paths of its
+//! folder start with: that is a prefix.
 
 use std::collections::HashSet;
 
-use scippy_model::{InputLoss, LossReason};
+use scippy_model::ProjectRelativePath;
 
-use crate::inventory::ManifestFile;
-use crate::tables::{KeyPath, ManifestSpec, PathTable, Segment};
+use crate::manifest::{Document, ManifestDoc};
+use crate::pack::Pack;
+use crate::tables::{KeyPath, PathTable, Segment};
 
 /// A directory that module paths start from. The empty text is the project root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,41 +54,119 @@ pub(crate) fn dir_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
+/// The folders whose module paths start with a text of their manifest.
+#[derive(Debug, Default)]
+pub struct Prefixes(Vec<Prefix>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct Prefix {
+    home: String,
+    /// The text of the manifest, as segments of a module path. It is never empty.
+    segments: Vec<String>,
+}
+
+impl Pack {
+    /// The prefixes of these manifests. A manifest that the pack does not read adds none.
+    pub fn prefixes<'m>(
+        &self,
+        manifests: impl IntoIterator<Item = (&'m ProjectRelativePath, &'m ManifestDoc)>,
+    ) -> Prefixes {
+        let Some(table) = &self.paths else {
+            return Prefixes::default();
+        };
+        let found = manifests.into_iter().filter_map(|(path, doc)| {
+            let path = path.as_str();
+            let name = path.rsplit('/').next().unwrap_or("");
+            let spec = table.manifests.iter().find(|m| m.file == name)?;
+            prefix_of(table, spec.prefix.as_ref()?, &doc.0, dir_of(path))
+        });
+        Prefixes(found.collect())
+    }
+}
+
+fn prefix_of(table: &PathTable, key: &KeyPath, doc: &toml::Value, home: &str) -> Option<Prefix> {
+    let text = values(doc, key).first()?.as_str()?;
+    let segments: Vec<String> = text
+        .split(table.separator.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!segments.is_empty()).then(|| Prefix {
+        home: home.to_owned(),
+        segments,
+    })
+}
+
+impl Prefixes {
+    /// The folder of the nearest manifest with a prefix at or above `dir`, and the prefix.
+    pub(crate) fn above(&self, mut dir: &str) -> Option<(&str, &[String])> {
+        loop {
+            if let Some(prefix) = self.0.iter().find(|p| p.home == dir) {
+                return Some((&prefix.home, &prefix.segments));
+            }
+            if dir.is_empty() {
+                return None;
+            }
+            dir = dir_of(dir);
+        }
+    }
+
+    /// The folder of the longest prefix that the module path `segments` starts with, for the
+    /// file at `from`, and the number of segments of the prefix. `Some(Err(()))`: several folders
+    /// have it, and none of them holds the file, so none is the certain one.
+    pub(crate) fn starting(
+        &self,
+        segments: &[String],
+        from: &str,
+    ) -> Option<Result<(&str, usize), ()>> {
+        let matching = || self.0.iter().filter(|p| segments.starts_with(&p.segments));
+        let length = matching().map(|p| p.segments.len()).max()?;
+        let mut longest: Vec<&Prefix> = matching().filter(|p| p.segments.len() == length).collect();
+        let holding = longest
+            .iter()
+            .filter(|p| strip_dir(from, &p.home).is_some())
+            .max_by_key(|p| p.home.len());
+        if let Some(&nearest) = holding {
+            longest = vec![nearest];
+        }
+        longest.dedup_by(|a, b| a.home == b.home);
+        Some(match longest.as_slice() {
+            [one] => Ok((&one.home, length)),
+            _ => Err(()),
+        })
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Roots {
+    pub prefixes: Prefixes,
     roots: Vec<Root>,
     /// The names that manifests list as dependencies, in the form of an import name.
     dependencies: HashSet<String>,
 }
 
 impl Roots {
-    /// Read the manifests. A manifest that is not valid TOML is a loss. A root with no file
-    /// below it is dropped, because no module path can reach it.
+    /// Read the manifests. A root with no file below it is dropped, because no module path can
+    /// reach it.
     pub fn read(
         table: &PathTable,
-        manifests: &[ManifestFile],
+        documents: &[Document<'_>],
         is_dir: impl Fn(&str) -> bool,
-    ) -> (Self, Vec<InputLoss>) {
+    ) -> Self {
         let mut roots = Vec::new();
+        let mut prefixes = Vec::new();
         let mut dependencies = HashSet::new();
-        let mut losses = Vec::new();
         let mut homes = vec![String::new()];
-        for manifest in manifests {
-            let name = manifest.path.as_str().rsplit('/').next().unwrap_or("");
-            let Some(spec) = table.manifests.iter().find(|m| m.file == name) else {
-                continue;
-            };
-            let home = dir_of(manifest.path.as_str()).to_owned();
-            match toml::from_str::<toml::Value>(&manifest.text) {
-                Ok(doc) => {
-                    declared(spec, &doc, &home, &mut roots, &mut dependencies);
-                    homes.push(home);
-                }
-                Err(_) => losses.push(InputLoss::at(
-                    manifest.path.clone(),
-                    LossReason::ManifestError,
-                )),
-            }
+        for document in documents {
+            declared(document, &mut roots, &mut dependencies);
+            prefixes.extend(
+                document
+                    .spec
+                    .prefix
+                    .as_ref()
+                    .and_then(|key| prefix_of(table, key, &document.value, &document.home)),
+            );
+            homes.push(document.home.clone());
         }
         homes.sort();
         homes.dedup();
@@ -100,13 +180,11 @@ impl Roots {
         }
         let mut seen = HashSet::new();
         roots.retain(|r| (r.dir.is_empty() || is_dir(&r.dir)) && seen.insert(r.dir.clone()));
-        (
-            Self {
-                roots,
-                dependencies,
-            },
-            losses,
-        )
+        Self {
+            prefixes: Prefixes(prefixes),
+            roots,
+            dependencies,
+        }
     }
 
     /// The roots in the order of a search from the file at `path`: the roots above the file,
@@ -152,13 +230,12 @@ pub(crate) fn place(home: &str, value: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn declared(
-    spec: &ManifestSpec,
-    doc: &toml::Value,
-    home: &str,
-    roots: &mut Vec<Root>,
-    dependencies: &mut HashSet<String>,
-) {
+fn declared(document: &Document<'_>, roots: &mut Vec<Root>, dependencies: &mut HashSet<String>) {
+    let Document {
+        home,
+        spec,
+        value: doc,
+    } = document;
     for key in &spec.roots {
         for text in strings(&values(doc, key)) {
             roots.extend(place(home, text).map(|dir| Root {

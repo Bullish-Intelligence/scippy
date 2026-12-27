@@ -66,10 +66,7 @@ impl Resolver<'_> {
     fn path_segment(&self, file: FileId, prefix: &str) -> Answer {
         match self.locate(file, prefix) {
             Located::File(unit) => Answer::target(Target::Module(unit), Route::Segment),
-            Located::Outside(listing) => Answer::target(
-                Target::Outside(Outside::new(self.split(prefix), None, listing)),
-                Route::Segment,
-            ),
+            Located::Outside(outside) => Answer::target(Target::Outside(outside), Route::Segment),
             Located::Folder(_) => Answer::unresolved(Reason::NamespaceFolder),
             Located::Missing => Answer::unresolved(Reason::ModuleNotFound),
         }

@@ -26,8 +26,7 @@ not_imported = ["main", "*_test"]
 [paths]
 separator = "/"
 climb = "~"
-templates = ["{path}.none"]
-package_file = "none.txt"
+templates = []
 version_mark = "v"
 steps = ["roots"]
 implicit_roots = [""]

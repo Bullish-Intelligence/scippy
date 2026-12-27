@@ -898,6 +898,7 @@ dependencies = [
  "scippy-model",
  "scippy-scip",
  "tempfile",
+ "tree-sitter-python",
 ]
 
 [[package]]
@@ -910,6 +911,7 @@ dependencies = [
  "streaming-iterator",
  "toml",
  "tree-sitter",
+ "tree-sitter-gomod-orchard",
  "tree-sitter-language",
  "tree-sitter-python",
 ]
@@ -943,6 +945,7 @@ dependencies = [
  "scippy-engine",
  "scippy-model",
  "tempfile",
+ "tree-sitter-gomod-orchard",
  "tree-sitter-python",
  "tree-sitter-rust",
 ]
@@ -1195,6 +1198,16 @@ dependencies = [
  "cc",
  "regex",
  "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-gomod-orchard"
+version = "0.5.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d237b29aebbbff10caafcd62f573bad48448edb4ee228bf8c61614564b4c576"
+dependencies = [
+ "cc",
  "tree-sitter-language",
 ]
 

@@ -1,6 +1,6 @@
 //! What the `[symbols]` table of a pack says about files and about the project.
 
-use scippy_engine::{Claim, Grammar, Grammars, Pack, PackSource};
+use scippy_engine::{Claim, Grammar, Grammars, Pack, PackSource, Prefixes};
 use scippy_model::ProjectRelativePath;
 
 fn pack(module: &str) -> Pack {
@@ -48,7 +48,7 @@ fn path(text: &str) -> ProjectRelativePath {
 #[test]
 fn a_package_file_stands_for_its_folder() {
     let pack = pack("package");
-    let names = |p: &str| pack.module_names(&path(p)).join("/");
+    let names = |p: &str| pack.module_names(&path(p), &Prefixes::default()).join("/");
     assert_eq!(names("a/b.py"), "a/b");
     assert_eq!(names("a/b/__init__.py"), "a/b");
     // The package file of the project root has no module name.
@@ -63,7 +63,8 @@ fn a_package_file_stands_for_its_folder() {
 #[test]
 fn without_packages_each_file_is_a_module() {
     let pack = pack("file");
-    assert_eq!(pack.module_names(&path("a/__init__.py")), ["a", "__init__"]);
+    let names = pack.module_names(&path("a/__init__.py"), &Prefixes::default());
+    assert_eq!(names, ["a", "__init__"]);
     assert_eq!(pack.hidden_by(&path("a.py")), None);
 }
 
@@ -78,7 +79,10 @@ fn an_ending_alone_is_no_source_file() {
 #[test]
 fn the_first_key_with_a_text_names_the_project() {
     let pack = pack("file");
-    let named = |text: &str| pack.symbols().project_name(text);
+    let named = |text: &str| {
+        let doc = pack.manifest(&path("m.toml"), text)?;
+        Some(pack.symbols().project_name(&doc))
+    };
     let found = named("a.name = 1\nb.name = \"n\"\n").expect("a manifest");
     assert_eq!(found.name.as_deref(), Some("n"));
     assert_eq!(found.version, None);
