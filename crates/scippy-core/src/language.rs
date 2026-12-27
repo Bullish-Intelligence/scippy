@@ -12,10 +12,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use scippy_model::{
-    DeclKind, Diagnostic, Digests, IdentityFamily, InputLoss, InputProblem, OutlineRecord, Package,
-    ProjectRelativePath, ReferenceKind, Scope, SymbolKind,
+    DeclKind, Descriptor, Diagnostic, Digests, IdentityFamily, InputLoss, InputProblem,
+    OutlineRecord, Package, ProjectRelativePath, ReferenceKind, Scope, SymbolKind,
 };
-use scippy_scip::Descriptor;
 
 use crate::error::PrepareError;
 use crate::project::{InputLimits, ProjectFile};

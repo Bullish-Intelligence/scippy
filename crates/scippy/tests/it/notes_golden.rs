@@ -144,3 +144,35 @@ fn the_first_line_of_a_note_counts_and_similar_names_stay_apart() {
     assert!(targets.contains(&"First"), "{targets:?}");
     assert!(targets.iter().any(|t| t.contains("one")), "{targets:?}");
 }
+
+/// A heading of a note and a note in the folder of the same name are two things, and so are two
+/// headings that differ only in a character that a symbol has to quote.
+#[test]
+fn a_heading_and_a_note_with_one_path_have_two_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("a")).unwrap();
+    fs::write(root.join("a.md"), "# b\n\n# x/y\n\n# x_y\n\ntext ^b\n").unwrap();
+    fs::write(root.join("a/b.md"), "# c\n").unwrap();
+    let indexed = Scippy::open(root).index().expect("the notes index");
+    let symbols: Vec<&str> = indexed
+        .snapshot()
+        .entities
+        .iter()
+        .map(|e| {
+            e.symbol
+                .trim_start_matches("scippy notes workspace . notes/")
+        })
+        .collect();
+    for symbol in [
+        "a/",
+        "a/b#",
+        "a/`x/y`#",
+        "a/x_y#",
+        "a/`block:b`.",
+        "a/b/",
+        "a/b/c#",
+    ] {
+        assert!(symbols.contains(&symbol), "{symbol}: {symbols:?}");
+    }
+}

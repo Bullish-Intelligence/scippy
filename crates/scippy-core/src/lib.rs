@@ -30,11 +30,10 @@ mod stagelog;
 /// The shared vocabulary lives in `scippy-model`. These re-exports are the part that a pack and a
 /// caller of [`analyze`] need.
 pub use scippy_model::{
-    DeclKind, Diagnostic, Digests, IdentityFamily, InputLoss, InputProblem, LossReason, LossScope,
-    LostFile, OutlineKind, OutlineRecord, Package, ProjectRelativePath, ReferenceKind, Scope,
-    Severity, Snapshot, Stage, SymbolId, SymbolKind,
+    DeclKind, Descriptor, Diagnostic, Digests, IdentityFamily, InputLoss, InputProblem, LossReason,
+    LossScope, LostFile, OutlineKind, OutlineRecord, Package, ProjectRelativePath, ReferenceKind,
+    Scope, Severity, Snapshot, Stage, SymbolId, SymbolKind,
 };
-pub use scippy_scip::Descriptor;
 
 pub use data_pack::DataPack;
 pub use error::{PrepareError, ScippyError};

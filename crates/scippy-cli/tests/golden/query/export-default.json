@@ -78,7 +78,7 @@
       },
       {
         "id": 2,
-        "symbol": "scippy notes workspace . notes/notes/note/`Überblick`/",
+        "symbol": "scippy notes workspace . notes/notes/note/`Überblick`#",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Überblick",
@@ -109,7 +109,7 @@
       },
       {
         "id": 4,
-        "symbol": "scippy notes workspace . notes/notes/note/Details/",
+        "symbol": "scippy notes workspace . notes/notes/note/Details#",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Details",
@@ -126,7 +126,7 @@
       },
       {
         "id": 5,
-        "symbol": "scippy notes workspace . notes/notes/note/Deep/",
+        "symbol": "scippy notes workspace . notes/notes/note/Deep#",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Deep",
@@ -157,7 +157,7 @@
       },
       {
         "id": 7,
-        "symbol": "scippy notes workspace . notes/notes/note/Second/",
+        "symbol": "scippy notes workspace . notes/notes/note/Second#",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Second",
@@ -174,7 +174,7 @@
       },
       {
         "id": 8,
-        "symbol": "scippy notes workspace . notes/notes/note/Closing/",
+        "symbol": "scippy notes workspace . notes/notes/note/Closing#",
         "kind": "section",
         "symbol_kind": "Namespace",
         "name": "Closing",

@@ -33,7 +33,7 @@
         ],
         "source": null,
         "target": {
-          "symbol": "scippy notes workspace . notes/notes/t/Sub/",
+          "symbol": "scippy notes workspace . notes/notes/t/Sub#",
           "file": null
         },
         "target_path": "notes/t.md",
@@ -71,7 +71,7 @@
         ],
         "source": null,
         "target": {
-          "symbol": "scippy notes workspace . notes/notes/a/Own/",
+          "symbol": "scippy notes workspace . notes/notes/a/Own#",
           "file": null
         },
         "target_path": "notes/a.md",

@@ -66,12 +66,20 @@ impl std::error::Error for ScippyError {
     }
 }
 
+impl From<scippy_model::SymbolError> for ScippyError {
+    fn from(error: scippy_model::SymbolError) -> Self {
+        Self::InvalidSymbol {
+            symbol: error.symbol,
+            reason: error.reason,
+        }
+    }
+}
+
 impl From<scippy_scip::ScipError> for ScippyError {
     fn from(error: scippy_scip::ScipError) -> Self {
         use scippy_scip::ScipError as E;
         match error {
             E::InvalidRoot { path, reason } => Self::InvalidRoot { path, reason },
-            E::InvalidSymbol { symbol, reason } => Self::InvalidSymbol { symbol, reason },
             E::InvalidRange {
                 path,
                 start_byte,

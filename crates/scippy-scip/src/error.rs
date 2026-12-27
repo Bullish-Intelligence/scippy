@@ -10,10 +10,6 @@ pub enum ScipError {
         path: PathBuf,
         reason: String,
     },
-    InvalidSymbol {
-        symbol: String,
-        reason: String,
-    },
     InvalidRange {
         path: String,
         start_byte: u32,
@@ -32,9 +28,6 @@ impl fmt::Display for ScipError {
         match self {
             Self::InvalidRoot { path, reason } => {
                 write!(f, "invalid project root {}: {reason}", path.display())
-            }
-            Self::InvalidSymbol { symbol, reason } => {
-                write!(f, "invalid symbol {symbol:?}: {reason}")
             }
             Self::InvalidRange {
                 path,

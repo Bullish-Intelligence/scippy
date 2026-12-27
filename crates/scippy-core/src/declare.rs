@@ -4,11 +4,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 use scippy_model::{
-    BaseKind, Code, DeclKind, Declaration, Digests, Entity, EntityId, EntityKey, EntityOriginKey,
-    FileIx, KeyPart, Kind, OutlineRecord, Package, ProjectRelativePath, Scope, Site, Span,
-    SymbolId, SymbolKind, sha256_hex,
+    BaseKind, Code, DeclKind, Declaration, Descriptor, Digests, Entity, EntityId, EntityKey,
+    EntityOriginKey, FileIx, KeyPart, Kind, OutlineRecord, Package, ProjectRelativePath, Scope,
+    Site, Span, SymbolId, SymbolKind, sha256_hex,
 };
-use scippy_scip::{Descriptor, global_symbol};
 
 use crate::error::ScippyError;
 use crate::language::{
@@ -256,7 +255,7 @@ impl Declarer<'_> {
         let module = self.model.module_identity(document);
         let module = match module.filter(|m| m.reach == Reach::Global) {
             Some(identity) => {
-                let symbol = global_symbol(self.package, &identity.descriptors)?;
+                let symbol = SymbolId::global(self.package, &identity.descriptors)?;
                 let record = record(Vec::new(), &document.outline);
                 let digests = document.unit.as_ref().map(unit_digests);
                 let draft = Draft::new(symbol, identity, Some(record), digests);
@@ -318,7 +317,7 @@ impl Declarer<'_> {
         for (i, d) in document.declarations.iter().enumerate() {
             let (scopes, identity) = &identities[i];
             let symbol = match identity.reach {
-                Reach::Global => global_symbol(self.package, &identity.descriptors)?,
+                Reach::Global => SymbolId::global(self.package, &identity.descriptors)?,
                 Reach::Document => {
                     let next = locals.len() as u32;
                     let key = d.local.map_or_else(
@@ -447,7 +446,7 @@ impl Declarer<'_> {
             };
         }
         let mut parents: Vec<KeyPart> = draft.descriptors.iter().map(key_part).collect();
-        // `global_symbol` refuses a symbol without a descriptor.
+        // `SymbolId::global` refuses a symbol without a descriptor.
         let mut own = parents.pop().unwrap_or_else(|| KeyPart::new("term", ""));
         let outline = draft.record.as_ref().and_then(|r| r.outline.as_ref());
         if let Some(id) = outline.and_then(|o| o.external_id.as_deref()) {

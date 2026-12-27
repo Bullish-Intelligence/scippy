@@ -66,12 +66,8 @@ fn note_parts(path: &ProjectRelativePath) -> Vec<Descriptor> {
     path.strip_suffix(".md")
         .unwrap_or(path)
         .split('/')
-        .map(|part| Descriptor::Namespace(clean_name(part)))
+        .map(|part| Descriptor::Namespace(part.to_owned()))
         .collect()
-}
-
-fn clean_name(name: &str) -> String {
-    name.replace(['/', '\\', '\n', '\r', '\t'], "_")
 }
 
 fn note_kind(kind: DeclKind) -> SymbolKind {
@@ -105,27 +101,24 @@ impl ProjectModel for NotesModel {
     fn identity(
         &self,
         document: &PackDocument,
-        scopes: &[Scope],
+        _: &[Scope],
         declaration: &Scope,
         _: &[Scope],
     ) -> Identity {
         let mut descriptors = vec![Descriptor::Namespace("notes".into())];
         descriptors.extend(note_parts(&document.path));
-        for s in scopes {
-            descriptors.push(Descriptor::Term(clean_name(&s.name)));
-        }
-        let local = declaration.kind == DeclKind::Alias;
+        let name = declaration.name.clone();
+        // A heading is no namespace: `# b` in `a.md` and the note `a/b.md` would be one symbol.
         descriptors.push(match declaration.kind {
-            DeclKind::Section => Descriptor::Namespace(clean_name(&declaration.name)),
-            DeclKind::Alias => Descriptor::Term(clean_name(&declaration.name)),
-            _ => Descriptor::Term(clean_name(&declaration.name)),
+            DeclKind::Section => Descriptor::Type(name),
+            _ => Descriptor::Term(name),
         });
+        let reach = match declaration.kind {
+            DeclKind::Alias => Reach::Document,
+            _ => Reach::Global,
+        };
         Identity {
-            reach: if local {
-                Reach::Document
-            } else {
-                Reach::Global
-            },
+            reach,
             descriptors,
             kind: note_kind(declaration.kind),
             display_name: declaration.name.clone(),
@@ -471,7 +464,8 @@ fn find_links(text: &str, code: &Code, markup: &Markup) -> Vec<PackLink> {
     let bytes = text.as_bytes();
     let mut out: Vec<PackLink> = Vec::new();
     let mut i = 0;
-    while i < bytes.len() {
+    while let Some(next) = text[i..].find(['[', '!']) {
+        i += next;
         // A definition is no link of its own. It names the target of the links that use it.
         if let Some(end) = code.end(i).or_else(|| end_at(&markup.definitions.spans, i)) {
             i = end;
@@ -789,7 +783,7 @@ fn analyze_notes(input: &PackInput) -> PackOutput {
             // Each section of a note has its own name, and so its own symbol.
             let mut unique = heading.clone();
             let mut n = 1;
-            while !names.insert(clean_name(&unique)) {
+            while !names.insert(unique.clone()) {
                 n += 1;
                 unique = format!("{heading} ({n})");
             }

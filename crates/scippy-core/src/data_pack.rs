@@ -9,10 +9,9 @@ use std::sync::Arc;
 
 use scippy_engine::{Claim, Listing, ModuleNames, Outside, Pack, Prefixes, ProjectName};
 use scippy_model::{
-    DeclKind, InputProblem, LossReason, Package, ProjectRelativePath, Scope, Severity, Stage,
-    SymbolKind,
+    DeclKind, Descriptor, InputProblem, LossReason, Package, ProjectRelativePath, Scope, Severity,
+    Stage, SymbolKind,
 };
-use scippy_scip::Descriptor;
 
 use crate::engine::analyze_with_engine;
 use crate::error::PrepareError;

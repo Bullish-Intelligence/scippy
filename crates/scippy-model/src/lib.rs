@@ -2,7 +2,7 @@
 //!
 //! This crate holds the types that every stage of an analysis run shares. It does no work: no
 //! file access, no parsing, and no resolution. It depends on no other crate of the workspace.
-//! A constructor proves a value once ([`ProjectRelativePath::new`], [`SymbolId::parse`],
+//! A constructor proves a value once ([`ProjectRelativePath::new`], [`SymbolId::global`],
 //! [`Candidates::new`]), and no later stage checks it again.
 
 mod candidates;
@@ -32,4 +32,4 @@ pub use records::{
     OutlineRecord, PathProbe,
 };
 pub use span::{LineIndex, Range};
-pub use symbol::{SymbolError, SymbolId, SymbolKind};
+pub use symbol::{Descriptor, SymbolError, SymbolId, SymbolKind};

@@ -11,10 +11,9 @@ use std::sync::Arc;
 use scippy_model::{
     AmbiguityKind, Candidates, Diagnostic, Digests, Edge, EdgeKind, Entity, EntityId, FileFacts,
     FileIx, IdentityFamily, Link, Outcome, OutsideEntity, OutsideId, Package, PathProbe,
-    ProjectRelativePath, Reference, ReferenceKind, ReferenceUse, Severity, Span, Stage, Target,
-    sha256_hex,
+    ProjectRelativePath, Reference, ReferenceKind, ReferenceUse, Severity, Span, Stage, SymbolId,
+    Target, sha256_hex,
 };
-use scippy_scip::global_symbol;
 
 use crate::declare::{Declared, Declarer, entity_kind};
 use crate::error::ScippyError;
@@ -130,7 +129,7 @@ impl Facts {
         let mut outside = Vec::with_capacity(output.outside.len());
         for identity in output.outside {
             outside.push(
-                match global_symbol(&identity.package, &identity.descriptors) {
+                match SymbolId::global(&identity.package, &identity.descriptors) {
                     Ok(symbol) => Some(OutsideEntity {
                         key: symbol.as_str().to_owned(),
                         kind: entity_kind(identity.kind),

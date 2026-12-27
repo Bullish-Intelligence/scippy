@@ -110,11 +110,11 @@ fn a_link_to_a_repeated_heading_reaches_the_one_that_it_names() {
     assert_eq!(
         names,
         [
-            "Setup/",
-            "`Setup (2)`/",
-            "`Setup (3)`/",
-            "Setup/",
-            "`Setup (2)`/"
+            "Setup#",
+            "`Setup (2)`#",
+            "`Setup (3)`#",
+            "Setup#",
+            "`Setup (2)`#"
         ]
     );
 }
