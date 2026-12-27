@@ -7,6 +7,7 @@ mod shared_cache;
 
 mod beside;
 mod digests;
+mod go;
 mod python;
 mod rust_cycles;
 mod symbols;

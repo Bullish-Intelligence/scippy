@@ -12,7 +12,7 @@ The `index` command accepts a project root. It writes `index.scip` by default.
 scippy index ./project --output ./build/project.scip
 ```
 
-Scippy indexes Python, Rust and Markdown files, and reads the `pyproject.toml` manifests of Python
+Scippy indexes Python, Rust, Go and Markdown files, and reads the `pyproject.toml` manifests of Python
 projects. `Cargo.toml` files tell which crates of a workspace use each other. The Markdown support is early.
 
 ## Set limits

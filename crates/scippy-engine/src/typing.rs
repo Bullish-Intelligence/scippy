@@ -267,6 +267,9 @@ impl Resolver<'_> {
     }
 
     fn ty_of_annotation_inner(&self, file: FileId, span: Span, holder: Option<Atom>) -> Ty {
+        if let Some(class) = self.written_class(file, span) {
+            return vec![Atom::Inst(class, Vec::new())];
+        }
         let Some(expr) = self.facts(file).exprs.get(&span) else {
             return self.annotation_name(file, span, holder);
         };
@@ -302,6 +305,14 @@ impl Resolver<'_> {
             }
             Expr::Call { .. } | Expr::Await { .. } | Expr::Slice { .. } => unknown(),
         }
+    }
+
+    /// The class without a name that the written type at `span` declares.
+    fn written_class(&self, file: FileId, span: Span) -> Option<DefId> {
+        let facts = self.facts(file);
+        let local = *facts.index.by_extent.get(&span)?;
+        let unnamed = facts.def(local).decl().is_some_and(|d| d.unnamed);
+        unnamed.then_some(DefId { file, local })
     }
 
     /// The types of the arguments of a written type. Too large arguments are unknown.

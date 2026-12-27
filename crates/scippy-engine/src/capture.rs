@@ -476,6 +476,10 @@ pub(crate) struct DefinitionRule {
     pub member_of: Option<Slot>,
     /// The name of the declaration is a reference too, such as a field that names its type.
     pub also_reference: bool,
+    /// The declaration has no name, such as a record type that is written where it is used.
+    /// `name` is the word that opens it. Nothing can name it and no list holds it, and a written
+    /// type at its place is the class itself.
+    pub unnamed: bool,
     /// When the scope already has an earlier binding of the name, this declares nothing and the
     /// name is a reference.
     pub redeclares: bool,
@@ -925,6 +929,7 @@ impl<'q> Shape<'q> {
             member_of: self.optional(C::MemberOf)?,
             also_reference: self.flag("definition.also-reference")?,
             redeclares: self.flag("definition.redeclares")?,
+            unnamed: self.flag("definition.unnamed")?,
             element_by_position,
             hidden_in_head: self.flag("definition.hidden-in-head")?,
             positional_only: self.flag("definition.positional")?,

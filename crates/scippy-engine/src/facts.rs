@@ -173,6 +173,8 @@ pub struct Decl {
     /// Something outside the body builds the declaration: a decorator, or a metaclass. It can give
     /// a class a constructor that the code does not show.
     pub built: bool,
+    /// The code gives it no name, so it is no declaration that a list or a symbol holds.
+    pub unnamed: bool,
     pub written: Written,
 }
 

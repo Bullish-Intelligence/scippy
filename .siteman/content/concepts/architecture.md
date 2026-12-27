@@ -14,7 +14,7 @@ set. The store, SCIP export and report are projections of that fact set.
 ## Packs
 
 A pack is a data folder with a manifest, tree-sitter queries and optionally pure glue functions.
-Python, Rust and Notes are the built-in packs. A pack never resolves its own references.
+Python, Rust, Go and Notes are the built-in packs. A pack never resolves its own references.
 
 ## Store
 

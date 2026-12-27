@@ -58,6 +58,7 @@ fn handwritten_facts_use_the_same_resolver_as_parsed_facts() {
                 member_of: None,
                 also_reference: false,
                 redeclares: false,
+                unnamed: false,
                 hidden_in_head: false,
                 outward: false,
                 written: Written::default(),

@@ -36,6 +36,11 @@ fn load(source: &PackSource) -> DataPack {
     }
 }
 
+pub fn go() -> &'static DataPack {
+    static PACK: LazyLock<DataPack> = LazyLock::new(|| load(&embedded::go()));
+    &PACK
+}
+
 pub fn python() -> &'static DataPack {
     static PACK: LazyLock<DataPack> = LazyLock::new(|| load(&embedded::python()));
     &PACK
@@ -55,7 +60,11 @@ mod tests {
     /// The embedded text is the text of the folder, so no file of a pack can be missed.
     #[test]
     fn each_embedded_pack_is_its_folder_and_loads() {
-        for (id, embedded) in [("python", embedded::python()), ("rust", embedded::rust())] {
+        for (id, embedded) in [
+            ("go", embedded::go()),
+            ("python", embedded::python()),
+            ("rust", embedded::rust()),
+        ] {
             let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../packs")
                 .join(id);

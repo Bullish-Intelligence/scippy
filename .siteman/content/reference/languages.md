@@ -20,6 +20,15 @@ It does no type inference, so a field or a method of any other value, as in `val
 The names of macros and the items that a macro makes have none either. A name that the pack cannot place
 has no target. `packs/rust/RESOLUTION.md` has the full list and the measured accuracy.
 
+## Go
+
+The Go pack reads `.go` files and `go.mod`. It follows packages, imports, blocks and the types that the
+code writes, so it links fields and methods too, also of embedded types. It skips what the go tool
+skips: `vendor`, `testdata`, and names that start with `_` or `.`.
+
+It does no inference of generic types, and it does not read the standard library or the dependencies, so
+their members have no target. `packs/go/RESOLUTION.md` has the full list and the measured accuracy.
+
 ## Notes
 
 The Notes pack is early. It reads every `.md` file and links headings, block anchors, wikilinks and

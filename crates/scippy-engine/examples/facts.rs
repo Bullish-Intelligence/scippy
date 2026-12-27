@@ -47,7 +47,7 @@ fn walk(dir: &Path, root: &Path, pack: &Pack, out: &mut Vec<RawFile>) -> std::io
         let name = entry.file_name().to_string_lossy().into_owned();
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            if !pack.skips_dir(&name) {
+            if !pack.skips(&name) {
                 walk(&path, root, pack, out)?;
             }
         } else if kind.is_file() {

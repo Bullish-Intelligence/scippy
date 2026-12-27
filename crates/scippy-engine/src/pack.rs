@@ -152,6 +152,9 @@ struct RawMeta {
     extensions: Vec<String>,
     #[serde(default)]
     skip_dirs: Vec<String>,
+    /// A file or folder whose name starts with one of these is no part of the project.
+    #[serde(default)]
+    skip_prefixes: Vec<String>,
     queries: Vec<String>,
 }
 
@@ -228,6 +231,7 @@ pub struct Pack {
     pub(crate) grammar: Grammar,
     extensions: Vec<String>,
     skip_dirs: HashSet<String>,
+    skip_prefixes: Vec<String>,
     pub(crate) queries: Vec<QueryFile>,
     pub(crate) builtins: HashMap<String, DeclKind>,
     pub(crate) builtin_classes: BuiltinClasses,
@@ -284,6 +288,7 @@ impl Pack {
             grammar,
             extensions: raw.pack.extensions,
             skip_dirs: raw.pack.skip_dirs.into_iter().collect(),
+            skip_prefixes: raw.pack.skip_prefixes,
             queries,
             builtins: raw.names.builtins.by_name()?,
             builtin_classes: BuiltinClasses::default(),
@@ -356,9 +361,14 @@ impl Pack {
             .find_map(|e| name.strip_suffix(e.as_str()))
     }
 
-    /// The pack never looks inside a folder of this name.
-    pub fn skips_dir(&self, name: &str) -> bool {
+    /// The pack never looks inside a folder of this name, and takes no file or folder whose
+    /// name starts with one of the skipped prefixes.
+    pub fn skips(&self, name: &str) -> bool {
         self.skip_dirs.contains(name)
+            || self
+                .skip_prefixes
+                .iter()
+                .any(|p| name.starts_with(p.as_str()))
     }
 
     /// The names of the manifests that the pack reads.

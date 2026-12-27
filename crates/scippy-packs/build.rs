@@ -6,7 +6,7 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-const PACKS: [&str; 2] = ["python", "rust"];
+const PACKS: [&str; 3] = ["go", "python", "rust"];
 
 fn main() {
     let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");

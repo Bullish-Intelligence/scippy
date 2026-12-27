@@ -325,7 +325,12 @@ impl<'a> LinkedFacts<'a> {
         let in_function = facts
             .scope_chain(def.scope)
             .any(|s| facts.scope(s).hides_locals || facts.scope(s).deferred);
-        if !def.is_local() && !in_function {
+        // Nothing can name a member of a type without a name from outside its file.
+        let of_unnamed = facts.scope_chain(def.scope).any(|s| {
+            let class = facts.index.by_extent.get(&facts.scope(s).span);
+            class.is_some_and(|c| facts.def(*c).decl().is_some_and(|d| d.unnamed))
+        });
+        if !def.is_local() && !in_function && !of_unnamed {
             return None;
         }
         let same = |other: &&crate::facts::Def| {
@@ -345,7 +350,7 @@ impl<'a> LinkedFacts<'a> {
 
     fn declaration_of(&self, id: DefId) -> Option<Declaration<'_>> {
         let def = self.file(id.file).facts().def(id.local);
-        let decl = def.decl()?;
+        let decl = def.decl().filter(|decl| !decl.unnamed)?;
         Some(Declaration {
             id,
             owner: self.owners.get(&id).copied(),

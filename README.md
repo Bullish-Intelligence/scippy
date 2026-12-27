@@ -23,7 +23,7 @@ The working rules of the design are:
 
 ## Current language support
 
-Three packs are built in. Python is the most complete one. The Notes pack is early:
+Four packs are built in. Python is the most complete one. The Notes pack is early:
 [docs/plan.md](docs/plan.md#review-of-steps-1-to-6) lists where it gives no answers.
 
 **Python** is the folder `packs/python`: a table and tree-sitter queries. It reads `pyproject.toml`, resolves
@@ -34,7 +34,13 @@ does not parse.
 **Rust** (`packs/rust`) links names, paths and imports across the modules and crates of a workspace,
 and the fields and methods that code reaches through a type or `self`. It does no type inference, so
 `value.method()` has no link. [RESOLUTION.md](packs/rust/RESOLUTION.md) has the list and the measured
-accuracy. **Notes** (`languages/notes`) reads every `.md` file: headings, block anchors, front matter,
+accuracy.
+
+**Go** (`packs/go`) follows the Go specification for names, packages and `go.mod`, and reads written
+types, so it links most fields and methods too. It does no inference of generic types.
+[RESOLUTION.md](packs/go/RESOLUTION.md) has the list and the measured accuracy.
+
+**Notes** (`languages/notes`) reads every `.md` file: headings, block anchors, front matter,
 wikilinks and Markdown links, also to code. The legacy Stack Graphs Python pack, the TypeScript
 pack and the Loci notes pack have been removed.
 

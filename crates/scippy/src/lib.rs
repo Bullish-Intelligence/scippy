@@ -76,9 +76,14 @@ impl Scippy {
         &self.config
     }
 
-    /// The built-in packs. Python and Rust are data folders.
-    pub fn packs() -> [&'static dyn LanguagePack; 3] {
-        [scippy_packs::python(), &NotesPack, scippy_packs::rust()]
+    /// The built-in packs. Python, Rust and Go are data folders.
+    pub fn packs() -> [&'static dyn LanguagePack; 4] {
+        [
+            scippy_packs::python(),
+            &NotesPack,
+            scippy_packs::rust(),
+            scippy_packs::go(),
+        ]
     }
 
     fn request(&self) -> IndexRequest {

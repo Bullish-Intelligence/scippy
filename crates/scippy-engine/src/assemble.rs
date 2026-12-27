@@ -110,6 +110,7 @@ pub struct DefDraft {
     pub member_of: Option<Span>,
     pub also_reference: bool,
     pub redeclares: bool,
+    pub unnamed: bool,
     pub hidden_in_head: bool,
     /// The name binds in the nearest scope around it that is no part of an expression.
     pub outward: bool,
@@ -353,6 +354,7 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     into.member_of = into.member_of.or(other.member_of);
     into.also_reference |= other.also_reference;
     into.redeclares |= other.redeclares;
+    into.unnamed |= other.unnamed;
     into.hidden_in_head |= other.hidden_in_head;
     into.outward |= other.outward;
     // Of several places after which the name is visible, the first one counts.
@@ -433,7 +435,11 @@ fn namespace_of(kind: DeclKind) -> u8 {
 
 fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) -> Def {
     Def {
-        name: slice(text, d.name_span).to_owned(),
+        // A name that no code can write, for a declaration that has none.
+        name: match d.unnamed {
+            true => format!("@{}", d.name_span.start),
+            false => slice(text, d.name_span).to_owned(),
+        },
         name_span: d.name_span,
         extent: d.extent,
         scope,
@@ -447,6 +453,7 @@ fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) 
             kind: d.kind,
             body: d.body,
             hidden_in_head: d.hidden_in_head,
+            unnamed: d.unnamed,
             built: false,
             summary: d.extent,
             digests: None,

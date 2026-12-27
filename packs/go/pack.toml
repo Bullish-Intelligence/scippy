@@ -1,0 +1,98 @@
+# The Go pack: the table. The queries are in the `.scm` files of this folder.
+# `RESOLUTION.md` says what the pack resolves. It does no type inference beyond written types.
+[pack]
+id = "go"
+name = "Go"
+grammar = "go"
+extensions = [".go"]
+# The go tool ignores `testdata` and `vendor`, and every file and folder whose name starts with `_` or
+# `.`. `node_modules` holds the packages of another language.
+skip_dirs = ["testdata", "vendor", "node_modules"]
+skip_prefixes = ["_", "."]
+queries = ["declarations.scm", "scopes.scm", "imports.scm", "types.scm"]
+
+# Types and values share one namespace in Go. The split keeps fields and methods, which only a
+# selector reaches, apart from types: an embedded field names its type and is a field.
+[namespaces]
+split_types = true
+
+# The universe block. `true`, `false`, `nil` and `iota` are nodes of their own in the grammar.
+[names.builtins]
+class = [
+    "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32",
+    "float64", "int", "int8", "int16", "int32", "int64", "rune", "string", "uint", "uint8",
+    "uint16", "uint32", "uint64", "uintptr",
+]
+function = [
+    "append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make",
+    "max", "min", "new", "panic", "print", "println", "real", "recover",
+]
+
+[unit]
+of = "folder"
+not_imported = ["main", "*_test"]
+
+[paths]
+separator = "/"
+# No import path holds this character: Go has no relative imports in a module.
+climb = "~"
+templates = []
+# A major version at the end of a path is no part of the name of a package.
+version_mark = "v"
+steps = ["external", "roots"]
+# The first segments of `go list std` (Go 1.26.8), and `C` of cgo. No path of a module starts
+# with one of these.
+external = [
+    "C", "archive", "bufio", "bytes", "cmp", "compress", "container", "context", "crypto",
+    "database", "debug", "embed", "encoding", "errors", "expvar", "flag", "fmt", "go", "hash",
+    "html", "image", "index", "io", "iter", "log", "maps", "math", "mime", "net", "os", "path",
+    "plugin", "reflect", "regexp", "runtime", "slices", "sort", "strconv", "strings", "structs",
+    "sync", "syscall", "testing", "text", "time", "unicode", "unique", "unsafe", "weak",
+]
+
+[[paths.manifests]]
+file = "go.mod"
+grammar = "gomod"
+query = "manifest.scm"
+prefix = "module"
+requirements = { list = "require", name = "name", version = "version" }
+
+[types]
+# A member at the smallest depth of embedding wins, and two at one depth are ambiguous.
+class_order = "breadth"
+tuples = ["tuple"]
+ignore_bases = ["any", "comparable", "error"]
+# A dot import brings the exported names only.
+glob_capitalized = true
+
+# The arguments that a loop yields as its first variable: the key of a map, the value of a
+# channel. The first variable of a slice is an index.
+[types.iterate]
+map = "0"
+chan = "0"
+
+# The arguments that an index, a receive or the second variable of a loop yields.
+[types.index]
+slice = "0"
+map = "1"
+chan = "0"
+
+[types.call]
+func = "0"
+
+[symbols]
+manager = "gomod"
+module = "folder"
+
+# The names of scip-go: the standard library is the package `github.com/golang/go/src`. Its
+# version there is `go` and the version of the `go` line of the project's go.mod, which a pack
+# cannot read into a symbol, so the version is the Go release of the list in `paths.external`.
+[symbols.library]
+name = "github.com/golang/go/src"
+version = "go1.26"
+builtins = "builtin"
+
+[symbols.project]
+manifest = "go.mod"
+name = ["module"]
+version = []

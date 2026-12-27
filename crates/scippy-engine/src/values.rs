@@ -343,7 +343,10 @@ impl Resolver<'_> {
         seen.push((atom.clone(), false));
         let element = match self.written_member(class, &self.pack.types.iter_methods) {
             Ok(Some(method)) => self.iter_elem_after(&self.returned_by(method, atom), seen),
-            Ok(None) => unknown(),
+            Ok(None) => match self.written_as(class) {
+                Some(ty) => self.iter_elem_after(&ty, seen),
+                None => unknown(),
+            },
             Err(limit) => limit,
         };
         seen[place].1 = true;
@@ -385,6 +388,11 @@ impl Resolver<'_> {
     }
 
     pub fn index_elem(&self, ty: &Ty) -> Ty {
+        self.index_elem_after(ty, MAX_ITERATORS)
+    }
+
+    /// `left` bounds the written types that name each other.
+    fn index_elem_after(&self, ty: &Ty, left: usize) -> Ty {
         let mut out = Ty::new();
         for atom in ty {
             let element = match atom {
@@ -394,11 +402,23 @@ impl Resolver<'_> {
                     .index
                     .get(name)
                     .map_or_else(unknown, |p| pick(args, *p)),
+                Atom::Inst(class, _) => match self.written_as(*class) {
+                    Some(_) if left == 0 => too_deep(),
+                    Some(ty) => self.index_elem_after(&ty, left - 1),
+                    None => unknown(),
+                },
                 other => unknown_after(other),
             };
             extend_unique(&mut out, element);
         }
         out
+    }
+
+    /// What a class is declared as, when the code writes a type for it, such as a name for a list
+    /// of another type. An index and a loop read an instance as a value of that type.
+    fn written_as(&self, class: DefId) -> Option<Ty> {
+        let ty = self.def(class).written()?.ty?;
+        Some(self.ty_of_annotation(class.file(), ty, None))
     }
 
     /// A part of a container: a slice of a built-in value, or of one outside the project, is of

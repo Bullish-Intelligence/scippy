@@ -171,6 +171,13 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
   and it is read as a written type, so an alias names its type. When that names no one type, the
   declaration can be a member of any type of its unit: a member of its name is then certain only
   on a type that declares it itself.
+- `definition.unnamed "true"`: a declaration with no name, such as a struct type that is written
+  where it is used. `@name` is the word that opens it. It is in no list and has no symbol of its
+  own, and a written type at its place is the class itself.
+- A class with a written type, such as a name for a list of another type, is read as that type by
+  an index and a loop.
+- `pack.skip_dirs` names folders, and `pack.skip_prefixes` the first characters of file and folder
+  names, that are no part of the project for the pack.
 - `definition.also-reference "true"`: the name of the declaration is a reference too, read by the
   other patterns, such as a field that names its type. Such a pack keeps types and fields in
   separate namespaces, or the reference finds the declaration itself.

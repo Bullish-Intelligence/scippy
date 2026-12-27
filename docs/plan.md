@@ -582,6 +582,10 @@ has the kind `Unspecified` (it was `Variable`), and a module outside has the las
 name (it was empty). The Python code that looked for the package folders of a project is gone: no
 symbol depended on it.
 
+2026-12-27: the Go pack (`packs/go`) is data. Against `scip-go` on chi, toml and cobra it gives the
+same target for more than 99.9% of the links and no wrong one. It needed two small things of the
+engine, for types without a name and for named slice and map types.
+
 Not built, and not hidden behind a shim: layers with included ranges and `injections.scm`, and the split of
 one capture into named spans.
 

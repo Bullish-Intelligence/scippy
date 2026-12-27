@@ -382,6 +382,7 @@ impl<'a> Collector<'a> {
                 member_of: None,
                 also_reference: false,
                 redeclares: false,
+                unnamed: false,
                 hidden_in_head: false,
                 outward: false,
                 written: Written {
@@ -554,6 +555,7 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
         member_of: first(rule.member_of),
         also_reference: rule.also_reference,
         redeclares: rule.redeclares,
+        unnamed: rule.unnamed,
         hidden_in_head: rule.hidden_in_head,
         outward: rule.outward,
         written: Written {
