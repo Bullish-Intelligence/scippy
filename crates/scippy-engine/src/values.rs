@@ -6,7 +6,6 @@
 use crate::facts::{Def, Expr, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
-use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{Resolver, in_own_value};
 use crate::span::{Span, containing};
@@ -119,7 +118,7 @@ impl Resolver<'_> {
                 return false;
             };
             tested.iter().any(|t| match t {
-                Atom::Inst(c, _) | Atom::Class(c) => order.contains(&Ancestor::Class(*c)),
+                Atom::Inst(c, _) | Atom::Class(c) => self.holds_class(&order, *c),
                 _ => false,
             })
         };

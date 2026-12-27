@@ -75,6 +75,19 @@ impl Resolver<'_> {
             Err(Failure::TooDeep) => return Lookup::TooDeep,
         };
         let skip = usize::from(search == Search::BasesOnly);
+        // A declaration that extends an earlier one of its class has that one for a base.
+        if skip == 1 {
+            match self.extended(class) {
+                Ok(Some(earlier)) => {
+                    let own = self.own_members(earlier, name);
+                    if !own.is_empty() {
+                        return Lookup::Found(own);
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => return Lookup::TooDeep,
+            }
+        }
         for ancestor in order.iter().skip(skip) {
             match ancestor {
                 Ancestor::Class(c) => {
@@ -95,8 +108,50 @@ impl Resolver<'_> {
         self.pack.types.ignore_bases.iter().any(|b| b == last)
     }
 
-    /// The declarations of `name` in the body of the class.
+    /// The declarations of a class. One name that a scope declares as a class several times, such
+    /// as in two branches, is one class.
+    pub(crate) fn class_declarations(&self, class: DefId) -> Vec<DefId> {
+        let facts = self.facts(class.file());
+        let def = facts.def(class.local());
+        facts
+            .defs_named(&def.name)
+            .iter()
+            .filter(|l| {
+                let other = facts.def(**l);
+                **l == class.local()
+                    || other.scope == def.scope
+                        && other.kind() == Some(DeclKind::Class)
+                        && other.lasts(facts.scope(def.scope))
+            })
+            .map(|l| Self::id(class.file(), *l))
+            .collect()
+    }
+
+    /// The declaration that gives the bases of a class where code names the class: the first one
+    /// that writes a base, or else the first one.
+    pub(crate) fn class_of_name(&self, class: DefId) -> DefId {
+        let all = self.class_declarations(class);
+        let based = all
+            .iter()
+            .find(|d| self.def(**d).written().is_some_and(|w| !w.bases.is_empty()));
+        *based.unwrap_or(&all[0])
+    }
+
+    /// The members called `name` of one class: those of this declaration, or else those of all
+    /// its declarations.
     fn own_members(&self, class: DefId, name: &str) -> Vec<DefId> {
+        let own = self.members_in(class, name);
+        if !own.is_empty() {
+            return own;
+        }
+        let all = self.class_declarations(class);
+        all.into_iter()
+            .flat_map(|d| self.members_in(d, name))
+            .collect()
+    }
+
+    /// The declarations of `name` in the body of one declaration of a class.
+    fn members_in(&self, class: DefId, name: &str) -> Vec<DefId> {
         let facts = self.facts(class.file());
         let Some(scope) = self.member_scope(class) else {
             return Vec::new();

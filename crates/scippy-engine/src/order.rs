@@ -121,9 +121,50 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// The bases that the header of a class names, in order. A base that adds no members, such as
-    /// `Generic[T]`, is out: a runtime can leave it out too, so it must not break the order.
+    /// The bases of one declaration of a class, in order. A base that names the class itself
+    /// stands for the earlier declaration: its bases take the place of the name. A base that adds
+    /// no members, such as `Generic[T]`, is out: its place never matters.
     fn bases_of(&self, class: DefId) -> Result<Vec<Ancestor>, Failure> {
+        let mut out: Vec<Ancestor> = Vec::new();
+        for (base, name) in self.written_bases(class)? {
+            let found = match base {
+                Some(base) if self.class_declarations(class).contains(&base) => {
+                    match self.earlier_declaration(class) {
+                        Some(earlier) => self.bases_of(earlier)?,
+                        None => vec![Ancestor::Outside(name)],
+                    }
+                }
+                Some(base) => vec![Ancestor::Class(self.class_of_name(base))],
+                None if self.adds_no_members(&name) => Vec::new(),
+                None => vec![Ancestor::Outside(name)],
+            };
+            for one in found {
+                if !out.contains(&one) {
+                    out.push(one);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The earlier declaration that a declaration of a class extends, as `class A(A)` does.
+    pub(crate) fn extended(&self, class: DefId) -> Result<Option<DefId>, Failure> {
+        let all = self.class_declarations(class);
+        let own = self
+            .written_bases(class)?
+            .iter()
+            .any(|(base, _)| base.is_some_and(|b| all.contains(&b)));
+        Ok(self.earlier_declaration(class).filter(|_| own))
+    }
+
+    fn earlier_declaration(&self, class: DefId) -> Option<DefId> {
+        let all = self.class_declarations(class);
+        all.into_iter().take_while(|d| *d != class).last()
+    }
+
+    /// The bases that the header of a class names: the class of the project, when the name
+    /// stands for one, and the last name of the text.
+    fn written_bases(&self, class: DefId) -> Result<Vec<(Option<DefId>, String)>, Failure> {
         if self.limit_hit() {
             return Err(Failure::TooDeep);
         }
@@ -141,16 +182,28 @@ impl Resolver<'_> {
                 if self.limit_hit() || ty.contains(&Atom::TooDeep) {
                     return Err(Failure::TooDeep);
                 }
-                match ty.as_slice() {
-                    [Atom::Class(c)] => Ok(Ancestor::Class(*c)),
-                    _ => Ok(Ancestor::Outside(self.last_name(file, head))),
-                }
-            })
-            .filter(|base| match base {
-                Ok(Ancestor::Outside(text)) => !self.adds_no_members(text),
-                _ => true,
+                Ok((self.one_class(&ty), self.last_name(file, head)))
             })
             .collect()
+    }
+
+    /// The class that every part of a type is: several declarations of one class are one.
+    fn one_class(&self, ty: &[Atom]) -> Option<DefId> {
+        let Some(Atom::Class(first)) = ty.first() else {
+            return None;
+        };
+        let all = self.class_declarations(*first);
+        ty.iter()
+            .all(|a| matches!(a, Atom::Class(c) if all.contains(c)))
+            .then_some(*first)
+    }
+
+    /// The order holds the class, by any of its declarations.
+    pub(crate) fn holds_class(&self, order: &[Ancestor], class: DefId) -> bool {
+        let all = self.class_declarations(class);
+        order
+            .iter()
+            .any(|a| matches!(a, Ancestor::Class(c) if all.contains(c)))
     }
 
     /// `Base[int]` names the class `Base`.

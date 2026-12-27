@@ -10,7 +10,6 @@ use scippy_model::DeclKind;
 use crate::capture::{Packing, Receiver};
 use crate::facts::{Binding, Expr, RefKind, Written};
 use crate::inventory::FileId;
-use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{QueryKey, QueryValue, Resolver};
 use crate::span::Span;
@@ -389,7 +388,7 @@ impl Resolver<'_> {
         };
         self.bound_ty(entity.sites()[0].file(), &bounds)
             .iter()
-            .any(|a| matches!(a, Atom::Inst(c, _) if order.contains(&Ancestor::Class(*c))))
+            .any(|a| matches!(a, Atom::Inst(c, _) if self.holds_class(&order, *c)))
     }
 
     /// The annotation names a type variable that a call or an instance fixes later: the bound is

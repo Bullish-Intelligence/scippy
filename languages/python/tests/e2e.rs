@@ -2635,6 +2635,122 @@ fn a_folder_or_a_distant_module_does_not_win_over_the_standard_library() {
     }
 }
 
+#[test]
+fn the_branches_of_an_if_and_an_else_do_not_merge_their_bases() {
+    // Only one `class Compat` runs. `MixinImpl` derives `Mixin`, so the bases of both branches
+    // together (`Mixin`, `MixinImpl`) have no C3 order. Each branch alone has one.
+    let (_scratch, indexed) = index_files(&[(
+        "m.py",
+        "import sys\n\n\n\
+         class Mixin:\n    def m(self):\n        pass\n\n\n\
+         class MixinImpl(Mixin):\n    def m(self):\n        pass\n\n\n\
+         if sys.argv:\n    class Compat(Mixin):\n        pass\nelse:\n    class Compat(MixinImpl):\n        pass\n\n\n\
+         class Sub(Compat):\n    def k(self):\n        return self.m()\n",
+    )]);
+    // Before the fix, `Compat` and `Sub` got a false `hierarchy-inconsistent` warning, and
+    // `self.m()` became a union of `Mixin#m` and `MixinImpl#m`.
+    assert_eq!(inconsistent_classes(&indexed), []);
+    // The first branch that names a base gives the order: `Sub`, `Compat`, `Mixin`.
+    assert_eq!(
+        indexed.symbols_of("m.py", "return self.m()", "m"),
+        [global("m/Mixin#m().")]
+    );
+}
+
+#[test]
+fn a_class_that_names_its_earlier_declaration_as_a_base_has_no_cycle() {
+    // `class A(A)` extends the earlier class `A`. Both have one symbol, so it is no cycle.
+    let (_scratch, indexed) = index_files(&[(
+        "m.py",
+        "class A:\n    def f(self):\n        pass\n\n\n\
+         class A(A):\n    def g(self):\n        return self.f()\n\n\n\
+         class C(A):\n    def h(self):\n        return self.g()\n",
+    )]);
+    assert_eq!(inconsistent_classes(&indexed), []);
+    assert_eq!(
+        indexed.symbols_of("m.py", "return self.f()", "f"),
+        [global("m/A#f().")]
+    );
+    assert_eq!(
+        indexed.symbols_of("m.py", "return self.g()", "g"),
+        [global("m/A#g().")]
+    );
+}
+
+/// A name that a scope declares as a class several times is one class: its members are those of
+/// all declarations, for a subclass too. A method finds its own declaration first, and `super()`
+/// in a declaration that extends the class reaches the earlier one.
+#[test]
+fn a_class_with_several_declarations_is_one_class() {
+    let lib = "\
+class Base:
+    def shared(self):
+        pass
+
+
+class Model:
+    def save(self):
+        pass
+";
+    let text = "\
+from lib import Base, Model
+
+if cond:
+    class Kind(Base):
+        def first(self):
+            pass
+else:
+    class Kind(Base):
+        def second(self):
+            self.first()
+
+
+class Sub(Kind):
+    def go(self):
+        self.first()
+        self.second()
+        self.shared()
+
+
+Sub().second()
+
+
+class Model(Model):
+    def save(self):
+        super().save()
+
+
+class Root:
+    def close(self):
+        pass
+
+
+class Doc(Root):
+    def close(self):
+        pass
+
+
+class Doc(Doc):
+    def close(self):
+        super().close()
+";
+    let (_scratch, indexed) = index_files(&[("lib.py", lib), ("use.py", text)]);
+    let at = |context, word| indexed.symbols_of("use.py", context, word);
+    assert_eq!(at("self.first()", "first"), [global("use/Kind#first().")]);
+    assert_eq!(
+        at("Sub().second()", "second"),
+        [global("use/Kind#second().")]
+    );
+    assert_eq!(
+        at("self.shared()", "shared"),
+        [global("lib/Base#shared().")]
+    );
+    // `Model(Model)` extends an imported class, which is another class.
+    assert_eq!(at("super().save()", "save"), [global("lib/Model#save().")]);
+    // `Doc(Doc)` extends the earlier `Doc`, which comes before `Root`.
+    assert_eq!(at("super().close()", "close"), [global("use/Doc#close().")]);
+}
+
 /// What the engine does not do yet, or does wrong. Each test states the wanted answer and fails
 /// today, so no task runs this module. `docs/plan.md` lists the gaps ("Review", step 6).
 /// To see them, run `cargo nextest run -p scippy-python --run-ignored only -E 'test(/^open::/)'`.
@@ -2705,50 +2821,6 @@ mod open {
         // The member has no receiver, so the order of the class does not choose `Right#x`. The two
         // unrelated owners stay a union.
         assert_eq!(found, [global("a/Left#x."), global("a/Right#x.")]);
-    }
-
-    #[test]
-    #[ignore = "open: no member through a class with two declarations"]
-    fn the_branches_of_an_if_and_an_else_do_not_merge_their_bases() {
-        // Only one `class Compat` runs. `MixinImpl` derives `Mixin`, so the bases of both branches
-        // together (`Mixin`, `MixinImpl`) have no C3 order. Each branch alone has one.
-        let (_scratch, indexed) = index_files(&[(
-            "m.py",
-            "import sys\n\n\n\
-             class Mixin:\n    def m(self):\n        pass\n\n\n\
-             class MixinImpl(Mixin):\n    def m(self):\n        pass\n\n\n\
-             if sys.argv:\n    class Compat(Mixin):\n        pass\nelse:\n    class Compat(MixinImpl):\n        pass\n\n\n\
-             class Sub(Compat):\n    def k(self):\n        return self.m()\n",
-        )]);
-        // Before the fix, `Compat` and `Sub` got a false `hierarchy-inconsistent` warning, and
-        // `self.m()` became a union of `Mixin#m` and `MixinImpl#m`.
-        assert_eq!(inconsistent_classes(&indexed), []);
-        // The first branch that names a base gives the order: `Sub`, `Compat`, `Mixin`.
-        assert_eq!(
-            indexed.symbols_of("m.py", "return self.m()", "m"),
-            [global("m/Mixin#m().")]
-        );
-    }
-
-    #[test]
-    #[ignore = "open: no member through a class with two declarations"]
-    fn a_class_that_names_its_earlier_declaration_as_a_base_has_no_cycle() {
-        // `class A(A)` extends the earlier class `A`. Both have one symbol, so it is no cycle.
-        let (_scratch, indexed) = index_files(&[(
-            "m.py",
-            "class A:\n    def f(self):\n        pass\n\n\n\
-             class A(A):\n    def g(self):\n        return self.f()\n\n\n\
-             class C(A):\n    def h(self):\n        return self.g()\n",
-        )]);
-        assert_eq!(inconsistent_classes(&indexed), []);
-        assert_eq!(
-            indexed.symbols_of("m.py", "return self.f()", "f"),
-            [global("m/A#f().")]
-        );
-        assert_eq!(
-            indexed.symbols_of("m.py", "return self.g()", "g"),
-            [global("m/A#g().")]
-        );
     }
 
     #[test]
