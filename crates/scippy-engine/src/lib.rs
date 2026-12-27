@@ -42,6 +42,7 @@ mod symbols;
 mod syntax;
 mod tables;
 mod typing;
+mod units;
 mod values;
 
 pub use assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft, VisibleRange};
@@ -50,7 +51,7 @@ pub use facts::{
     Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, TypeParam, Written,
 };
 pub use inventory::{DuplicatePath, FileId, Inventory, RawFile, SourceFile};
-pub use link::{BaseOf, Declaration, LinkedFacts, ReferenceSite};
+pub use link::{BaseOf, Declaration, LinkedFacts, ReferenceSite, UnitView};
 pub use outcome::{DefId, Entity, Linked, Listing, Outcome, Outside, Reason, Route, Target};
 pub use pack::{Claim, Grammars, Pack, PackError, PackSource};
 pub use parsed::{FactCount, NoTree, Origin, ParsedFile, ParsedFiles};

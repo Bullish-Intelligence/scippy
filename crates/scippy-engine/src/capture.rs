@@ -138,6 +138,7 @@ enum Capture {
     VisibleAfter,
     VisibleUntil,
     ReferenceAny,
+    UnitName,
     Path,
     PathScope,
     PathName,
@@ -169,7 +170,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 76] = [
+const FIXED: [(&str, Capture); 77] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -246,6 +247,7 @@ const FIXED: [(&str, Capture); 76] = [
     ("extension.type", Capture::ExtensionType),
     ("extension.interface", Capture::ExtensionInterface),
     ("public", Capture::Public),
+    ("unit.name", Capture::UnitName),
 ];
 
 impl Capture {
@@ -307,6 +309,8 @@ pub(crate) enum Rule {
     },
     /// The declaration or the import is visible outside its module.
     Public(Slot),
+    /// The name that a file gives its unit.
+    UnitName(Slot),
     /// The name after a dot.
     Member(MemberRule),
     /// A call with a named argument: the name is a parameter of the callee.
@@ -475,7 +479,8 @@ pub(crate) struct DefinitionRule {
 #[derive(Clone, Debug)]
 pub(crate) struct ImportRule {
     pub whole: Slot,
-    pub name: Slot,
+    /// Without it, the name comes from the target of the import.
+    pub name: Option<Slot>,
     pub module: Slot,
     pub item: Option<Slot>,
 }
@@ -793,6 +798,7 @@ impl<'q> Shape<'q> {
                 interface: self.optional(C::ExtensionInterface)?,
             },
             Anchor::Public => Rule::Public(self.required(C::Public)?),
+            Anchor::UnitName => Rule::UnitName(self.required(C::UnitName)?),
             Anchor::Member => Rule::Member(self.member()?),
             Anchor::Named => Rule::Named {
                 name: self.required(C::ReferenceNamed)?,
@@ -929,9 +935,20 @@ impl<'q> Shape<'q> {
             self.required(C::ImportGlob)?;
             return Ok(Rule::Glob { module });
         }
+        if self
+            .choice("import.name", &[("from-target", ())])?
+            .is_some()
+        {
+            return Ok(Rule::Import(ImportRule {
+                whole,
+                name: None,
+                module,
+                item: None,
+            }));
+        }
         Ok(Rule::Import(ImportRule {
             whole,
-            name: self.required(C::ImportName)?,
+            name: Some(self.required(C::ImportName)?),
             module,
             item: self.optional(C::ImportItem)?,
         }))
@@ -1011,6 +1028,7 @@ enum Anchor {
     ModuleFile,
     Extension,
     Public,
+    UnitName,
     Member,
     Named,
     PathSegment,
@@ -1041,7 +1059,7 @@ impl Anchor {
         Some(match capture {
             Capture::Scope => Self::Scope,
             Capture::Definition(kind) => Self::Definition(kind),
-            Capture::ImportName | Capture::ImportGlob => Self::Import,
+            Capture::ImportName | Capture::ImportModule | Capture::ImportGlob => Self::Import,
             Capture::Reference => Self::Plain,
             Capture::ReferenceType => Self::PlainType,
             Capture::ReferenceAny => Self::PlainAny,
@@ -1050,6 +1068,7 @@ impl Anchor {
             Capture::ModuleFile => Self::ModuleFile,
             Capture::Extension => Self::Extension,
             Capture::Public => Self::Public,
+            Capture::UnitName => Self::UnitName,
             Capture::ReferenceMember => Self::Member,
             Capture::ReferenceNamed => Self::Named,
             Capture::PathSegment => Self::PathSegment,

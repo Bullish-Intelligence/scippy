@@ -19,6 +19,7 @@ use crate::extract::extract;
 use crate::symbols::{RawSymbols, SymbolTable};
 use crate::syntax::{Grammar, Query, Tree};
 use crate::tables::{ImportTree, ModuleTable, PathTable, TableError, Targets, TypeTable};
+use crate::units::UnitTable;
 
 /// The grammars that a caller offers to the packs, by name.
 #[derive(Clone, Default)]
@@ -137,6 +138,7 @@ struct RawPack {
     #[serde(rename = "import-tree")]
     import_tree: Option<ImportTree>,
     modules: Option<ModuleTable>,
+    unit: Option<UnitTable>,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +238,8 @@ pub struct Pack {
     pub(crate) import_tree: Option<ImportTree>,
     /// The modules of the language form a tree that the code declares. A path walks that tree.
     pub(crate) modules: Option<ModuleTable>,
+    /// Several files make one unit of top-level names. Without it each file is one.
+    pub(crate) unit: Option<UnitTable>,
 }
 
 impl Pack {
@@ -279,6 +283,7 @@ impl Pack {
             targets,
             import_tree: raw.import_tree,
             modules: raw.modules,
+            unit: raw.unit,
         };
         pack.check_fit()?;
         if let Some(text) = &source.builtin_classes {
@@ -381,6 +386,11 @@ impl Pack {
         if self.modules.is_none() && self.rules().any(of_modules) {
             return Err(PackError::Mismatch(
                 "the queries walk a tree of modules, and the pack has no [modules]",
+            ));
+        }
+        if self.unit.is_none() && self.rules().any(|r| matches!(r, Rule::UnitName(_))) {
+            return Err(PackError::Mismatch(
+                "the queries name units, and the pack has no [unit]",
             ));
         }
         if let Some(manifest) = self.symbols.manifest()

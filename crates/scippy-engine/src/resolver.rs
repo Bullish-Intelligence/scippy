@@ -19,6 +19,7 @@ use crate::paths::{Located, Paths};
 use crate::span::{Span, containing};
 use crate::store::{Evaluator, QueryStore};
 use crate::typing::Ty;
+use crate::units::Units;
 
 /// An outcome and the mechanism that decided it.
 #[derive(Clone, Debug)]
@@ -77,6 +78,7 @@ pub(crate) struct Resolver<'a> {
     /// The module tree, for a pack with one.
     tree: Tree,
     paths: Option<Paths<'a>>,
+    pub(crate) units: Option<&'a Units>,
     pub(crate) names: Names,
     pub(crate) queries: QueryStore<QueryKey, QueryValue>,
 }
@@ -89,6 +91,7 @@ impl<'a> Resolver<'a> {
             inventory: parsed.inventory(),
             tree: Tree::default(),
             paths: Paths::new(parsed.inventory()),
+            units: parsed.units.as_ref(),
             names: RefCell::default(),
             queries: QueryStore::new(),
         };
@@ -148,9 +151,14 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn locate(&self, from: FileId, module: &str) -> Located {
-        self.paths
+        let found = self
+            .paths
             .as_ref()
-            .map_or(Located::Missing, |p| p.locate(from, module))
+            .map_or(Located::Missing, |p| p.locate(from, module));
+        match self.units {
+            Some(units) => units.enter(found),
+            None => found,
+        }
     }
 
     /// The names of a module path.
@@ -166,19 +174,17 @@ impl<'a> Resolver<'a> {
             .map_or(Located::Missing, |p| p.child_of_folder(dir, name))
     }
 
+    /// The module `name` below a module. A unit has no modules below it.
     pub fn child_module(&self, module: FileId, name: &str) -> Option<FileId> {
+        if self.units.is_some() {
+            return None;
+        }
         self.paths.as_ref().and_then(|p| p.child(module, name))
     }
 
     /// The declarations that a plain name can mean at `pos`: the innermost scope and visible
     /// range wins, within the reference's namespace.
-    fn lexical_candidates(
-        &self,
-        file: FileId,
-        name: &str,
-        pos: u32,
-        namespace: u8,
-    ) -> Vec<LocalDef> {
+    fn lexical_candidates(&self, file: FileId, name: &str, pos: u32, namespace: u8) -> Vec<DefId> {
         let facts = self.facts(file);
         let here = facts.scope_at(pos);
         let depth = |scope: ScopeId| facts.scope_chain(scope).count() as u32;
@@ -203,7 +209,33 @@ impl<'a> Resolver<'a> {
         if let Some(best) = seen.iter().map(key).max() {
             seen.retain(|id| key(id) == best);
         }
-        seen
+        seen.into_iter().map(|l| Self::id(file, l)).collect()
+    }
+
+    /// The declarations and imports of `name` in the root scope of a file.
+    pub(crate) fn top_defs<'s>(
+        &'s self,
+        file: FileId,
+        name: &str,
+        namespace: u8,
+    ) -> impl Iterator<Item = DefId> + use<'s, 'a> {
+        let facts = self.facts(file);
+        let named = facts.defs_named(name).iter().copied();
+        named
+            .filter(move |l| {
+                let def = facts.def(*l);
+                def.scope == ScopeId::ROOT
+                    && !matches!(def.reach, Reach::Member)
+                    && !def.replaced
+                    && (namespace == 2 || def.namespace == 2 || def.namespace == namespace)
+            })
+            .map(move |l| Self::id(file, l))
+    }
+
+    /// A declaration in the root scope of its file: every file of its unit shares the name.
+    pub(crate) fn is_top_declaration(&self, id: DefId) -> bool {
+        let def = self.def(id);
+        def.scope == ScopeId::ROOT && !matches!(def.binding, Binding::Imported(_))
     }
 
     /// The code at `pos`, in the scope `here`, sees the binding `def`.
@@ -241,9 +273,21 @@ impl<'a> Resolver<'a> {
 
     /// What a plain name means at `pos` of `file` in `namespace`.
     pub fn plain_ns(&self, file: FileId, name: &str, pos: u32, namespace: u8) -> Answer {
-        let candidates = self.lexical_candidates(file, name, pos, namespace);
+        let mut candidates = self.lexical_candidates(file, name, pos, namespace);
+        // The other files of the unit add to a name of the unit, and give the ones that the file
+        // does not have. An import or a local name of the file wins over them.
+        if let Some(units) = self.units
+            && candidates.iter().all(|id| self.is_top_declaration(*id))
+        {
+            let others = units.files(file).iter().filter(|other| **other != file);
+            candidates.extend(
+                others
+                    .flat_map(|other| self.top_defs(*other, name, namespace))
+                    .filter(|id| self.is_top_declaration(*id)),
+            );
+        }
         if !candidates.is_empty() {
-            return self.bindings_ns(file, &candidates, namespace);
+            return self.bindings_ns(&candidates, namespace);
         }
         if let Some(answer) = self.through_globs(file, name, namespace) {
             return answer;
@@ -257,18 +301,25 @@ impl<'a> Resolver<'a> {
         Answer::unresolved(Reason::NoBinding)
     }
 
-    /// The entities of these declarations: one for each file, scope, and name.
+    /// The entities of these declarations: one for each scope and name.
     pub fn entities(&self, ids: &[DefId]) -> Vec<Entity> {
-        let sites: Vec<Site<'_>> = ids
-            .iter()
-            .map(|id| Site {
-                id: *id,
-                scope: self.def(*id).scope,
-                name: &self.def(*id).name,
-                namespace: self.def(*id).namespace,
-            })
-            .collect();
+        let sites: Vec<Site<'_>> = ids.iter().map(|id| self.site(*id)).collect();
         Entity::group(&sites)
+    }
+
+    fn site(&self, id: DefId) -> Site<'a> {
+        let def = self.def(id);
+        let home = match self.units {
+            Some(units) if def.scope == ScopeId::ROOT => units.id(id.file),
+            _ => id.file,
+        };
+        Site {
+            id,
+            home,
+            scope: def.scope,
+            name: &def.name,
+            namespace: def.namespace,
+        }
     }
 
     /// The answer for entities that a lookup found: none, one, or several that the code does not
@@ -291,19 +342,14 @@ impl<'a> Resolver<'a> {
     /// name that another file imports. Each binding is followed. When they all reach the
     /// project, the answer is one entity or an ambiguous answer. When some fail, the answer is
     /// not certain: a binding that reaches the project does not win over one that does not.
-    #[allow(dead_code)]
-    pub fn bindings(&self, file: FileId, bindings: &[LocalDef]) -> Answer {
-        self.bindings_ns(file, bindings, 0)
-    }
-
-    pub fn bindings_ns(&self, file: FileId, bindings: &[LocalDef], namespace: u8) -> Answer {
+    pub fn bindings_ns(&self, bindings: &[DefId], namespace: u8) -> Answer {
         let mut reached = Reached::default();
         let mut route = Route::Scope;
-        for &local in bindings {
-            if matches!(self.facts(file).def(local).binding, Binding::Imported(_)) {
+        for &id in bindings {
+            if matches!(self.def(id).binding, Binding::Imported(_)) {
                 route = Route::Import;
             }
-            reached.add(self.follow_ns(Self::id(file, local), namespace));
+            reached.add(self.follow_ns(id, namespace));
         }
         match reached.settle(self) {
             Settled::Answer(Outcome::Resolved(Target::Module(unit))) => {
@@ -362,13 +408,7 @@ impl<'a> Resolver<'a> {
     }
 
     pub(crate) fn entity_of(&self, id: DefId) -> Entity {
-        let site = Site {
-            id,
-            scope: self.def(id).scope,
-            name: &self.def(id).name,
-            namespace: self.def(id).namespace,
-        };
-        Entity::group(&[site]).remove(0)
+        Entity::group(&[self.site(id)]).remove(0)
     }
 }
 

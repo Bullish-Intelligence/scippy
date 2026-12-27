@@ -182,6 +182,8 @@ pub struct Import {
     pub module: String,
     /// The name that `from module import item` takes from the module.
     pub item: Option<String>,
+    /// The code writes no name: the name of the binding comes from the target.
+    pub named_by_target: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -394,6 +396,8 @@ pub struct FileFacts {
     /// The names that the module lists as its exports, when it lists them in full.
     pub(crate) exports: Option<Vec<String>>,
     pub(crate) extensions: Vec<Extension>,
+    /// The name that the file gives its unit.
+    pub(crate) unit_name: Option<(Span, String)>,
     pub(crate) syntax_error: bool,
     pub(crate) index: Index,
 }
@@ -454,6 +458,16 @@ impl FileFacts {
 
     pub fn reference_count(&self) -> usize {
         self.refs.len()
+    }
+
+    /// Give the binding another name: the one that the target of its import gives it.
+    pub(crate) fn rename(&mut self, id: LocalDef, name: String) {
+        let old = std::mem::replace(&mut self.defs[id.0 as usize].name, name.clone());
+        if let Some(named) = self.index.by_name.get_mut(&old) {
+            named.retain(|d| *d != id);
+        }
+        let named = self.index.by_name.entry(name).or_default();
+        named.insert(named.partition_point(|d| *d < id), id);
     }
 
     /// The code of the file has a syntax error, so the facts can miss names.

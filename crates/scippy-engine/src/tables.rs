@@ -397,6 +397,7 @@ pub(crate) struct RawPaths {
     climb: String,
     templates: Vec<String>,
     package_file: String,
+    version_mark: Option<String>,
     steps: Vec<Step>,
     #[serde(default)]
     external: Vec<String>,
@@ -468,6 +469,8 @@ pub(crate) struct PathTable {
     pub templates: Vec<Template>,
     /// A directory that holds this file is a package, and the file is the module of the package.
     pub package_file: String,
+    /// A segment of this mark and digits, or a suffix `.` of them, is a version and no name.
+    pub version_mark: Option<String>,
     pub steps: Vec<Step>,
     /// Names that lie outside the project.
     pub external: HashSet<String>,
@@ -520,6 +523,7 @@ impl TryFrom<RawPaths> for PathTable {
                 .map(|t| Template::parse(t))
                 .collect::<Result<_, _>>()?,
             package_file: raw.package_file,
+            version_mark: raw.version_mark,
             steps: raw.steps,
             external: raw.external.into_iter().collect(),
             loaded: raw.loaded.into_iter().collect(),

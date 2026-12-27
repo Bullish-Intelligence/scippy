@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::facts::{Binding, LocalDef, Reach, ScopeId};
+use crate::facts::Binding;
 use crate::inventory::FileId;
 use crate::outcome::{DefId, Outcome, Outside, Reason};
 use crate::paths::Located;
@@ -131,22 +131,24 @@ impl Resolver<'_> {
     }
 
     fn needs(&self, (unit, name, namespace): &Name) -> Needs {
-        let facts = self.facts(*unit);
-        let own: Vec<LocalDef> = facts
-            .defs_named(name)
-            .iter()
-            .copied()
-            .filter(|l| {
-                let def = facts.def(*l);
-                def.scope == ScopeId::ROOT
-                    && !matches!(def.reach, Reach::Member)
-                    && !def.replaced
-                    && (*namespace == 2 || def.namespace == 2 || def.namespace == *namespace)
-            })
-            .collect();
+        // The members of a unit of several files are the declarations of all of them. Its imports
+        // and star imports serve one file each.
+        let own: Vec<DefId> = match self.units {
+            Some(units) => units
+                .files(*unit)
+                .iter()
+                .flat_map(|file| self.top_defs(*file, name, *namespace))
+                .filter(|id| self.is_top_declaration(*id))
+                .collect(),
+            None => self.top_defs(*unit, name, *namespace).collect(),
+        };
         if own.is_empty() {
             let mut stars = Vec::new();
-            for glob in facts.globs.iter().rev() {
+            let globs = match self.units {
+                Some(_) => &[],
+                None => self.facts(*unit).globs.as_slice(),
+            };
+            for glob in globs.iter().rev() {
                 // A star import from outside the project can bring the name: the search ends.
                 let Located::File(next) = self.locate(*unit, &glob.module) else {
                     break;
@@ -159,7 +161,7 @@ impl Resolver<'_> {
         }
         Needs::Bindings(
             own.into_iter()
-                .map(|local| self.step(Self::id(*unit, local), *namespace))
+                .map(|id| self.step(id, *namespace))
                 .collect(),
         )
     }

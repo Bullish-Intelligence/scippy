@@ -84,12 +84,16 @@ impl<'a> Collector<'a> {
                 expression: r.expression,
             }),
             Rule::Definition(r) => self.drafts.defs.push(definition(r, m)),
-            Rule::Import(r) => self.drafts.imports.push(ImportDraft {
-                name_span: m.one(r.name),
-                whole: m.one(r.whole),
-                module: slice(text, m.one(r.module)).to_owned(),
-                item: r.item.and_then(|s| m.first(s)),
-            }),
+            Rule::Import(r) => {
+                let module = m.one(r.module);
+                self.drafts.imports.push(ImportDraft {
+                    name_span: r.name.map_or(module, |s| m.one(s)),
+                    named_by_target: r.name.is_none(),
+                    whole: m.one(r.whole),
+                    module: slice(text, module).to_owned(),
+                    item: r.item.and_then(|s| m.first(s)),
+                });
+            }
             Rule::Glob { module } => self.drafts.globs.push(Glob {
                 module: slice(text, m.one(*module)).to_owned(),
                 whole: m.one(*module),
@@ -113,6 +117,13 @@ impl<'a> Collector<'a> {
                 interface: interface.and_then(|i| m.first(i)),
             }),
             Rule::Public(slot) => self.drafts.public.push(m.one(*slot)),
+            Rule::UnitName(slot) => {
+                // The name declares nothing and refers to nothing.
+                let span = m.one(*slot);
+                self.drafts.unit_name.get_or_insert(span);
+                self.drafts.ignore.push(span);
+                self.drafts.undeclared.push(span);
+            }
             Rule::Scoped(r) => self.scoped(r, m),
             Rule::Plain(slot) => self.offer(m.one(*slot), RefKind::Plain),
             Rule::PlainType(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, TYPES),
@@ -312,6 +323,7 @@ impl<'a> Collector<'a> {
                         segments -= 1;
                         self.drafts.imports.push(ImportDraft {
                             name_span,
+                            named_by_target: false,
                             whole: tree,
                             module: joined(names.len() - 1),
                             item: Some(item),

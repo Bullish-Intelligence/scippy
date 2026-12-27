@@ -68,6 +68,8 @@ pub struct Drafts {
     pub extensions: Vec<Extension>,
     /// The extents of the declarations and the imports that are visible outside their module.
     pub public: Vec<Span>,
+    /// The name that the file gives its unit.
+    pub unit_name: Option<Span>,
 }
 
 pub struct ScopeDraft {
@@ -116,6 +118,8 @@ pub struct DefDraft {
 
 pub struct ImportDraft {
     pub name_span: Span,
+    /// The code writes no name: it comes from the target. `name_span` is then the module path.
+    pub named_by_target: bool,
     pub whole: Span,
     pub module: String,
     pub item: Option<Span>,
@@ -225,6 +229,7 @@ fn assemble_parts(
         exports: export_list(text, &drafts.exports),
         extensions: drafts.extensions,
         imported_paths,
+        unit_name: drafts.unit_name.map(|s| (s, slice(text, s).to_owned())),
         syntax_error: tree.is_some_and(Tree::has_error),
         index,
     }
@@ -502,6 +507,7 @@ fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
         binding: Binding::Imported(Import {
             module: draft.module.clone(),
             item: draft.item.map(|s| slice(text, s).to_owned()),
+            named_by_target: draft.named_by_target,
         }),
     }
 }

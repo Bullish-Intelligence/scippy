@@ -68,6 +68,7 @@ fn handwritten_facts_use_the_same_resolver_as_parsed_facts() {
         main_text,
         Drafts {
             imports: vec![ImportDraft {
+                named_by_target: false,
                 name_span: Span { start: 16, end: 21 },
                 whole: Span { start: 0, end: 21 },
                 module: "lib".to_owned(),

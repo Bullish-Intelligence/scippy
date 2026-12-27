@@ -9,6 +9,7 @@ use crate::facts::FileFacts;
 use crate::inventory::{FileId, Inventory};
 use crate::span::Span;
 use crate::syntax::{Grammar, Tree};
+use crate::units::{Units, name_imports};
 
 /// Where the text of a parsed file comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,10 @@ impl ParsedFile {
 
     pub fn facts(&self) -> &FileFacts {
         &self.facts
+    }
+
+    pub(crate) fn facts_mut(&mut self) -> &mut FileFacts {
+        &mut self.facts
     }
 
     /// The text of a span of this file.
@@ -93,6 +98,8 @@ impl std::error::Error for FactCount {}
 pub struct ParsedFiles<'a> {
     pub(crate) inventory: &'a Inventory,
     pub(crate) files: Vec<ParsedFile>,
+    /// The units of a pack with `[unit]`.
+    pub(crate) units: Option<Units>,
 }
 
 impl Inventory {
@@ -105,10 +112,7 @@ impl Inventory {
             .ids()
             .map(|id| self.parse_file(id))
             .collect::<Result<_, NoTree>>()?;
-        Ok(ParsedFiles {
-            inventory: self,
-            files,
-        })
+        Ok(ParsedFiles::new(self, files))
     }
 
     fn parse_file(&self, id: FileId) -> Result<ParsedFile, NoTree> {
@@ -170,7 +174,19 @@ impl<'a> ParsedFiles<'a> {
                 }
             })
             .collect();
-        Ok(Self { inventory, files })
+        Ok(Self::new(inventory, files))
+    }
+
+    /// Group the files into units, and give the imports the names that come from their targets:
+    /// no later stage sees another name.
+    fn new(inventory: &'a Inventory, mut files: Vec<ParsedFile>) -> Self {
+        let units = Units::of(inventory, &files);
+        name_imports(inventory, units.as_ref(), &mut files);
+        Self {
+            inventory,
+            files,
+            units,
+        }
     }
 
     pub fn inventory(&self) -> &'a Inventory {

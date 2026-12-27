@@ -28,29 +28,33 @@ impl DefId {
 #[derive(Clone, Copy)]
 pub(crate) struct Site<'a> {
     pub id: DefId,
+    /// The file that the scope belongs to. The root scope of all files of a unit is one scope,
+    /// which belongs to the unit.
+    pub home: FileId,
     pub scope: ScopeId,
     pub name: &'a str,
     pub namespace: u8,
 }
 
-/// Sites that are not the declarations of one name in one scope of one file.
+/// Sites that are not the declarations of one name in one scope.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NotOneEntity;
 
-/// One entity: the declarations of one name in one scope of one file. The code can declare it at
-/// several sites, such as a variable that two branches assign. It has at least one site, and the
-/// sites are in file order and without repeats. Declarations of one name in two files, or in two
-/// scopes, are two entities.
+/// One entity: the declarations of one name in one scope. The code can declare it at several
+/// sites, such as a variable that two branches assign, or a name that two files of a unit declare
+/// because a build takes one of them. It has at least one site, and the sites are in file order
+/// and without repeats. Declarations of one name in two scopes are two entities, and so are those
+/// of two files that are no one unit.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Entity(Vec<DefId>);
 
 impl Entity {
     /// The entity with these sites. The constructor refuses no site, and sites that do not
-    /// share a file, a scope, and a name.
+    /// share a scope and a name.
     pub(crate) fn new(sites: &[Site<'_>]) -> Result<Self, NotOneEntity> {
         let first = sites.first().ok_or(NotOneEntity)?;
         let alike = |s: &Site<'_>| {
-            s.id.file == first.id.file
+            s.home == first.home
                 && s.scope == first.scope
                 && s.name == first.name
                 && s.namespace == first.namespace
@@ -64,12 +68,12 @@ impl Entity {
         Ok(Self(ids))
     }
 
-    /// The entities of these sites: one for each file, scope, and name.
+    /// The entities of these sites: one for each scope and name.
     pub(crate) fn group(sites: &[Site<'_>]) -> Vec<Self> {
         let mut parts: BTreeMap<(FileId, ScopeId, &str, u8), Vec<Site<'_>>> = BTreeMap::new();
         for site in sites {
             parts
-                .entry((site.id.file, site.scope, site.name, site.namespace))
+                .entry((site.home, site.scope, site.name, site.namespace))
                 .or_default()
                 .push(*site);
         }

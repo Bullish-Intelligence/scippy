@@ -65,6 +65,19 @@ pub struct ReferenceSite<'f> {
     pub base: Option<BaseOf>,
 }
 
+/// The unit of a file, as the encoders read it.
+#[derive(Clone, Copy, Debug)]
+pub struct UnitView<'f> {
+    /// The files of the unit, in file order. The first one stands for the unit.
+    pub files: &'f [FileId],
+    /// The name that the file gives the unit.
+    pub name: Option<&'f str>,
+    /// Where the file gives that name.
+    pub name_span: Option<Span>,
+    /// The unit is the one of its folder that the path of the folder means.
+    pub main: bool,
+}
+
 /// The call stack of the thread that resolves the references. The system gives it memory only where
 /// the thread uses it.
 const LINK_STACK: usize = 512 << 20;
@@ -177,6 +190,18 @@ impl<'a> LinkedFacts<'a> {
     /// The outcomes of the references of a file, in the order of the file.
     pub fn references(&self, id: FileId) -> &[Linked] {
         &self.linked[id.index()]
+    }
+
+    /// The unit of a file, in a pack with `[unit]`.
+    pub fn unit(&self, id: FileId) -> Option<UnitView<'_>> {
+        let units = self.parsed.units.as_ref()?;
+        let name = self.file(id).facts().unit_name.as_ref();
+        Some(UnitView {
+            files: units.files(id),
+            name: name.map(|(_, name)| name.as_str()),
+            name_span: name.map(|(span, _)| *span),
+            main: units.is_main(id),
+        })
     }
 
     /// Where a linked reference stands in its file.
