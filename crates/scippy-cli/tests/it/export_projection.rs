@@ -1,7 +1,4 @@
-//! Check the export of a document with no module site (R06) and the reference projection (R09).
-//!
-//! R06: a root `__init__.py` has no module symbol. Before, `metalayer export` refused it with
-//! `export-module`. R09: before, the export dropped `limited` from a resolved reference.
+//! Check the sites and the references of `metalayer export`.
 
 use crate::common;
 
@@ -9,10 +6,6 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use scippy::model::Outcome;
-use scippy::store::{FactsStore, PublishOptions};
-use scippy_core::{IndexRequest, KeptBound, PreparedWorkspace, analyze};
-use scippy_python::PythonScippyPack;
 use serde_json::Value;
 
 fn write(root: &Path, path: &str, text: &str) {
@@ -141,84 +134,30 @@ fn a_nested_package_and_an_ordinary_module_keep_their_module_site() {
     );
 }
 
-/// The references of the export as `(span start, outcome, limited)`.
-fn limited_of(value: &Value) -> Vec<(u64, String, Value)> {
-    value["references"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| {
-            assert!(r.get("limited").is_some(), "no limited field: {r}");
+#[test]
+fn the_export_leaves_out_local_sites_and_moves_their_content_to_the_next_container() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "def f():\n    x = 1\n    return x\n\nclass A:\n    y = 2\n";
+    let db = index(dir.path(), "locals", &[("m.py", source)], &[]);
+    let value = export_value(&db);
+    let sites: Vec<_> = sites_of(&value, "m.py")
+        .into_iter()
+        .map(|s| {
             (
-                r["span"][0].as_u64().unwrap(),
-                r["outcome"].as_str().unwrap().to_owned(),
-                r["limited"].clone(),
+                s["id"].as_u64().unwrap(),
+                s["name"].as_str().unwrap(),
+                s["container"].as_u64(),
             )
         })
-        .collect()
-}
-
-#[test]
-fn each_bound_exports_its_stable_name_and_other_outcomes_export_null() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("table");
-    let source = "def f(a, b):\n    a, b = (b, a)\n    return a, b, missing\n";
-    write(&root, "a.py", source);
-    write(&root, "pyproject.toml", "[project]\nname = \"demo\"\n");
-    let out = tempfile::tempdir().unwrap();
-    let request = IndexRequest::new(&root, out.path().join("index.scip"));
-    let mut snapshot = PreparedWorkspace::new(&request, &[&PythonScippyPack])
-        .and_then(|workspace| analyze(&workspace))
-        .unwrap()
-        .snapshot();
-    let table = [
-        (KeptBound::Work, "work"),
-        (KeptBound::QueueLength, "queue-length"),
-        (KeptBound::ArenaCells, "arena-cells"),
-    ];
-    let mut set = Vec::new();
-    for reference in snapshot
-        .files
-        .iter_mut()
-        .flat_map(|file| &mut file.references)
-    {
-        if let (Some((bound, name)), Outcome::Resolved { limit, .. }) =
-            (table.get(set.len()), &mut reference.outcome)
-        {
-            *limit = Some(*bound);
-            set.push((u64::from(reference.span.start), *name));
-        }
-    }
+        .collect();
     assert_eq!(
-        set.len(),
-        table.len(),
-        "the fixture has too few resolved references"
-    );
-    assert!(!snapshot.analysis_exact());
-    let db = dir.path().join("table.sqlite");
-    FactsStore::open(&db)
-        .unwrap()
-        .publish(&snapshot, &PublishOptions::default())
-        .unwrap();
-    let value = export_value(&db);
-    let mut seen = 0;
-    for (start, outcome, limited) in limited_of(&value) {
-        match set.iter().find(|(s, _)| *s == start) {
-            Some((_, name)) => {
-                assert_eq!(outcome, "resolved");
-                assert_eq!(limited, *name);
-                seen += 1;
-            }
-            None => assert!(limited.is_null(), "{start} {outcome}"),
-        }
-    }
-    assert_eq!(seen, table.len());
-    assert!(
-        value["references"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["outcome"] == "unresolved" && r["limited"].is_null())
+        sites,
+        [
+            (1, "m", None),
+            (2, "f", Some(1)),
+            (3, "A", Some(1)),
+            (4, "y", Some(3))
+        ]
     );
 }
 

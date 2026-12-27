@@ -41,8 +41,6 @@ pub struct Relation<'a> {
     pub usage: ReferenceUse,
     /// The references that support the relation.
     pub supports: usize,
-    /// The supports that rest on a stopped search.
-    pub limited: usize,
 }
 
 /// Which relations to read. A field that is `None` or empty does not filter.
@@ -170,18 +168,16 @@ impl Facts {
             if q.path.is_some_and(|wanted| wanted != path) {
                 continue;
             }
-            let mut groups: BTreeMap<(Target, ReferenceUse), (usize, usize)> = BTreeMap::new();
+            let mut groups: BTreeMap<(Target, ReferenceUse), usize> = BTreeMap::new();
             for (r, target) in self.supports(file) {
                 if wanted.is_none_or(|wanted| wanted == target)
                     && (q.kinds.is_empty() || q.kinds.contains(&r.usage))
                 {
-                    let (supports, limited) = groups.entry((target, r.usage)).or_default();
-                    *supports += 1;
-                    *limited += usize::from(r.outcome.limit().is_some());
+                    *groups.entry((target, r.usage)).or_default() += 1;
                 }
             }
             let first = out.len();
-            for ((target, usage), (supports, limited)) in groups {
+            for ((target, usage), supports) in groups {
                 let target = self.symbol(target);
                 if q.target_name.is_none_or(|name| name == target.name)
                     && q.external
@@ -192,7 +188,6 @@ impl Facts {
                         target,
                         usage,
                         supports,
-                        limited,
                     });
                 }
             }
@@ -238,7 +233,7 @@ impl Facts {
             ),
             symbols: s.entities.len() + s.outside.len(),
             references: count(
-                &["resolved", "ambiguous", "unresolved", "bounded"],
+                &["resolved", "ambiguous", "unresolved"],
                 references.map(|r| r.outcome.code()),
             ),
             edges: count(

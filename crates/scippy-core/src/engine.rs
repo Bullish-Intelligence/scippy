@@ -1,50 +1,54 @@
-//! The adapter from the Scippy engine to the native contract.
+//! The adapter from the Scippy engine to the pack contract.
 //!
 //! [`analyze_with_engine`] gives the engine the text that the core read, and it turns the linked
-//! facts into a [`NativeOutput`]. It reads no file and holds no language name: the pack of the
+//! facts into a [`PackOutput`]. It reads no file and holds no language name: the pack of the
 //! language gives the engine pack and an [`EngineLanguage`].
 //!
-//! The engine decides each outcome, and the adapter only translates it:
+//! The engine decides each outcome, and the adapter only translates its ids into positions:
 //!
-//! | Outcome | Targets of the native reference |
+//! | Outcome | Targets of the reference |
 //! |---|---|
-//! | one entity | the name span of each of its sites |
-//! | ambiguous | the name spans of the sites of every candidate |
-//! | module | the span `(0, 0)` of its document |
-//! | builtin | the virtual symbol of the name |
-//! | outside | the virtual symbol of the module, or of the name in the module |
+//! | one entity | each of its declarations |
+//! | ambiguous | the declarations of every candidate |
+//! | module | the module of its document |
+//! | builtin | the outside entity of the name |
+//! | outside | the outside entity of the module, or of the name in the module |
 //! | unresolved | none, and the reason of the engine |
 //!
-//! The adapter drops no input. A loss of the engine goes through [`NativeOutput::lose`].
+//! The adapter drops no input. A loss of the engine goes through [`PackOutput::lose`].
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use scippy_engine::{
-    DefId, FileId, Inventory, LinkedFacts, Origin, Outcome, Outside, Pack, RawFile, Route, Span,
-    Target,
+    DefId, Inventory, LinkedFacts, Origin, Outcome, Outside, Pack, RawFile, Route, Span, Target,
 };
 use scippy_model::{
-    DeclKind, Diagnostic, InputProblem, LossReason, LossScope, Role, Severity, Stage,
+    DeclKind, Diagnostic, Digests, InputProblem, LossReason, LossScope, Role, Severity, Stage,
 };
 
-use crate::extract::BodyDigests;
 use crate::language::{
-    ExternalIdentity, NativeDeclaration, NativeDocument, NativeInput, NativeOutput,
-    NativeReference, NativeSupertype, NativeTarget, REPAIRED_SYNTAX, ReferenceRole, VirtualSymbol,
+    OutsideIdentity, PackDeclaration, PackDocument, PackInput, PackOutput, PackReference,
+    PackTarget,
 };
 
 /// What the adapter needs from a language, besides its engine pack.
 pub trait EngineLanguage: Send + Sync {
-    /// Repair source text that the grammar rejects but the language accepts, as
-    /// [`Analysis::repair_syntax`](crate::Analysis::repair_syntax) does.
-    fn repair_syntax(&self, source: &str) -> Option<String>;
-    /// The identity of the symbol of a name that the pack lists as built in, with what it is.
-    fn builtin_identity(&self, name: &str, kind: DeclKind) -> ExternalIdentity;
-    /// The identity of the symbol of a module that lies outside the project, or of a name in it.
-    /// The code names it in an import, and the language does not know what the name is.
-    fn outside_identity(&self, outside: &Outside) -> ExternalIdentity;
+    /// Repair source text that the grammar rejects but the language accepts. The repair keeps
+    /// every byte offset. `None`: there is nothing to repair. The default repairs nothing.
+    fn repair_syntax(&self, source: &str) -> Option<String> {
+        let _ = source;
+        None
+    }
+    /// The identity of a name that the pack lists as built in, with what it is.
+    fn builtin_identity(&self, name: &str, kind: DeclKind) -> OutsideIdentity;
+    /// The identity of a module that lies outside the project, or of a name in it. The code names
+    /// it in an import, and the language does not know what the name is.
+    fn outside_identity(&self, outside: &Outside) -> OutsideIdentity;
 }
+
+/// The text of the warning for a file that a pack repaired.
+const REPAIRED_SYNTAX: &str = "the grammar rejects this file. The pack repaired the syntax that it does not know. A repair can blank text, and a name in blanked text gets no occurrence";
 
 /// Index the sources and the manifests of `input` with the engine.
 ///
@@ -53,10 +57,10 @@ pub trait EngineLanguage: Send + Sync {
 pub fn analyze_with_engine(
     pack: &Arc<Pack>,
     language: &dyn EngineLanguage,
-    input: &NativeInput,
-) -> NativeOutput {
+    input: &PackInput,
+) -> PackOutput {
     run(pack, language, input).unwrap_or_else(|message| {
-        let mut output = NativeOutput::default();
+        let mut output = PackOutput::default();
         for source in input.sources {
             output.lose(InputProblem::at(
                 Severity::Warning,
@@ -73,8 +77,8 @@ pub fn analyze_with_engine(
 fn run(
     pack: &Arc<Pack>,
     language: &dyn EngineLanguage,
-    input: &NativeInput,
-) -> Result<NativeOutput, String> {
+    input: &PackInput,
+) -> Result<PackOutput, String> {
     let inventory =
         Inventory::new(Arc::clone(pack), raw_files(input)).map_err(|e| e.to_string())?;
     let parsed = inventory
@@ -85,7 +89,7 @@ fn run(
 
 /// The sources and the manifests as the engine reads them. The core read each text once: the
 /// engine gets copies of it.
-fn raw_files(input: &NativeInput) -> Vec<RawFile> {
+fn raw_files(input: &PackInput) -> Vec<RawFile> {
     let sources = input.sources.iter().map(|source| RawFile {
         path: source.path.clone(),
         bytes: source.text.as_bytes().to_vec(),
@@ -101,107 +105,122 @@ fn span(span: Span) -> (u32, u32) {
     (span.start, span.end)
 }
 
-/// The native output for linked facts.
+/// The outside entities that the references name, each one once.
+#[derive(Default)]
+struct OutsideList {
+    list: Vec<OutsideIdentity>,
+    builtins: HashMap<String, usize>,
+    outside: HashMap<Outside, usize>,
+}
+
+impl OutsideList {
+    fn builtin(&mut self, language: &dyn EngineLanguage, name: &str, kind: DeclKind) -> PackTarget {
+        let at = *self.builtins.entry(name.to_owned()).or_insert_with(|| {
+            self.list.push(language.builtin_identity(name, kind));
+            self.list.len() - 1
+        });
+        PackTarget::Outside(at)
+    }
+
+    fn outside(&mut self, language: &dyn EngineLanguage, outside: &Outside) -> PackTarget {
+        let at = *self.outside.entry(outside.clone()).or_insert_with(|| {
+            self.list.push(language.outside_identity(outside));
+            self.list.len() - 1
+        });
+        PackTarget::Outside(at)
+    }
+}
+
+/// The pack output for linked facts. The document of a file has the position of the file.
 fn translate(
     linked: &LinkedFacts<'_>,
     language: &dyn EngineLanguage,
-    input: &NativeInput,
-) -> NativeOutput {
+    input: &PackInput,
+) -> PackOutput {
     let inventory = linked.inventory();
-    let mut output = NativeOutput::default();
-    let mut externals: BTreeMap<String, VirtualSymbol> = BTreeMap::new();
+    let mut output = PackOutput::default();
+    let mut outside = OutsideList::default();
+    let documents: HashMap<_, usize> = inventory.ids().zip(0..).collect();
+    let declarations: HashMap<DefId, usize> = inventory
+        .ids()
+        .flat_map(|file| linked.declarations(file).map(|d| d.id).zip(0..))
+        .collect();
     for id in inventory.ids() {
         let path = inventory.file(id).path();
-        let declarations = linked
+        let mut document = PackDocument::new(path.clone());
+        document.declarations = linked
             .declarations(id)
-            .map(|d| NativeDeclaration {
+            .map(|d| PackDeclaration {
                 span: span(d.name_span),
                 name: d.name.to_owned(),
                 kind: d.kind,
-                of_module: false,
-                whole: Some(span(d.extent)),
-                outline: None,
-                extent: Some(span(d.summary)),
+                whole: span(d.extent),
+                summary: span(d.summary),
                 body: d.body.map(span),
-                digests: d.digests.map(|d| BodyDigests {
-                    sig: d.sig.clone(),
-                    body: d.body.clone(),
-                    body_tokens: d.body_tokens,
+                digests: d.digests.map(|d| Digests {
+                    signature: Some(d.sig.clone()),
+                    body: Some(d.body.clone()),
+                    body_tokens: Some(d.body_tokens),
                 }),
+                outline: None,
                 local: linked.local_binding(d.id),
             })
             .collect();
-        let references = linked
-            .references(id)
-            .iter()
-            .map(|one| {
-                let site = linked.site(id, one);
-                let targets = match one.outcome() {
-                    Outcome::Resolved(Target::Entity(entity)) => {
-                        sites(linked, entity.sites(), &mut output.diagnostics)
-                    }
-                    Outcome::Resolved(Target::Module(file)) => vec![module(inventory, *file)],
-                    Outcome::Resolved(Target::Builtin(kind)) => {
-                        externals
-                            .entry(site.text.to_owned())
-                            .or_insert_with(|| VirtualSymbol {
-                                key: site.text.to_owned(),
-                                identity: language.builtin_identity(site.text, *kind),
-                            });
-                        vec![NativeTarget::Virtual(site.text.to_owned())]
-                    }
-                    Outcome::Resolved(Target::Outside(outside)) => {
-                        let key = outside_key(outside);
-                        externals
-                            .entry(key.clone())
-                            .or_insert_with(|| VirtualSymbol {
-                                key: key.clone(),
-                                identity: language.outside_identity(outside),
-                            });
-                        vec![NativeTarget::Virtual(key)]
-                    }
-                    Outcome::Ambiguous(candidates) => {
-                        let all: Vec<DefId> = candidates
-                            .iter()
-                            .flat_map(|e| e.sites().iter().copied())
-                            .collect();
-                        sites(linked, &all, &mut output.diagnostics)
-                    }
-                    Outcome::Unresolved(_) => Vec::new(),
-                };
-                NativeReference {
-                    span: span(site.span),
-                    role: match site.role {
-                        Role::Import => ReferenceRole::Import,
-                        _ => ReferenceRole::Reference,
-                    },
-                    targets,
-                    reason: match one.outcome() {
-                        Outcome::Unresolved(reason) => Some(reason.code()),
-                        _ => None,
-                    },
-                    kind: Some(site.kind),
-                    supertype: site.base.map(|b| NativeSupertype {
-                        has_arguments: b.arguments,
-                    }),
-                    union: one.route() == Some(Route::Union),
-                }
-            })
+        document.scopes = linked.nameless_scopes(id).into_iter().map(span).collect();
+        document.named_scopes = linked
+            .named_blocks(id)
+            .into_iter()
+            .map(|(block, name)| (span(block), name))
             .collect();
-        output.documents.push(NativeDocument {
-            path: path.clone(),
-            stub: false,
-            module: true,
-            outline: None,
-            declarations,
-            scopes: linked.nameless_scopes(id).into_iter().map(span).collect(),
-            named_scopes: linked
-                .named_blocks(id)
-                .into_iter()
-                .map(|(block, name)| (span(block), name))
-                .collect(),
-            references,
-        });
+        for one in linked.references(id) {
+            let site = linked.site(id, one);
+            let mut targets = Vec::new();
+            // A site without a declaration is an engine fault: say so.
+            let mut entity = |sites: &[DefId]| {
+                for def in sites {
+                    match declarations.get(def) {
+                        Some(&declaration) => targets.push(PackTarget::Declaration {
+                            document: documents[&def.file()],
+                            declaration,
+                        }),
+                        None => output.diagnostics.push(Diagnostic {
+                            severity: Severity::Warning,
+                            stage: Stage::Resolve,
+                            file: Some(path.as_str().to_owned()),
+                            range: Some(span(site.span)),
+                            code: "engine-site-without-declaration",
+                            message: "an entity of the engine names an import, not a declaration"
+                                .to_owned(),
+                        }),
+                    }
+                }
+            };
+            let mut reason = None;
+            match one.outcome() {
+                Outcome::Resolved(Target::Entity(one)) => entity(one.sites()),
+                Outcome::Ambiguous(all) => all.iter().for_each(|one| entity(one.sites())),
+                Outcome::Resolved(Target::Module(file)) => {
+                    targets.push(PackTarget::Module(documents[file]));
+                }
+                Outcome::Resolved(Target::Builtin(kind)) => {
+                    targets.push(outside.builtin(language, site.text, *kind));
+                }
+                Outcome::Resolved(Target::Outside(what)) => {
+                    targets.push(outside.outside(language, what));
+                }
+                Outcome::Unresolved(why) => reason = Some(why.code()),
+            }
+            document.references.push(PackReference {
+                span: span(site.span),
+                import: site.role == Role::Import,
+                targets,
+                reason,
+                kind: Some(site.kind),
+                supertype_of: site.base.and_then(|b| declarations.get(&b.class).copied()),
+                union: one.route() == Some(Route::Union),
+            });
+        }
+        output.documents.push(document);
         if linked.file(id).origin() == Origin::Repaired {
             output.diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
@@ -213,17 +232,42 @@ fn translate(
             });
         }
     }
-    output.virtual_symbols = externals.into_values().collect();
+    output.outside = outside.list;
+    report_unordered(linked, &mut output);
     lose_unclaimed(inventory, input, &mut output);
+    lose_all(linked, input, &mut output);
+    output
+}
+
+/// A class without an order of its bases gets a warning. A member that needs the order stays
+/// ambiguous, or without a target.
+fn report_unordered(linked: &LinkedFacts<'_>, output: &mut PackOutput) {
+    for class in linked.unordered_classes() {
+        output.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            stage: Stage::Resolve,
+            file: Some(linked.inventory().file(class.id.file()).path().to_string()),
+            range: Some(span(class.name_span)),
+            code: "hierarchy-inconsistent",
+            message: "no consistent method resolution order: the supertypes of the class \
+                      conflict, or they form a cycle. The index chooses no order, so a member \
+                      reference that needs it has no single target"
+                .to_owned(),
+        });
+    }
+}
+
+/// Report what the engine lost. The run can have reported it already, such as a manifest that the
+/// project model cannot use.
+fn lose_all(linked: &LinkedFacts<'_>, input: &PackInput, output: &mut PackOutput) {
     for loss in linked.losses() {
+        if input.reported.contains(loss) {
+            continue;
+        }
         let path = match &loss.scope {
             LossScope::Path(path) => Some(path.as_str().to_owned()),
             LossScope::Run => None,
         };
-        // The core reported it already, such as a manifest that the project model cannot use.
-        if input.reported.contains(loss) {
-            continue;
-        }
         let message = if loss.reason == LossReason::SyntaxError {
             "the file has a syntax error. Its facts stay, and a name in the broken part can be missing"
                 .to_owned()
@@ -239,48 +283,11 @@ fn translate(
             message,
         ));
     }
-    output
-}
-
-/// The key of the virtual symbol of an outside target. A builtin has its name for a key, and a
-/// name never holds a colon, so the keys of the two kinds never meet.
-fn outside_key(outside: &Outside) -> String {
-    let name = outside.name().unwrap_or("");
-    format!("outside:{}:{name}", outside.path().join("."))
-}
-
-/// The module of a file: the empty span at its start.
-fn module(inventory: &Inventory, file: FileId) -> NativeTarget {
-    NativeTarget::Declaration(inventory.file(file).path().clone(), (0, 0))
-}
-
-/// The name spans of the sites. A site that holds no declaration is an engine fault: say so.
-fn sites(
-    linked: &LinkedFacts<'_>,
-    ids: &[DefId],
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Vec<NativeTarget> {
-    let mut targets = Vec::with_capacity(ids.len());
-    for id in ids {
-        let path = linked.inventory().file(id.file()).path();
-        match linked.declaration(*id) {
-            Some(d) => targets.push(NativeTarget::Declaration(path.clone(), span(d.name_span))),
-            None => diagnostics.push(Diagnostic {
-                severity: Severity::Warning,
-                stage: Stage::Reconcile,
-                file: Some(path.as_str().to_owned()),
-                range: None,
-                code: "engine-site-without-declaration",
-                message: "an entity of the engine names an import, not a declaration".to_owned(),
-            }),
-        }
-    }
-    targets
 }
 
 /// A source that the pack of the engine does not claim has no file in the inventory. The run
 /// must not drop it without a word.
-fn lose_unclaimed(inventory: &Inventory, input: &NativeInput, output: &mut NativeOutput) {
+fn lose_unclaimed(inventory: &Inventory, input: &PackInput, output: &mut PackOutput) {
     for source in input.sources {
         if inventory.id_of(source.path.as_str()).is_none() {
             output.lose(InputProblem::at(

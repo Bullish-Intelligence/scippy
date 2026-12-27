@@ -1,12 +1,16 @@
 //! The SCIP edge: the text of symbols, and the encoder of the protobuf index.
 //!
-//! The crate depends on `scippy-model` only. The command line and the library facade give it the
-//! same input, so they write the same file.
+//! The crate depends on `scippy-model` only. The encoder reads the [`Snapshot`] of a run, so the
+//! index and every other output of the run say the same.
+//!
+//! [`Snapshot`]: scippy_model::Snapshot
 
+mod atomic;
 mod emit;
 mod error;
-pub mod identity;
+mod identity;
 
-pub use emit::{Document, Occurrence, ScipInput, SymbolInfo, encode, write_atomic, write_scip};
+pub use atomic::write_atomic;
+pub use emit::{Texts, encode};
 pub use error::ScipError;
-pub use identity::{Descriptor, IdentityBuilder, Package};
+pub use identity::{Descriptor, SCHEME, global_symbol};

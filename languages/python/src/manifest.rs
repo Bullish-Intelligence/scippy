@@ -1,45 +1,37 @@
-//! The `pyproject.toml` of the project root and of each shard.
+//! The `pyproject.toml` of the project root.
 //!
-//! The pack reads four things from a manifest:
-//! - the project name, normalized as PEP 503 says, to match it to a dependency name;
+//! The pack reads three things from it:
+//! - the project name;
 //! - the version, when the manifest gives it as a string;
-//! - the declared dependencies: `[project] dependencies`, the optional dependencies, the
-//!   dependency groups, and the Poetry dependency tables;
 //! - the package folders: the folders and module files that the wheel installs.
 //!
 //! The package folders come from the first source that names any:
 //! `[tool.hatch.build.targets.wheel] packages`, `[tool.uv.build-backend]`,
 //! `[tool.poetry] packages`, and `[tool.setuptools.packages.find] where`.
 //! Without them, the pack looks for the import name of the project in `src/` and then in the
-//! manifest folder. The import name is the normalized name with `_` for `-`.
+//! project root. The import name is the normalized name with `_` for `-`.
 //! Only a package folder that holds a file of the pack counts.
 
 use std::collections::BTreeSet;
 
 use toml::{Table, Value};
 
-/// What the pack reads from one manifest. Every path is project-relative.
+/// The file name of the manifest.
+pub(crate) const MANIFEST: &str = "pyproject.toml";
+
+/// What the pack reads from the manifest. Every path is project-relative.
 #[derive(Debug, Default)]
 pub(crate) struct Project {
-    /// The folder of the manifest. The project root is `""`.
-    pub folder: String,
     /// The project name as the manifest writes it.
-    pub raw_name: Option<String>,
-    /// The project name, normalized.
     pub name: Option<String>,
     pub version: Option<String>,
-    /// The normalized names of the declared dependencies, sorted.
-    pub dependencies: BTreeSet<String>,
     /// The folders and module files that the wheel installs.
-    pub packages: Vec<String>,
-    /// The aliases of the vault for this folder: a normalized dependency name and the root
-    /// that it means.
-    pub aliases: Vec<(String, String)>,
+    packages: Vec<String>,
 }
 
 /// Normalize a distribution name as PEP 503 says: lower case, and one `-` for each run of
 /// `-`, `_`, and `.`.
-pub(crate) fn normalize(name: &str) -> String {
+fn normalize(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         if matches!(c, '-' | '_' | '.') {
@@ -51,16 +43,6 @@ pub(crate) fn normalize(name: &str) -> String {
         }
     }
     out
-}
-
-/// The distribution name at the start of a requirement such as `pydantic>=2; python_version > "3"`.
-fn requirement_name(requirement: &str) -> Option<String> {
-    let name: String = requirement
-        .trim()
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        .collect();
-    (!name.is_empty()).then(|| normalize(&name))
 }
 
 fn table<'a>(root: &'a Table, path: &[&str]) -> Option<&'a Table> {
@@ -82,7 +64,7 @@ fn strings(value: Option<&Value>) -> Vec<String> {
     }
 }
 
-/// Join a path of the manifest to its folder. Drop `./` and a trailing `/`.
+/// Join a path of the manifest to a folder. Drop `./` and a trailing `/`.
 fn join(folder: &str, path: &str) -> String {
     let path = path.trim_start_matches("./").trim_end_matches('/');
     match (folder.is_empty(), path.is_empty() || path == ".") {
@@ -95,64 +77,21 @@ fn join(folder: &str, path: &str) -> String {
 impl Project {
     /// Read a manifest. `files` lists the files of the pack. Return `None` when the text is
     /// not TOML.
-    pub fn read(folder: &str, text: &str, files: &[&str]) -> Option<Self> {
+    pub fn read(text: &str, files: &[&str]) -> Option<Self> {
         let root: Table = text.parse().ok()?;
         let project = table(&root, &["project"]);
         let poetry = table(&root, &["tool", "poetry"]);
-        let raw_name = project
-            .and_then(|p| p.get("name"))
-            .or_else(|| poetry.and_then(|p| p.get("name")))
-            .and_then(Value::as_str)
-            .map(String::from);
-        let version = project
-            .and_then(|p| p.get("version"))
-            .or_else(|| poetry.and_then(|p| p.get("version")))
-            .and_then(Value::as_str)
-            .map(String::from);
-        let mut out = Project {
-            folder: folder.to_string(),
-            name: raw_name.as_deref().map(normalize),
-            raw_name,
-            version,
-            ..Project::default()
+        let entry = |key: &str| {
+            let entry = project.and_then(|p| p.get(key));
+            let entry = entry.or_else(|| poetry.and_then(|p| p.get(key)));
+            entry.and_then(Value::as_str).map(String::from)
         };
-        out.dependencies = dependencies(&root);
-        if let Some(name) = &out.name {
-            out.dependencies.remove(name);
-        }
-        out.packages = packages(&root, folder, out.name.as_deref(), files);
-        Some(out)
-    }
-
-    /// Read the manifest of the core, with its aliases.
-    pub fn from_manifest(manifest: &scippy_core::Manifest, files: &[&str]) -> Option<Self> {
-        let mut project = Self::read(&manifest.folder, &manifest.text, files)?;
-        project.aliases = manifest
-            .aliases
-            .iter()
-            .map(|(name, root)| (normalize(name), root.clone()))
-            .collect();
-        Some(project)
-    }
-
-    /// The roots that a dependency name of this project means. An alias of the vault names one
-    /// root and settles the name. Without an alias, the roots are the other shards whose
-    /// project name equals the dependency name. More than one root is a collision.
-    pub fn owners<'a>(&'a self, projects: &'a [Project], name: &str) -> Vec<&'a str> {
-        if let Some((_, root)) = self.aliases.iter().find(|(alias, _)| alias == name) {
-            return if *root == self.folder {
-                Vec::new()
-            } else {
-                vec![root.as_str()]
-            };
-        }
-        projects
-            .iter()
-            .filter(|p| {
-                !p.folder.is_empty() && p.folder != self.folder && p.name.as_deref() == Some(name)
-            })
-            .map(|p| p.folder.as_str())
-            .collect()
+        let name = entry("name");
+        Some(Self {
+            packages: packages(&root, name.as_deref(), files),
+            version: entry("version"),
+            name,
+        })
     }
 
     /// Say whether the path is a package folder of the project or lies below one.
@@ -171,49 +110,8 @@ impl Project {
     }
 }
 
-fn dependencies(root: &Table) -> BTreeSet<String> {
-    let mut requirements: Vec<String> = Vec::new();
-    if let Some(project) = table(root, &["project"]) {
-        requirements.extend(strings(project.get("dependencies")));
-        if let Some(optional) = project
-            .get("optional-dependencies")
-            .and_then(Value::as_table)
-        {
-            for group in optional.values() {
-                requirements.extend(strings(Some(group)));
-            }
-        }
-    }
-    if let Some(groups) = table(root, &["dependency-groups"]) {
-        for group in groups.values() {
-            requirements.extend(strings(Some(group)));
-        }
-    }
-    requirements.extend(strings(
-        table(root, &["tool", "uv"]).and_then(|t| t.get("dev-dependencies")),
-    ));
-    let mut names: BTreeSet<String> = requirements
-        .iter()
-        .filter_map(|r| requirement_name(r))
-        .collect();
-    // Poetry names a dependency by its key.
-    let mut poetry_tables: Vec<&Table> = Vec::new();
-    for key in ["dependencies", "dev-dependencies"] {
-        poetry_tables.extend(table(root, &["tool", "poetry", key]));
-    }
-    if let Some(groups) = table(root, &["tool", "poetry", "group"]) {
-        for group in groups.values().filter_map(Value::as_table) {
-            poetry_tables.extend(group.get("dependencies").and_then(Value::as_table));
-        }
-    }
-    for t in poetry_tables {
-        names.extend(t.keys().filter(|k| *k != "python").map(|k| normalize(k)));
-    }
-    names
-}
-
 /// The package folders and module files of the wheel, as project-relative paths that exist.
-fn packages(root: &Table, folder: &str, name: Option<&str>, files: &[&str]) -> Vec<String> {
+fn packages(root: &Table, name: Option<&str>, files: &[&str]) -> Vec<String> {
     let exists = |path: &str| {
         files.iter().any(|f| {
             *f == path
@@ -221,7 +119,7 @@ fn packages(root: &Table, folder: &str, name: Option<&str>, files: &[&str]) -> V
                     .is_some_and(|rest| rest.starts_with('/'))
         })
     };
-    let import_name = name.map(|n| n.replace('-', "_"));
+    let import_name = name.map(|n| normalize(n).replace('-', "_"));
     let mut declared: Vec<String> = Vec::new();
     // Hatch lists the folders: `packages = ["src/pkg"]`.
     declared.extend(strings(
@@ -267,7 +165,7 @@ fn packages(root: &Table, folder: &str, name: Option<&str>, files: &[&str]) -> V
     }
     let mut out: Vec<String> = declared
         .iter()
-        .map(|p| join(folder, p))
+        .map(|p| join("", p))
         .filter(|p| !p.contains('*') && exists(p))
         .collect();
     // Setuptools finds the packages below each `where` folder.
@@ -275,7 +173,7 @@ fn packages(root: &Table, folder: &str, name: Option<&str>, files: &[&str]) -> V
         for place in strings(
             table(root, &["tool", "setuptools", "packages", "find"]).and_then(|t| t.get("where")),
         ) {
-            let base = join(folder, &place);
+            let base = join("", &place);
             let top: BTreeSet<String> = files
                 .iter()
                 .filter_map(|f| {
@@ -301,13 +199,7 @@ fn packages(root: &Table, folder: &str, name: Option<&str>, files: &[&str]) -> V
             import_name.clone(),
             format!("{import_name}.py"),
         ];
-        if let Some(found) = candidates
-            .iter()
-            .map(|c| join(folder, c))
-            .find(|p| exists(p))
-        {
-            out.push(found);
-        }
+        out.extend(candidates.into_iter().find(|p| exists(p)));
     }
     out.sort();
     out.dedup();
@@ -322,54 +214,39 @@ mod tests {
     fn names_follow_pep_503() {
         assert_eq!(normalize("Lib_Pkg.core"), "lib-pkg-core");
         assert_eq!(normalize("a--_b"), "a-b");
-        assert_eq!(
-            requirement_name("Loci_Core[cli]>=0.6; python_version>'3'").as_deref(),
-            Some("loci-core")
-        );
-        assert_eq!(requirement_name(" ").as_deref(), None);
     }
 
     #[test]
-    fn a_manifest_gives_its_dependencies_and_its_package_folders() {
+    fn a_manifest_gives_its_name_its_version_and_its_package_folders() {
         let text = r#"
             [project]
             name = "My_App"
             version = "1.2"
-            dependencies = ["Lib.Pkg>=1", "my-app[extra]"]
-            [project.optional-dependencies]
-            cli = ["typer"]
-            [dependency-groups]
-            dev = ["pytest", { include-group = "cli" }]
             [tool.hatch.build.targets.wheel]
-            packages = ["src/my_app", "src/missing"]
+            packages = ["./src/my_app/", "src/missing"]
         "#;
-        let files = ["app/src/my_app/__init__.py", "app/tests/test_a.py"];
-        let p = Project::read("app", text, &files).unwrap();
-        assert_eq!(p.name.as_deref(), Some("my-app"));
+        let files = ["src/my_app/__init__.py", "tests/test_a.py"];
+        let p = Project::read(text, &files).unwrap();
+        assert_eq!(p.name.as_deref(), Some("My_App"));
         assert_eq!(p.version.as_deref(), Some("1.2"));
-        let deps: Vec<&str> = p.dependencies.iter().map(String::as_str).collect();
-        assert_eq!(deps, ["lib-pkg", "pytest", "typer"]);
-        assert_eq!(p.packages, ["app/src/my_app"]);
-        assert_eq!(
-            p.package_of("app/src/my_app/x/y.py"),
-            Some("app/src/my_app")
-        );
-        assert_eq!(p.package_of("app/src/my_app_extra/y.py"), None);
-        assert_eq!(p.package_of("app/tests/test_a.py"), None);
+        assert_eq!(p.packages, ["src/my_app"]);
+        assert_eq!(p.package_of("src/my_app/x/y.py"), Some("src/my_app"));
+        assert_eq!(p.package_of("src/my_app_extra/y.py"), None);
+        assert_eq!(p.package_of("tests/test_a.py"), None);
     }
 
     #[test]
     fn without_a_declared_folder_the_import_name_finds_the_package() {
         let files = ["src/demo/__init__.py", "flat/x.py"];
-        let p = Project::read("", "[project]\nname = \"Demo\"\n", &files).unwrap();
+        let p = Project::read("[project]\nname = \"Demo\"\n", &files).unwrap();
         assert_eq!(p.packages, ["src/demo"]);
         let files = ["tool.py"];
-        let p = Project::read("", "[project]\nname = \"tool\"\n", &files).unwrap();
+        let p = Project::read("[project]\nname = \"tool\"\n", &files).unwrap();
         assert_eq!(p.packages, ["tool.py"]);
         let files = ["lib/pkg/__init__.py", "lib/pkg/m.py", "lib/other.py"];
         let text = "[project]\nname = \"x\"\n[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n";
-        let p = Project::read("", text, &files).unwrap();
+        let p = Project::read(text, &files).unwrap();
         assert_eq!(p.packages, ["lib/pkg"]);
-        assert!(Project::read("", "not toml [", &files).is_none());
+        assert!(Project::read("not toml [", &files).is_none());
     }
 }

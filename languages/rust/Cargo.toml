@@ -10,6 +10,5 @@ path = "src/lib.rs"
 [dependencies]
 tree-sitter-rust.workspace = true
 tree-sitter.workspace = true
-toml.workspace = true
 scippy-core = { path = "../../crates/scippy-core" }
 scippy-engine = { path = "../../crates/scippy-engine" }

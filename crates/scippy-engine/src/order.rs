@@ -32,6 +32,16 @@ pub(crate) enum Failure {
 }
 
 impl Resolver<'_> {
+    /// The head of the class names bases, and they have a cycle or no consistent order. It is a
+    /// question of its own, with a fresh budget.
+    pub fn has_no_order(&self, class: DefId) -> bool {
+        self.begin_reference();
+        self.def(class)
+            .written()
+            .is_some_and(|w| !w.bases.is_empty())
+            && matches!(self.class_order(class), Err(Failure::NoOrder))
+    }
+
     /// The order of `class`: the class first, then its bases.
     pub fn class_order(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
         if self.limit_hit() {
@@ -111,7 +121,8 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// The bases that the header of a class names, in order.
+    /// The bases that the header of a class names, in order. A base that adds no members, such as
+    /// `Generic[T]`, is out: a runtime can leave it out too, so it must not break the order.
     fn bases_of(&self, class: DefId) -> Result<Vec<Ancestor>, Failure> {
         if self.limit_hit() {
             return Err(Failure::TooDeep);
@@ -134,6 +145,10 @@ impl Resolver<'_> {
                     [Atom::Class(c)] => Ok(Ancestor::Class(*c)),
                     _ => Ok(Ancestor::Outside(self.last_name(file, head))),
                 }
+            })
+            .filter(|base| match base {
+                Ok(Ancestor::Outside(text)) => !self.adds_no_members(text),
+                _ => true,
             })
             .collect()
     }

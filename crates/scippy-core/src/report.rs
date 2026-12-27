@@ -3,56 +3,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use scippy_model::{Diagnostic, InputLoss, InputProblem, LostFile, SearchWork};
-
-/// What the policy made of the references that had two or more raw ends.
-///
-/// The count is per unique reference location. A raw end is a definition node
-/// that the engine reached, before the reconciler joins it to a declaration.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MultiTargetStats {
-    /// Locations with two or more distinct raw ends, before the shadow filter.
-    pub raw: usize,
-    /// Resolved after the shadow filter dropped ends. A shadowed path loses to a path of higher
-    /// precedence, for example a parameter that hides an outer name.
-    pub shadow_filtered: usize,
-    /// Resolved because one end joined to a declaration. The others were bindings,
-    /// such as an import alias.
-    pub alias_collapsed: usize,
-    /// Resolved because one end joined to a declaration and another end is outside the
-    /// project, for example a builtin. A local definition shadows the builtin.
-    pub builtin_shadow: usize,
-    /// Resolved because the language pack refused some ends as targets of the reference kind.
-    pub pack_refused: usize,
-    /// Resolved because the nearest-binding rule dropped value-flow ends.
-    pub nearest_binding: usize,
-    /// Resolved because several declarations share one symbol. An example is a rebound variable.
-    pub same_symbol: usize,
-    /// Two or more distinct symbols. No target.
-    pub ambiguous: usize,
-    /// No end joined to a declaration, or the symbols belong to another document. No target.
-    pub unresolved: usize,
-    /// A work bound stopped the search. No target.
-    pub bounded: usize,
-}
-
-/// Reference locations that a bound stopped, by kind of bound.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BoundedCounts {
-    /// The search used all of `max_work`.
-    pub work: usize,
-    /// The queue of paths grew over `max_queue_len`.
-    pub queue_length: usize,
-    /// The search added more than `max_arena_cells` cells to the path arenas.
-    pub arena_cells: usize,
-    /// The search failed or panicked.
-    pub failed: usize,
-}
+use scippy_model::{
+    AmbiguityKind, Diagnostic, FileStatus, LossReason, LostFile, Outcome, ReferenceUse, Snapshot,
+    Target,
+};
 
 /// Counts and diagnostics from one indexing run.
 ///
-/// The reference counts are per unique location in a document.
-/// A location holds one or more reference nodes of the engine.
+/// The reference counts are per place in a document. References at one place merge.
 #[derive(Clone, Debug, Default)]
 pub struct IndexReport {
     pub files_discovered: usize,
@@ -60,17 +18,17 @@ pub struct IndexReport {
     pub files_indexed: usize,
     /// Files that the run read or tried to read, and then skipped.
     pub files_skipped: usize,
-    /// Files that another file shadows, so that no import reaches them. They are legal Python
-    /// and do not count as skipped.
+    /// Files that another file shadows, so that no import reaches them. They are legal, and do
+    /// not count as skipped.
     pub files_shadowed: usize,
     /// Files that a pack accepts and the walker skipped before it read them: a symbolic link,
     /// a file over the size limit, a bad file name, or a file after the total limit.
     pub discovery_skipped: usize,
     pub declarations: usize,
-    /// Occurrences written to the index.
+    /// The definitions, and the uses of each target.
     pub occurrences: usize,
     pub references_resolved: usize,
-    /// Resolved references whose target is an external symbol, such as a builtin.
+    /// Resolved references whose target lies outside the project, such as a builtin.
     /// The count is a part of `references_resolved`.
     pub references_external: usize,
     pub references_unresolved: usize,
@@ -79,112 +37,70 @@ pub struct IndexReport {
     /// The index has one occurrence for each candidate. The count is a part of
     /// `references_ambiguous`.
     pub references_union: usize,
-    /// References whose search hit a work bound. They have no target.
-    pub references_bounded: usize,
-    /// The bounded references by kind of bound. The counts add up to `references_bounded`.
-    pub bounded_by_kind: BoundedCounts,
-    /// The cost of the searches that resolved the references.
-    pub search_work: SearchWork,
     /// Why the unresolved references have no target, by stable reason code.
-    pub unresolved_reasons: BTreeMap<&'static str, usize>,
-    /// The `syntax_type` of the resolver ends that joined no declaration, with counts.
-    pub unjoined_end_kinds: BTreeMap<String, usize>,
-    pub multi_target: MultiTargetStats,
+    pub unresolved_reasons: BTreeMap<String, usize>,
     pub diagnostics: Vec<Diagnostic>,
     /// Every accepted file that the run did not index, with its reason. A file skipped at
-    /// discovery is here too. The list is complete after the run.
+    /// discovery is here too.
     pub lost_files: Vec<LostFile>,
-    /// The input that producers lost and that no lost file row records, such as a manifest that
-    /// does not parse or a root that the pack cannot list. The snapshot adds the lost files.
-    /// Only [`IndexReport::lose`] adds one, so each loss has its diagnostic.
-    pub(crate) losses: Vec<InputLoss>,
     /// The indexed files whose content on disk differs, at the end of the run, from the content
     /// that the run read once and indexed. The facts of such a file stay. Sorted by path.
     pub stale_files: Vec<String>,
 }
 
 impl IndexReport {
-    /// Add the counts and the lists of a report that a later part of the run made. The lists
-    /// of `other` come after the lists of `self`.
-    pub(crate) fn merge(&mut self, other: IndexReport) {
-        // The pattern names every field, so a new field fails to compile until it is merged.
-        let IndexReport {
-            files_discovered,
-            files_indexed,
-            files_skipped,
-            files_shadowed,
-            discovery_skipped,
-            declarations,
-            occurrences,
-            references_resolved,
-            references_external,
-            references_unresolved,
-            references_ambiguous,
-            references_union,
-            references_bounded,
-            bounded_by_kind,
-            search_work,
-            unresolved_reasons,
-            unjoined_end_kinds,
-            multi_target,
-            diagnostics,
-            lost_files,
-            losses,
-            stale_files,
-        } = other;
-        self.files_discovered += files_discovered;
-        self.files_indexed += files_indexed;
-        self.files_skipped += files_skipped;
-        self.files_shadowed += files_shadowed;
-        self.discovery_skipped += discovery_skipped;
-        self.declarations += declarations;
-        self.occurrences += occurrences;
-        self.references_resolved += references_resolved;
-        self.references_external += references_external;
-        self.references_unresolved += references_unresolved;
-        self.references_ambiguous += references_ambiguous;
-        self.references_union += references_union;
-        self.references_bounded += references_bounded;
-        self.bounded_by_kind.work += bounded_by_kind.work;
-        self.bounded_by_kind.queue_length += bounded_by_kind.queue_length;
-        self.bounded_by_kind.arena_cells += bounded_by_kind.arena_cells;
-        self.bounded_by_kind.failed += bounded_by_kind.failed;
-        self.search_work.merge(&search_work);
-        for (reason, n) in unresolved_reasons {
-            *self.unresolved_reasons.entry(reason).or_default() += n;
-        }
-        for (kind, n) in unjoined_end_kinds {
-            *self.unjoined_end_kinds.entry(kind).or_default() += n;
-        }
-        let m = &mut self.multi_target;
-        m.raw += multi_target.raw;
-        m.shadow_filtered += multi_target.shadow_filtered;
-        m.alias_collapsed += multi_target.alias_collapsed;
-        m.builtin_shadow += multi_target.builtin_shadow;
-        m.pack_refused += multi_target.pack_refused;
-        m.nearest_binding += multi_target.nearest_binding;
-        m.same_symbol += multi_target.same_symbol;
-        m.ambiguous += multi_target.ambiguous;
-        m.unresolved += multi_target.unresolved;
-        m.bounded += multi_target.bounded;
-        self.diagnostics.extend(diagnostics);
-        self.lost_files.extend(lost_files);
-        self.losses.extend(losses);
-        self.stale_files.extend(stale_files);
+    /// Record a file that the run accepted and did not index. The caller counts it.
+    pub(crate) fn lose_file(&mut self, path: &str, pack: &str, reason: LossReason) {
+        self.lost_files.push(LostFile {
+            path: path.to_owned(),
+            pack: Some(pack.to_owned()),
+            reason,
+        });
     }
 
-    /// Record input that a producer lost. The diagnostic and the loss of `problem` both go into
-    /// the report.
-    pub fn lose(&mut self, problem: InputProblem) {
-        let (diagnostic, loss) = problem.into_parts();
-        self.diagnostics.push(diagnostic);
-        self.losses.push(loss);
+    /// Count the facts.
+    pub(crate) fn count(&mut self, snapshot: &Snapshot) {
+        for file in &snapshot.files {
+            self.files_indexed += usize::from(file.status == FileStatus::Indexed);
+            self.declarations += file.sites.len();
+            self.occurrences += file.sites.len();
+            for reference in &file.references {
+                let uses = match &reference.outcome {
+                    Outcome::Resolved { target } => {
+                        self.references_resolved += 1;
+                        self.references_external +=
+                            usize::from(matches!(target, Target::Outside(_)));
+                        1
+                    }
+                    Outcome::Ambiguous {
+                        candidates, kind, ..
+                    } => {
+                        self.references_ambiguous += 1;
+                        if *kind == AmbiguityKind::Union {
+                            self.references_union += 1;
+                            candidates.len()
+                        } else {
+                            0
+                        }
+                    }
+                    Outcome::Unresolved { reason } => {
+                        self.references_unresolved += 1;
+                        *self.unresolved_reasons.entry(reason.clone()).or_default() += 1;
+                        0
+                    }
+                };
+                // The site counts already where a reference stands at its own declaration.
+                if reference.usage != ReferenceUse::Definition && !reference.span.is_empty() {
+                    self.occurrences += uses;
+                }
+            }
+        }
     }
 }
 
 impl fmt::Display for IndexReport {
-    /// The text summary of the run: counts and the multi-target line. It ends with no new
-    /// line. It holds no diagnostics: print each [`Diagnostic`] on its own.
+    /// The text summary of the run. It ends with no new line. It holds no diagnostics: print
+    /// each [`Diagnostic`] on its own.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "files discovered: {}", self.files_discovered)?;
         writeln!(f, "files indexed: {}", self.files_indexed)?;
@@ -196,34 +112,9 @@ impl fmt::Display for IndexReport {
         writeln!(f, "references external: {}", self.references_external)?;
         writeln!(f, "references unresolved: {}", self.references_unresolved)?;
         writeln!(f, "references ambiguous: {}", self.references_ambiguous)?;
-        writeln!(f, "references union: {}", self.references_union)?;
-        write!(f, "references bounded: {}", self.references_bounded)?;
-        let m = &self.multi_target;
-        write!(
-            f,
-            "\nmulti-target: raw {} -> shadow-filtered {}, pack-refused {}, nearest-binding {}, alias-collapsed {}, builtin-shadow {}, same-symbol {}, ambiguous {}, unresolved {}, bounded {}",
-            m.raw,
-            m.shadow_filtered,
-            m.pack_refused,
-            m.nearest_binding,
-            m.alias_collapsed,
-            m.builtin_shadow,
-            m.same_symbol,
-            m.ambiguous,
-            m.unresolved,
-            m.bounded
-        )?;
-        let b = &self.bounded_by_kind;
-        write!(
-            f,
-            "\nbounded by kind: work {}, queue-length {}, arena-cells {}, failed {}",
-            b.work, b.queue_length, b.arena_cells, b.failed
-        )?;
+        write!(f, "references union: {}", self.references_union)?;
         for (reason, n) in &self.unresolved_reasons {
             write!(f, "\nunresolved {reason}: {n}")?;
-        }
-        for (kind, n) in &self.unjoined_end_kinds {
-            write!(f, "\nunjoined end {kind}: {n}")?;
         }
         Ok(())
     }
@@ -237,18 +128,14 @@ mod tests {
     fn display_prints_the_summary_lines() {
         let mut report = IndexReport {
             files_discovered: 3,
-            references_bounded: 2,
             ..IndexReport::default()
         };
-        report.unresolved_reasons.insert("no-definition", 4);
+        report.unresolved_reasons.insert("no-binding".into(), 4);
         let text = report.to_string();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "files discovered: 3");
         assert_eq!(lines[10], "references union: 0");
-        assert_eq!(lines[11], "references bounded: 2");
-        assert!(lines[12].starts_with("multi-target: raw 0 -> shadow-filtered 0"));
-        assert!(lines[13].starts_with("bounded by kind: work 0"));
-        assert_eq!(lines[14], "unresolved no-definition: 4");
+        assert_eq!(lines[11], "unresolved no-binding: 4");
         assert!(!text.ends_with('\n'));
     }
 }

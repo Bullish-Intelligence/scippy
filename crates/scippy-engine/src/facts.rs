@@ -438,11 +438,6 @@ impl FileFacts {
         (0..self.refs.len() as u32).map(RefIndex)
     }
 
-    /// The names that the declarations of the file bind, as the input of the encoder.
-    pub fn declaration_count(&self) -> usize {
-        self.defs.iter().filter(|d| d.decl().is_some()).count()
-    }
-
     pub fn reference_count(&self) -> usize {
         self.refs.len()
     }

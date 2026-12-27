@@ -1248,20 +1248,15 @@ mod stages {
     }
 
     #[test]
-    fn complete_facts_need_input_with_no_loss() {
-        let clean = Inventory::new(pack(), raw(&[("a.py", "x = 1\n")])).expect("builds");
-        assert!(
-            LinkedFacts::link(clean.parse().expect("parses"))
-                .complete()
-                .is_ok()
-        );
-        let broken = Inventory::new(pack(), raw(&[("a.py", "def (:\n")])).expect("builds");
-        let incomplete = LinkedFacts::link(broken.parse().expect("parses"))
-            .complete()
-            .err()
-            .expect("a loss");
-        assert_eq!(incomplete.losses.len(), 1);
-        assert_eq!(incomplete.facts.losses().len(), 1);
+    fn a_syntax_error_is_a_loss() {
+        let losses = |code: &str| {
+            let inventory = Inventory::new(pack(), raw(&[("a.py", code)])).expect("builds");
+            LinkedFacts::link(inventory.parse().expect("parses"))
+                .losses()
+                .len()
+        };
+        assert_eq!(losses("x = 1\n"), 0);
+        assert_eq!(losses("def (:\n"), 1);
     }
 }
 

@@ -139,6 +139,11 @@ impl SymbolKind {
         Self::Key,
     ];
 
+    /// The kind with this stable name, or `None` for an unknown name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
     /// The stable name of the kind. It is the name of the variant.
     pub fn name(self) -> &'static str {
         match self {

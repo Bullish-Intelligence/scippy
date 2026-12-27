@@ -1539,16 +1539,18 @@ fn the_manifest_names_the_package_and_its_folder_sets_the_import_root() {
 /// Analyze a workspace. Return the hash of its `pyproject.toml` and the symbols of `mod.py`.
 fn manifest_view(workspace: &PreparedWorkspace) -> (Option<String>, Vec<String>) {
     let result = analyze(workspace).unwrap();
-    let hash = result
-        .support_inputs()
+    let snapshot = result.snapshot();
+    let hash = snapshot
+        .run
+        .inputs
         .iter()
         .find(|input| input.path == "pyproject.toml")
         .and_then(|input| input.sha256.clone());
-    let symbols = result
-        .documents()
+    let symbols = snapshot
+        .entities
         .iter()
-        .filter(|d| d.path == "mod.py")
-        .flat_map(|d| d.symbols.iter().map(|s| s.symbol.to_string()))
+        .filter(|e| snapshot.files[e.file.0 as usize].path == *"mod.py")
+        .map(|e| e.symbol.clone())
         .collect();
     (hash, symbols)
 }
@@ -1710,7 +1712,7 @@ fn the_total_limit_stops_the_run_with_an_error_diagnostic() {
     let result = PreparedWorkspace::new(&lossy, &[&PythonScippyPack])
         .and_then(|workspace| analyze(&workspace))
         .unwrap();
-    assert!(!result.input_complete());
+    assert!(!result.snapshot().input_complete());
 }
 
 // ---- determinism ----
@@ -1886,7 +1888,6 @@ fn each_member_of_an_annotated_factory_chain_resolves() {
     // A chain of six factories with `-> T`: the annotation gives the type at each step.
     let indexed = index("annotated_chain");
     assert_eq!(indexed.report.files_skipped, 0);
-    assert_eq!(indexed.report.references_bounded, 0);
     // `super().__new__`, twice: a member of the builtin class `object`.
     assert_eq!(indexed.report.references_unresolved, 2);
 
@@ -2075,20 +2076,21 @@ fn generic_leaves_the_base_list_when_a_later_base_has_arguments() {
 }
 
 #[test]
-fn a_generic_base_still_fails_when_no_later_base_has_arguments() {
-    // `Generic[T]` before a base class with no type arguments has no consistent order in CPython.
-    // Two plain classes in the wrong order have none either.
+fn a_base_that_adds_no_members_does_not_break_the_order() {
+    // `Generic[T]` adds no members, so its place never matters. Two plain classes in the wrong
+    // order have no order.
     let (_scratch, indexed) = index_files(&[(
         "m.py",
         "from typing import Generic, TypeVar\n\
          T = TypeVar(\"T\")\n\n\n\
          class Base(Generic[T]):\n    pass\n\n\n\
-         class Bad(Generic[T], Base):\n    pass\n\n\n\
+         class Fine(Generic[T], Base):\n    pass\n\n\n\
          class A:\n    pass\n\n\n\
          class B(A):\n    pass\n\n\n\
          class C(A, B):\n    pass\n",
     )]);
-    assert_eq!(inconsistent_classes(&indexed).len(), 2);
+    let classes = inconsistent_classes(&indexed);
+    assert_eq!(classes.len(), 1, "{classes:?}");
 }
 
 #[test]
@@ -2109,7 +2111,8 @@ fn a_later_declaration_gives_the_bases_when_the_first_has_none() {
 
 #[test]
 fn a_real_failure_in_one_declaration_still_warns() {
-    // The one declaration that gives the order has no C3 order. `Compat` and `Sub` warn.
+    // The first declaration of `Compat` has no C3 order, and only it warns. The base of `Sub` is
+    // one of two declarations, so `Sub` itself is not in conflict.
     let (_scratch, indexed) = index_files(&[(
         "m.py",
         "import sys\n\n\n\
@@ -2118,7 +2121,8 @@ fn a_real_failure_in_one_declaration_still_warns() {
          if sys.argv:\n    class Compat(A, B):\n        pass\nelse:\n    class Compat(B):\n        pass\n\n\n\
          class Sub(Compat):\n    pass\n",
     )]);
-    assert_eq!(inconsistent_classes(&indexed).len(), 2);
+    let classes = inconsistent_classes(&indexed);
+    assert_eq!(classes.len(), 1, "{classes:?}");
 }
 
 #[test]
@@ -2403,38 +2407,34 @@ mod open {
     #[test]
     #[ignore = "open: a class with no order gives no reference with `unordered`"]
     fn a_reference_that_needs_a_failed_order_is_competing_and_makes_the_analysis_inexact() {
-        use scippy_core::{AmbiguityKind, ReferenceOutcome};
-        let result = analysis_of("inconsistent_hierarchy");
-        let ambiguous: Vec<_> = result
-            .references()
-            .iter()
-            .filter_map(|r| match &r.outcome {
-                ReferenceOutcome::Ambiguous {
+        use scippy_model::{AmbiguityKind, Outcome, Snapshot, Target};
+        let ambiguities = |snapshot: &Snapshot, part: &str| {
+            let named = |target: &Target| match target {
+                Target::Entity(id) => snapshot.entities[id.0 as usize].symbol.contains(part),
+                Target::Outside(_) => false,
+            };
+            let references = snapshot.files.iter().flat_map(|f| &f.references);
+            let found = references.filter_map(|r| match &r.outcome {
+                Outcome::Ambiguous {
                     candidates,
                     kind,
                     unordered,
-                } if candidates.len() == 2 && candidates[0].contains("classes/X#m().") => {
-                    Some((kind, *unordered))
-                }
+                } if candidates.iter().any(named) => Some((*kind, *unordered)),
                 _ => None,
-            })
-            .collect();
+            });
+            found.collect::<Vec<_>>()
+        };
+        let result = analysis_of("inconsistent_hierarchy");
         // `Z.run` is the one reference that needs the order of `Z`.
-        assert_eq!(ambiguous, [(&AmbiguityKind::Competing, true)]);
-        assert!(!result.analysis_exact());
-        // A bound did not cause it.
-        assert_eq!(result.bounded_references(), 0);
+        assert_eq!(
+            ambiguities(result.snapshot(), "classes/X#m()."),
+            [(AmbiguityKind::Competing, true)]
+        );
+        assert!(!result.snapshot().analysis_exact());
         // A union and a competing reference of a consistent hierarchy keep the analysis exact.
         let exact = analysis_of("unions");
-        assert!(exact.analysis_exact());
-        assert!(exact.references().iter().any(|r| matches!(
-            r.outcome,
-            ReferenceOutcome::Ambiguous {
-                kind: AmbiguityKind::Union,
-                unordered: false,
-                ..
-            }
-        )));
+        assert!(exact.snapshot().analysis_exact());
+        assert!(ambiguities(exact.snapshot(), "").contains(&(AmbiguityKind::Union, false)));
     }
 
     #[test]

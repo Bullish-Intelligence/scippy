@@ -5,8 +5,9 @@ use crate::common;
 use std::fs;
 use std::path::Path;
 
+use scippy::model::{Outcome, Target};
 use scippy::store::{Facts, FactsStore, PublishOptions, RelationQuery};
-use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, ReferenceOutcome, analyze};
+use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, analyze};
 use scippy_notes::NotesPack;
 use scippy_python::PythonScippyPack;
 
@@ -17,8 +18,7 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 
 fn run(root: &Path) -> AnalysisResult {
-    let mut request = IndexRequest::new(root, "");
-    request.jobs = 4;
+    let request = IndexRequest::new(root, "");
     PreparedWorkspace::new(&request, &[&PythonScippyPack, &NotesPack])
         .and_then(|workspace| analyze(&workspace))
         .unwrap()
@@ -105,32 +105,33 @@ fn supports(store: &mut FactsStore, path: &str, part: &str) -> Option<usize> {
 
 fn publish(store: &mut FactsStore, result: &AnalysisResult) -> i64 {
     store
-        .publish(&result.snapshot(), &PublishOptions::default())
+        .publish(result.snapshot(), &PublishOptions::default())
         .unwrap()
         .revision
 }
 
+/// The outcome of the reference at `token` inside the first `text` of a file: the symbol, or
+/// `ambiguous` or `unresolved`.
 fn outcome<'a>(
-    snapshot: &'a AnalysisResult,
+    root: &Path,
+    result: &'a AnalysisResult,
     file: &str,
     text: &str,
     token: &str,
-) -> &'a ReferenceOutcome {
-    let source = &snapshot
-        .documents()
-        .iter()
-        .find(|d| d.path == file)
-        .unwrap()
-        .source;
-    let start = source.find(text).unwrap() + text.rfind(token).unwrap();
-    &snapshot
-        .references()
-        .iter()
-        .find(|r| {
-            r.path == file && r.start == start as u32 && r.end == (start + token.len()) as u32
-        })
-        .unwrap()
-        .outcome
+) -> &'a str {
+    let snapshot = result.snapshot();
+    let source = fs::read_to_string(root.join(file)).unwrap();
+    let start = (source.find(text).unwrap() + text.rfind(token).unwrap()) as u32;
+    let file = snapshot.files.iter().find(|f| f.path == *file).unwrap();
+    let mut references = file.references.iter();
+    match &references.find(|r| r.span.start == start).unwrap().outcome {
+        Outcome::Resolved { target } => match target {
+            Target::Entity(id) => &snapshot.entities[id.0 as usize].symbol,
+            Target::Outside(id) => &snapshot.outside[id.0 as usize].key,
+        },
+        Outcome::Ambiguous { .. } => "ambiguous",
+        Outcome::Unresolved { .. } => "unresolved",
+    }
 }
 
 #[test]
@@ -161,29 +162,22 @@ fn published_relations_follow_the_edits() {
     write(&root, "target.md", "# Section\n");
 
     let initial = run(&root);
-    assert!(matches!(
-        outcome(&initial, "use.py", "missing()", "missing"),
-        ReferenceOutcome::Unresolved { .. }
-    ));
-    assert!(matches!(
-        outcome(&initial, "ambiguous.py", "value = f()", "f"),
-        ReferenceOutcome::Ambiguous { .. }
-    ));
-    assert!(
-        matches!(outcome(&initial, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved { target: s, .. } if s.contains("A#value"))
-    );
+    let of = |file, text, token| outcome(&root, &initial, file, text, token);
+    assert_eq!(of("use.py", "missing()", "missing"), "unresolved");
+    assert_eq!(of("ambiguous.py", "value = f()", "f"), "ambiguous");
+    assert!(of("use.py", "print(item.value)", "value").contains("A#value"));
     assert_eq!(publish(&mut store, &initial), 1);
     assert_eq!(supports(&mut store, "use.py", "A#value"), Some(2));
 
     // A second run gives the same facts, and the publication keeps the revision.
     let unchanged = run(&root);
-    assert_eq!(unchanged, initial);
+    assert_eq!(unchanged.snapshot(), initial.snapshot());
     assert_eq!(publish(&mut store, &unchanged), 1);
     {
         let facts = store.read().unwrap().unwrap();
         assert_eq!(facts.revision.id, 1);
         // The facts of the published revision equal the facts of the second run.
-        assert_eq!(facts.snapshot, unchanged.snapshot());
+        assert_eq!(&facts.snapshot, unchanged.snapshot());
     }
 
     write(
@@ -192,13 +186,9 @@ fn published_relations_follow_the_edits() {
         "class A:\n    value = 1\n\nclass B:\n    value = 2\n\ndef make() -> B:\n    return B()\n\ndef missing():\n    pass\n",
     );
     let next = run(&root);
-    assert!(
-        matches!(outcome(&next, "use.py", "print(item.value)", "value"), ReferenceOutcome::Resolved { target: s, .. } if s.contains("B#value"))
-    );
-    assert!(matches!(
-        outcome(&next, "use.py", "missing()", "missing"),
-        ReferenceOutcome::Resolved { .. }
-    ));
+    let of = |text, token| outcome(&root, &next, "use.py", text, token);
+    assert!(of("print(item.value)", "value").contains("B#value"));
+    assert!(of("missing()", "missing").contains("missing()."));
     assert_eq!(publish(&mut store, &next), 2);
     assert_eq!(supports(&mut store, "use.py", "A#value"), None);
 
@@ -224,7 +214,7 @@ fn published_relations_follow_the_edits() {
     drop(store);
     assert_eq!(revision_of(&database), 4);
     // The stored facts hold the last run only, with no rows of the removed file.
-    assert_eq!(facts_of(&database).snapshot, removed.snapshot());
+    assert_eq!(&facts_of(&database).snapshot, removed.snapshot());
     // The database after all these edits gives the export of a fresh database.
     let fresh = scratch.path().join("fresh.sqlite");
     publish(&mut FactsStore::open(&fresh).unwrap(), &removed);

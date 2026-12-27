@@ -53,10 +53,6 @@ impl<T> Candidates<T> {
     pub fn as_slice(&self) -> &[T] {
         &self.0
     }
-
-    pub fn into_vec(self) -> Vec<T> {
-        self.0
-    }
 }
 
 impl<T> Deref for Candidates<T> {
@@ -103,7 +99,7 @@ mod tests {
         );
         let two = Candidates::new(vec!["a".to_owned(), "b".to_owned()]).unwrap();
         assert_eq!(two.len(), 2);
-        assert_eq!(two.into_vec(), ["a", "b"]);
+        assert_eq!(two.as_slice(), ["a", "b"]);
     }
 
     #[test]

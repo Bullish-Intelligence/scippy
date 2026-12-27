@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<root>",
-    "shards": []
+    "project_root": "<root>"
   },
   "input_complete": false,
   "analysis_exact": true,
@@ -36,8 +35,7 @@
           "defined_in": "pkg/base.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -50,8 +48,7 @@
           "defined_in": "pkg/base.py"
         },
         "kind": "use",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       }
     ],
     "total": 2,

@@ -125,7 +125,6 @@ pub fn run(args: Args) -> ExitCode {
                 json!({
                     "kind": r.usage.code(),
                     "span": [r.span.start, r.span.end],
-                    "limited": r.outcome.limit().map(|bound| bound.code()),
                     "line": line,
                     "column": column,
                     "reference": reference_value(facts, r, symbol_value),
@@ -175,7 +174,7 @@ pub fn run(args: Args) -> ExitCode {
             "source": text.state,
             "relations": relations
                 .iter()
-                .map(|r| json!({"kind": r.usage.code(), "supports": r.supports, "limited": r.limited}))
+                .map(|r| json!({"kind": r.usage.code(), "supports": r.supports}))
                 .collect::<Vec<_>>(),
             "supports": support_items,
             "ambiguous": ambiguous_items,
@@ -208,9 +207,6 @@ fn reference_text(reference: &Value) -> String {
     }
     if let Some(reason) = reference["reason"].as_str() {
         let _ = write!(text, " {reason}");
-    }
-    if let Some(limited) = reference["limited"].as_str() {
-        let _ = write!(text, " limited={limited}");
     }
     text
 }
@@ -251,23 +247,19 @@ fn write_human(
     for relation in relations {
         writeln!(
             out,
-            "relation  {}  x{}  limited {}",
+            "relation  {}  x{}",
             relation.usage.code(),
-            relation.supports,
-            relation.limited
+            relation.supports
         )?;
     }
     for support in supports {
-        write!(
+        writeln!(
             out,
-            "  {}  {}",
+            "  {}  {}  [{}]",
             place(path, support),
-            support["kind"].as_str().unwrap_or("-")
+            support["kind"].as_str().unwrap_or("-"),
+            reference_text(&support["reference"])
         )?;
-        if let Some(limited) = support["limited"].as_str() {
-            write!(out, "  limited={limited}")?;
-        }
-        writeln!(out, "  [{}]", reference_text(&support["reference"]))?;
     }
     for item in ambiguous {
         write!(

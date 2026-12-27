@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use scippy::model::FileStatus;
 use scippy::store::{Facts, FactsStore, PublishOptions, RelationQuery};
 use scippy_core::{AnalysisResult, IndexReport, IndexRequest, PreparedWorkspace, analyze};
 use scippy_python::PythonScippyPack;
@@ -40,7 +41,7 @@ fn facts_of(database: &Path) -> Facts {
 fn published(database: &Path, result: &AnalysisResult) -> Facts {
     FactsStore::open(database)
         .unwrap()
-        .publish(&result.snapshot(), &PublishOptions::default())
+        .publish(result.snapshot(), &PublishOptions::default())
         .unwrap();
     facts_of(database)
 }
@@ -59,9 +60,13 @@ fn with_status<'a>(facts: &'a Facts, status: &str) -> Vec<&'a str> {
 /// The rows as (path, status, reason).
 fn rows(snapshot: &AnalysisResult) -> Vec<(&str, &str, &str)> {
     snapshot
-        .lost_files()
+        .snapshot()
+        .files
         .iter()
-        .map(|f| (f.path.as_str(), f.status.as_str(), f.reason.as_str()))
+        .filter_map(|f| match f.status {
+            FileStatus::Lost(reason) => Some((f.path.as_str(), f.status.code(), reason.code())),
+            FileStatus::Indexed => None,
+        })
         .collect()
 }
 
@@ -94,12 +99,11 @@ fn every_loss_has_a_file_row_and_the_counts_agree() {
     }
     expected.sort_unstable();
     assert_eq!(rows(&snapshot), expected);
-    assert!(!snapshot.input_complete());
+    assert!(!snapshot.snapshot().input_complete());
     // Every skipped or failed file has a row, and a shadowed file counts apart.
-    let lossy = snapshot
-        .lost_files()
+    let lossy = rows(&snapshot)
         .iter()
-        .filter(|f| f.status != "shadowed")
+        .filter(|(_, status, _)| *status != "shadowed")
         .count();
     assert_eq!(report.files_skipped + report.discovery_skipped, lossy);
     assert_eq!(report.files_shadowed, 1);
@@ -124,7 +128,11 @@ fn a_shadowed_file_leaves_the_input_complete() {
     let (report, snapshot) = snapshot(&root, |_| {});
     assert_eq!(rows(&snapshot), [("a.py", "shadowed", "shadowed-file")]);
     assert_eq!((report.files_skipped, report.files_shadowed), (0, 1));
-    assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
+    assert!(
+        snapshot.snapshot().input_complete(),
+        "{:?}",
+        snapshot.snapshot().diagnostics
+    );
     let facts = published(&dir.path().join("layer.sqlite"), &snapshot);
     assert!(facts.snapshot.input_complete());
 }
@@ -145,7 +153,7 @@ fn the_files_after_the_total_limit_have_rows() {
         ]
     );
     assert_eq!(report.discovery_skipped, 2);
-    assert!(!snapshot.input_complete());
+    assert!(!snapshot.snapshot().input_complete());
 }
 
 fn scippy(args: &[&str], paths: &[(&str, &Path)]) -> Output {

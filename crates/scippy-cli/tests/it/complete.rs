@@ -1,9 +1,9 @@
-//! Check that `AnalysisResult::input_complete` is false when the run loses input.
+//! Check that `Snapshot::input_complete` is false when the run loses input.
 
 use std::fs;
 use std::path::Path;
 
-use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, analyze};
+use scippy_core::{IndexRequest, PreparedWorkspace, Snapshot, analyze};
 use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
@@ -12,17 +12,19 @@ fn write(root: &Path, path: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn snapshot(root: &Path, configure: impl FnOnce(&mut IndexRequest)) -> AnalysisResult {
+fn snapshot(root: &Path, configure: impl FnOnce(&mut IndexRequest)) -> Snapshot {
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(root, out.path().join("index.scip"));
     configure(&mut request);
     PreparedWorkspace::new(&request, &[&PythonScippyPack])
         .and_then(|workspace| analyze(&workspace))
         .unwrap()
+        .snapshot()
+        .clone()
 }
 
-fn has_code(snapshot: &AnalysisResult, code: &str) -> bool {
-    snapshot.diagnostics().iter().any(|d| d.code == code)
+fn has_code(snapshot: &Snapshot, code: &str) -> bool {
+    snapshot.diagnostics.iter().any(|d| d.code == code)
 }
 
 #[test]
@@ -31,9 +33,8 @@ fn a_clean_project_is_complete_and_exact() {
     write(dir.path(), "a.py", "def f():\n    return 1\n\nf()\n");
     write(dir.path(), "pyproject.toml", "[project]\nname = \"demo\"\n");
     let snapshot = snapshot(dir.path(), |_| {});
-    assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics());
+    assert!(snapshot.input_complete(), "{:?}", snapshot.diagnostics);
     assert!(snapshot.analysis_exact());
-    assert_eq!(snapshot.bounded_references(), 0);
 }
 
 #[test]

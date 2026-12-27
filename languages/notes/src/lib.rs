@@ -3,17 +3,16 @@
 //! file facts because Markdown link spans are simpler to read reliably than grammar nodes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use scippy_core::{
-    DeclKind, Descriptor, Engine, ExternalIdentity, Identity, IdentityFamily, InputLimits,
-    InputLoss, LanguagePack, MENTION_KIND, Manifest, NOTE_LINK, NOTE_MENTION, NativeAnalysis,
-    NativeDeclaration, NativeDocument, NativeInput, NativeLink, NativeOutput, NativeReference,
-    NativeSource, OutlineKind, OutlineRecord, Package, PrepareError, PreparedPack, ProjectModel,
-    ProjectRelativePath, Reach, ReferenceKind, ReferenceRole, RootMode, Scope, SymbolKind,
-    VirtualSymbol, WalkRules,
+    DeclKind, Descriptor, Identity, IdentityFamily, InputLimits, InputProblem, LanguagePack,
+    LinkPlace, LinkStyle, Manifest, OutlineKind, OutlineRecord, OutsideIdentity, PackDeclaration,
+    PackDocument, PackInput, PackLink, PackOutput, PackReference, PackTarget, Package,
+    PrepareError, PreparedPack, ProjectModel, ProjectRelativePath, Reach, ReferenceKind, Scope,
+    SymbolKind,
 };
-use scippy_model::{SourceAnchor, sha256_hex};
+use scippy_model::sha256_hex;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NotesPack;
@@ -49,7 +48,6 @@ impl Ignores {
 }
 
 struct PreparedNotes {
-    root: PathBuf,
     ignores: Ignores,
 }
 
@@ -66,10 +64,7 @@ impl LanguagePack for NotesPack {
     fn accepts(&self, path: &Path) -> bool {
         path.extension().is_some_and(|e| e == "md")
     }
-    fn engine(&self) -> Option<Engine<'_>> {
-        Some(Engine::Native(self))
-    }
-    fn prepare(&self, root: &Path, _: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
+    fn prepare(&self, root: &Path) -> Result<Box<dyn PreparedPack>, PrepareError> {
         let mut patterns = Vec::new();
         for name in [".gitignore", ".ignore", ".lociignore"] {
             if let Ok(text) = std::fs::read_to_string(root.join(name)) {
@@ -77,27 +72,17 @@ impl LanguagePack for NotesPack {
             }
         }
         Ok(Box::new(PreparedNotes {
-            root: root.to_path_buf(),
             ignores: Ignores { patterns },
         }))
     }
 }
 
-impl NativeAnalysis for NotesPack {
-    fn default_package(&self) -> Package {
-        Package {
-            manager: "notes".into(),
-            name: "workspace".into(),
-            version: String::new(),
-        }
-    }
-    fn project_model(
-        &self,
-        _: &Path,
-        _: &[ProjectRelativePath],
-        _: &[Manifest],
-    ) -> Box<dyn ProjectModel> {
-        Box::new(NotesModel)
+/// The package of the notes and of their tags.
+fn package() -> Package {
+    Package {
+        manager: "notes".into(),
+        name: "workspace".into(),
+        version: String::new(),
     }
 }
 
@@ -131,6 +116,9 @@ fn note_kind(kind: DeclKind) -> SymbolKind {
 }
 
 impl ProjectModel for NotesModel {
+    fn package(&self) -> Package {
+        package()
+    }
     fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
         let mut descriptors = vec![Descriptor::Namespace("notes".into())];
         descriptors.extend(note_parts(path));
@@ -183,15 +171,19 @@ impl PreparedPack for PreparedNotes {
             ..InputLimits::default()
         })
     }
-    fn walk_rules(&self) -> WalkRules {
-        let ignores = self.ignores.clone();
-        WalkRules {
-            enter_ignored: None,
-            hidden: Some(Box::new(move |path| ignores.hidden(path))),
-        }
+    fn hides(&self, path: &str) -> bool {
+        self.ignores.hidden(path)
     }
-    fn analyze(&self, input: &NativeInput) -> NativeOutput {
-        analyze_notes(self, input)
+    fn project_model(
+        &self,
+        _: &[ProjectRelativePath],
+        _: &[Manifest],
+        _: &mut dyn FnMut(InputProblem),
+    ) -> Box<dyn ProjectModel> {
+        Box::new(NotesModel)
+    }
+    fn analyze(&self, input: &PackInput) -> PackOutput {
+        analyze_notes(input)
     }
 }
 
@@ -319,16 +311,6 @@ fn front_matter(text: &str) -> Front {
         }
     }
     front
-}
-
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-struct LinkSpan {
-    span: (u32, u32),
-    target_span: (u32, u32),
-    anchor_span: Option<(u32, u32)>,
-    embed: bool,
-    kind: &'static str,
 }
 
 /// The code of a note, as byte ranges in the order of the text.
@@ -488,132 +470,135 @@ fn inline_code(text: &str, (start, end): (usize, usize), out: &mut Vec<(usize, u
     }
 }
 
-fn find_links(text: &str, code: &Code) -> Vec<LinkSpan> {
+fn find_links(text: &str, code: &Code) -> Vec<PackLink> {
     let bytes = text.as_bytes();
-    let mut out = Vec::new();
+    let mut out: Vec<PackLink> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         if let Some(end) = code.end(i) {
             i = end;
             continue;
         }
-        if bytes.get(i) == Some(&b'!')
-            && bytes.get(i + 1) == Some(&b'[')
-            && let Some(link) = parse_wiki(text, i + 1, true)
-        {
-            out.push(link);
-            i = out.last().unwrap().span.1 as usize;
-            continue;
-        }
-        if bytes[i] == b'[' {
-            if let Some(link) = parse_wiki(text, i, false) {
-                out.push(link);
-                i = out.last().unwrap().span.1 as usize;
-                continue;
+        let embed = bytes[i] == b'!';
+        let start = i + usize::from(embed);
+        let found = parse_wiki(text, start).or_else(|| parse_md_link(text, start));
+        i = match found {
+            Some(link) => {
+                let end = link.end;
+                out.push(PackLink {
+                    span: (i as u32, end as u32),
+                    embed,
+                    style: link.style,
+                    path: link.path,
+                    place: link.place,
+                    label: text[i..end].to_owned(),
+                });
+                end
             }
-            if let Some((link, end)) = parse_md_link(text, i, false) {
-                out.push(link);
-                i = end;
-                continue;
-            }
-        }
-        if bytes[i] == b'!'
-            && i + 1 < bytes.len()
-            && bytes[i + 1] == b'['
-            && let Some((link, end)) = parse_md_link(text, i + 1, true)
-        {
-            let mut link = link;
-            link.span.0 = i as u32;
-            link.embed = true;
-            out.push(link);
-            i = end;
-            continue;
-        }
-        i += 1;
+            None => i + 1,
+        };
     }
     out
 }
 
-fn parse_wiki(text: &str, start: usize, embed: bool) -> Option<LinkSpan> {
-    let rest = text.get(start..)?;
-    if !rest.starts_with("[[") {
-        return None;
-    }
+/// What the text of a link says, and where the link ends.
+struct LinkText {
+    end: usize,
+    style: LinkStyle,
+    path: String,
+    place: LinkPlace,
+}
+
+/// The wikilink at `start`: `[[path#anchor|label]]`.
+fn parse_wiki(text: &str, start: usize) -> Option<LinkText> {
+    let rest = text.get(start..)?.strip_prefix("[[")?;
     // The target lies on one line. The label can go on in the same paragraph.
-    let paragraph = rest.split("\n\n").next().unwrap_or(rest);
-    let close = paragraph[2..].find("]]")? + start + 4;
-    let inner_start = start + 2;
-    let inner_empty = text[inner_start..close - 2].trim();
-    if inner_empty.starts_with('@') {
+    let inner = rest.split("\n\n").next()?.split_once("]]")?.0;
+    let target = inner.split('|').next().unwrap_or(inner);
+    // `[[@key]]` cites a source.
+    if target.contains('\n') || inner.trim_start().starts_with('@') {
         return None;
     }
-    let inner = &text[inner_start..close - 2];
-    let target_part = inner.split('|').next().unwrap_or(inner);
-    if target_part.contains('\n') {
-        return None;
-    }
-    let target_trim = target_part.trim_start();
-    let leading = target_part.len() - target_trim.len();
-    let hash = target_trim.find('#');
-    let (target, anchor) = match hash {
-        Some(at) => (&target_trim[..at], Some(&target_trim[at + 1..])),
-        None => (target_trim, None),
+    let (path, place) = match target.split_once('#') {
+        Some((path, anchor)) => (path, LinkPlace::Anchor(anchor.trim().to_owned())),
+        None => (target, LinkPlace::File),
     };
-    let target_start = (inner_start + leading) as u32;
-    let target_end = target_start + target.len() as u32;
-    let anchor_span = anchor.map(|a| {
-        let astart = target_end + 1;
-        (astart, astart + a.len() as u32)
-    });
-    let whole_start = if embed { start - 1 } else { start } as u32;
-    Some(LinkSpan {
-        span: (whole_start, close as u32),
-        target_span: (target_start, target_end),
-        anchor_span,
-        embed,
-        kind: "wikilink",
+    Some(LinkText {
+        end: start + inner.len() + 4,
+        style: LinkStyle::Wiki,
+        path: path.trim().to_owned(),
+        place,
     })
 }
 
-fn parse_md_link(text: &str, start: usize, embed: bool) -> Option<(LinkSpan, usize)> {
-    let rest = text.get(start..)?;
-    if !rest.starts_with('[') {
+/// The Markdown link at `start`: `[label](path#anchor "title")`. A URL is no link to a file.
+fn parse_md_link(text: &str, start: usize) -> Option<LinkText> {
+    let rest = text.get(start..)?.strip_prefix('[')?;
+    let label = rest.split_once(']')?.0;
+    let inner = rest[label.len() + 1..].strip_prefix('(')?;
+    let inner = inner.split_once(')')?.0;
+    let mut target = inner.trim();
+    if let Some((quoted, _)) = target.strip_prefix('<').and_then(|t| t.split_once('>')) {
+        target = quoted;
+    } else if let Some((path, rest)) = target.split_once(char::is_whitespace)
+        && rest.trim_start().starts_with(['"', '\'', '('])
+    {
+        // A title follows the path.
+        target = path;
+    }
+    if ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|scheme| target.starts_with(scheme))
+    {
         return None;
     }
-    let close = rest.find(']')?;
-    if text.as_bytes().get(start + close + 1) != Some(&b'(') {
-        return None;
+    let (path, place) = if let Some((path, anchor)) = target.split_once('#') {
+        let line = anchor.strip_prefix('L').and_then(first_line);
+        let anchor = || LinkPlace::Anchor(anchor.to_owned());
+        (path, line.map_or_else(anchor, LinkPlace::Line))
+    } else if let Some((path, line)) = target.split_once(':')
+        && let Some(line) = first_line(line)
+    {
+        (path, LinkPlace::Line(line))
+    } else {
+        (target, LinkPlace::File)
+    };
+    Some(LinkText {
+        end: start + label.len() + inner.len() + 4,
+        style: LinkStyle::Markdown,
+        path: path.to_owned(),
+        place,
+    })
+}
+
+/// The first line of `12`, `12-20`, `12-L20`, or `12:5` (a line and a column).
+fn first_line(text: &str) -> Option<u32> {
+    let number = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let (line, rest) = match text.split_once(['-', ':']) {
+        Some((line, rest)) => (line, rest.strip_prefix('L').unwrap_or(rest)),
+        None => (text, "0"),
+    };
+    (number(line) && number(rest)).then(|| line.parse().ok())?
+}
+
+/// The path and the place of a path in plain text, such as `a.py:12` or `a.py::Class.method`.
+fn parse_mention(text: &str) -> (&str, LinkPlace) {
+    if let Some((path, line)) = text.split_once("#L")
+        && let Some(line) = first_line(line)
+    {
+        return (path, LinkPlace::Line(line));
     }
-    let dest_start = start + close + 2;
-    let dest_rest = text.get(dest_start..)?;
-    let dest_close = dest_rest.find(')')?;
-    let dest = &dest_rest[..dest_close];
-    if dest.starts_with("http://") || dest.starts_with("https://") || dest.starts_with("mailto:") {
-        return None;
+    if let Some((path, name)) = text.split_once("::") {
+        let names = name.split(['.', ':']).filter(|n| !n.is_empty());
+        return (path, LinkPlace::Name(names.map(str::to_owned).collect()));
     }
-    let mut target = dest.trim();
-    if target.starts_with('<') && target.ends_with('>') {
-        target = &target[1..target.len() - 1];
+    match text.split_once(':') {
+        Some((path, line)) => (
+            path,
+            first_line(line).map_or(LinkPlace::File, LinkPlace::Line),
+        ),
+        None => (text, LinkPlace::File),
     }
-    let target_offset = dest.find(target).unwrap_or(0);
-    let target_start = (dest_start + target_offset) as u32;
-    let target_end = target_start + target.len() as u32;
-    let anchor_span = target.find('#').map(|at| {
-        let s = target_start + at as u32 + 1;
-        (s, target_end)
-    });
-    let whole_start = if embed { start - 1 } else { start } as u32;
-    let end = dest_start + dest_close + 1;
-    Some((
-        LinkSpan {
-            span: (whole_start, end as u32),
-            target_span: (target_start, target_end),
-            anchor_span,
-            embed,
-            kind: "markdown",
-        },
-        end,
-    ))
 }
 
 /// The extensions of the source files that the other packs read.
@@ -623,7 +608,7 @@ const SOURCE_FILES: [&str; 2] = [".py", ".rs"];
 /// `a.py#L12` or `a.py::Class.method`. A path in inline code counts, since that is the usual way
 /// to write one. A path in a code block or in a link does not. The core keeps the ones that
 /// exist.
-fn code_mentions(text: &str, body: usize, code: &Code, links: &[LinkSpan]) -> Vec<(u32, u32)> {
+fn code_mentions(text: &str, body: usize, code: &Code, links: &[PackLink]) -> Vec<PackLink> {
     let in_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '@');
     let mut out = Vec::new();
     let mut at = body;
@@ -665,7 +650,15 @@ fn code_mentions(text: &str, body: usize, code: &Code, links: &[LinkSpan]) -> Ve
             continue;
         }
         at = at.max(end);
-        out.push((start as u32, end as u32));
+        let (path, place) = parse_mention(&text[start..end]);
+        out.push(PackLink {
+            span: (start as u32, end as u32),
+            embed: false,
+            style: LinkStyle::Mention,
+            path: path.to_owned(),
+            place,
+            label: text[start..end].to_owned(),
+        });
     }
     out
 }
@@ -718,8 +711,9 @@ fn block_above<'t>(lines: &[&'t str], line: usize, at: usize) -> Vec<&'t str> {
     block
 }
 
-fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput {
-    let mut output = NativeOutput::default();
+fn analyze_notes(input: &PackInput) -> PackOutput {
+    let mut output = PackOutput::default();
+    let mut tags: BTreeMap<String, usize> = BTreeMap::new();
     for source in input.sources {
         let text = source.text.as_ref();
         let starts = line_starts(text);
@@ -780,13 +774,10 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                 (line_start + at, line_start + at + heading.len() as u32)
             };
             let (section_digest, section_tokens) = words_digest(&lines[*line + 1..next_line]);
-            declarations.push(NativeDeclaration {
-                local: None,
-                span: (name_start, name_end),
-                name: unique,
-                kind: DeclKind::Section,
-                of_module: false,
-                whole: Some((start, end)),
+            declarations.push(PackDeclaration {
+                whole: (start, end),
+                summary: (start, end),
+                body: Some((name_end, end)),
                 outline: Some(OutlineRecord {
                     kind: OutlineKind::Section,
                     external_id: None,
@@ -798,9 +789,7 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                     section_tokens: Some(section_tokens),
                     block_id: None,
                 }),
-                extent: Some((start, end)),
-                body: Some((name_end, end)),
-                digests: None,
+                ..PackDeclaration::new(DeclKind::Section, unique, (name_start, name_end))
             });
         }
         // Block anchors: a line ending with ^id.
@@ -820,13 +809,8 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                         words_digest(&block_above(&lines, i, at));
                     let start = line_start + at as u32;
                     let end = start + 1 + id.len() as u32;
-                    declarations.push(NativeDeclaration {
-                        local: None,
-                        span: (start, end),
-                        name: format!("block:{id}"),
-                        kind: DeclKind::Anchor,
-                        of_module: false,
-                        whole: Some((start, end)),
+                    let name = format!("block:{id}");
+                    declarations.push(PackDeclaration {
                         outline: Some(OutlineRecord {
                             kind: OutlineKind::Block,
                             block_id: Some(id.to_owned()),
@@ -834,155 +818,62 @@ fn analyze_notes(prepared: &PreparedNotes, input: &NativeInput) -> NativeOutput 
                             section_tokens: Some(section_tokens),
                             ..OutlineRecord::default()
                         }),
-                        extent: Some((start, end)),
-                        body: None,
-                        digests: None,
+                        ..PackDeclaration::new(DeclKind::Anchor, name, (start, end))
                     });
                 }
             }
         }
         // Front-matter aliases as declarations.
-        if let Some(block_start) = text.find("---") {
-            for alias in &front.aliases {
-                declarations.push(NativeDeclaration {
-                    local: None,
-                    span: (block_start as u32, block_start as u32),
-                    name: alias.clone(),
-                    kind: DeclKind::Alias,
-                    of_module: false,
-                    whole: None,
-                    outline: None,
-                    extent: None,
-                    body: None,
-                    digests: None,
-                });
-            }
+        if let Some(at) = text.find("---") {
+            let at = (at as u32, at as u32);
+            let alias = |name| PackDeclaration::new(DeclKind::Alias, name, at);
+            declarations.extend(front.aliases.iter().map(alias));
         }
-        let links = find_links(text, &code);
+        // A front-matter tag is an outside entity: every note with the tag names the same one.
         let mut references = Vec::new();
-        let mut native_links = Vec::new();
-        // Front-matter tags are open symbols: each tag occurrence refers to a virtual symbol.
         for tag in &front.tags {
-            if let Some(at) = text
-                .get(
-                    ..starts
-                        .get(front.body_line())
-                        .copied()
-                        .unwrap_or(text.len() as u32) as usize,
-                )
-                .and_then(|head| head.find(tag.as_str()))
-            {
-                let start = at as u32;
-                let end = start + tag.len() as u32;
-                references.push(NativeReference {
-                    span: (start, end),
-                    role: ReferenceRole::Reference,
-                    targets: vec![scippy_core::NativeTarget::Virtual(format!("tag:{tag}"))],
-                    reason: None,
+            let entity = *tags.entry(tag.clone()).or_insert_with(|| {
+                output.outside.push(tag_identity(tag));
+                output.outside.len() - 1
+            });
+            if let Some(at) = text[..body].find(tag.as_str()) {
+                let span = (at as u32, (at + tag.len()) as u32);
+                references.push(PackReference {
                     kind: Some(ReferenceKind::Plain),
-                    supertype: None,
-                    union: false,
+                    ..PackReference::new(span, vec![PackTarget::Outside(entity)])
                 });
             }
         }
-        for link in &links {
-            let role = if link.embed {
-                ReferenceRole::Read
-            } else {
-                ReferenceRole::Reference
-            };
-            references.push(NativeReference {
-                span: link.span,
-                role,
-                targets: Vec::new(),
-                reason: Some(NOTE_LINK),
-                kind: Some(ReferenceKind::Plain),
-                supertype: None,
-                union: false,
-            });
-            let label = text
-                .get(link.span.0 as usize..link.span.1 as usize)
-                .map(str::to_owned);
-            native_links.push(NativeLink {
-                path: source.path.clone(),
-                embed: link.embed,
-                kind: link.kind.to_owned(),
-                span: link.span,
-                reference_span: Some(link.span),
-                anchor_span: None,
-                label,
-                state: "missing",
-                anchor_state: if link.anchor_span.is_some() {
-                    "missing"
-                } else {
-                    "none"
-                },
-            });
-        }
-        for span in code_mentions(text, body, &code, &links) {
-            references.push(NativeReference {
-                span,
-                role: ReferenceRole::Reference,
-                targets: Vec::new(),
-                reason: Some(NOTE_MENTION),
-                kind: Some(ReferenceKind::Plain),
-                supertype: None,
-                union: false,
-            });
-            native_links.push(NativeLink {
-                path: source.path.clone(),
-                embed: false,
-                kind: MENTION_KIND.to_owned(),
-                span,
-                reference_span: Some(span),
-                anchor_span: None,
-                label: Some(text[span.0 as usize..span.1 as usize].to_owned()),
-                state: "missing",
-                anchor_state: "none",
-            });
-        }
-        let document = NativeDocument {
-            named_scopes: Vec::new(),
-            path: source.path.clone(),
-            stub: false,
-            module: true,
+        let mut links = find_links(text, &code);
+        let mentions = code_mentions(text, body, &code, &links);
+        links.extend(mentions);
+        output.documents.push(PackDocument {
             outline: Some(OutlineRecord {
                 kind: OutlineKind::Document,
-                external_id: front.id.clone(),
+                external_id: front.id,
                 ..OutlineRecord::default()
             }),
+            names: front.aliases,
             declarations,
-            scopes: Vec::new(),
             references,
-        };
-        output.documents.push(document);
-        output.links.extend(native_links);
-        for tag in front.tags {
-            output.virtual_symbols.push(VirtualSymbol {
-                key: format!("tag:{tag}"),
-                identity: ExternalIdentity {
-                    package: Package {
-                        manager: "notes".into(),
-                        name: "workspace".into(),
-                        version: String::new(),
-                    },
-                    descriptors: vec![
-                        Descriptor::Namespace("tags".into()),
-                        Descriptor::Term(tag.clone()),
-                    ],
-                    kind: SymbolKind::Variable,
-                    display_name: tag,
-                },
-            });
-        }
+            links,
+            ..PackDocument::new(source.path.clone())
+        });
     }
-    let _ = &prepared.root;
     output
 }
 
-// Keep unused imports quiet when the pack is built alone.
-#[allow(dead_code)]
-fn _types(_: InputLoss, _: NativeSource, _: SourceAnchor) {}
+fn tag_identity(tag: &str) -> OutsideIdentity {
+    OutsideIdentity {
+        package: package(),
+        descriptors: vec![
+            Descriptor::Namespace("tags".into()),
+            Descriptor::Term(tag.to_owned()),
+        ],
+        kind: SymbolKind::Variable,
+        display_name: tag.to_owned(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1037,13 +928,52 @@ mod tests {
         let code = code_ranges(text, 0);
         code_mentions(text, 0, &code, &find_links(text, &code))
             .iter()
-            .map(|(start, end)| &text[*start as usize..*end as usize])
+            .map(|l| &text[l.span.0 as usize..l.span.1 as usize])
             .collect()
+    }
+
+    /// The path and the place of the one link of a text.
+    fn parsed(text: &str) -> (String, LinkPlace) {
+        let mut links = find_links(text, &Code::default());
+        let link = links.pop().expect("a link");
+        assert!(links.is_empty(), "{text}");
+        (link.path, link.place)
+    }
+
+    #[test]
+    fn a_link_names_a_path_and_a_place() {
+        let anchor = |a: &str| LinkPlace::Anchor(a.to_owned());
+        let is = |text: &str, path: &str, place| {
+            assert_eq!(parsed(text), (path.to_owned(), place), "{text}");
+        };
+        is("[[a/Note]]", "a/Note", LinkPlace::File);
+        is("![[ Note # Two words |label]]", "Note", anchor("Two words"));
+        is("[[#^block]]", "", anchor("^block"));
+        is("[l (see b)](x.md \"title\")", "x.md", LinkPlace::File);
+        is("[l](<a b.md>)", "a b.md", LinkPlace::File);
+        is("[l](x.md#setup-1)", "x.md", anchor("setup-1"));
+        is("[l](b.py#L3-L9)", "b.py", LinkPlace::Line(3));
+        is("![l](b.py:12)", "b.py", LinkPlace::Line(12));
+        for text in ["[l](https://x.org)", "[l](<https://x.org>)", "[[@key]]"] {
+            assert_eq!(links(text), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_mention_names_a_file_a_line_or_a_declaration() {
+        let name = |n: &[&str]| LinkPlace::Name(n.iter().map(|s| (*s).to_owned()).collect());
+        assert_eq!(parse_mention("a/b.py"), ("a/b.py", LinkPlace::File));
+        assert_eq!(parse_mention("b.py:12"), ("b.py", LinkPlace::Line(12)));
+        assert_eq!(parse_mention("b.py:12-20"), ("b.py", LinkPlace::Line(12)));
+        assert_eq!(parse_mention("b.py:12:5"), ("b.py", LinkPlace::Line(12)));
+        assert_eq!(parse_mention("b.py#L12-L20"), ("b.py", LinkPlace::Line(12)));
+        assert_eq!(parse_mention("b.py::A.run"), ("b.py", name(&["A", "run"])));
+        assert_eq!(parse_mention("b.rs::A::run"), ("b.rs", name(&["A", "run"])));
     }
 
     #[test]
     fn notes_have_a_larger_total_than_code() {
-        let prepared = NotesPack.prepare(Path::new("."), RootMode::All).unwrap();
+        let prepared = NotesPack.prepare(Path::new(".")).unwrap();
         let limits = prepared.input_limits().unwrap();
         let default = InputLimits::default();
         assert_eq!(limits.max_total_bytes, 8 * default.max_total_bytes);

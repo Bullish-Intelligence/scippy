@@ -1,4 +1,4 @@
-//! The harness that the Python and TypeScript pack end-to-end tests share.
+//! The harness of the end-to-end tests of a pack.
 //!
 //! A test crate includes this file with `#[path]`, so `env!` names that crate. Each crate keeps
 //! thin wrappers that fix the pack and the label of its shared cache folder.
@@ -22,8 +22,8 @@ fn index_to_file(
 ) -> Result<IndexReport, ScippyError> {
     let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w))?;
     result.write_trace()?;
-    write_scip(&request.output, &result.encode_scip()?)?;
-    Ok(result.into_report())
+    write_scip(&request.output, result.scip_bytes()?)?;
+    Ok(result.report().clone())
 }
 
 use crate::shared_cache;

@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<tmp>/scratch/edges-anchors-vault",
-    "shards": []
+    "project_root": "<tmp>/scratch/edges-anchors-vault"
   },
   "input_complete": true,
   "analysis_exact": true,
@@ -38,7 +37,6 @@
           "file": null
         },
         "target_path": "notes/t.md",
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[t#Sub]]",
         "state": "resolved",
@@ -58,7 +56,6 @@
           "file": null
         },
         "target_path": "notes/t.md",
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[t#^blk]]",
         "state": "resolved",
@@ -78,7 +75,6 @@
           "file": null
         },
         "target_path": "notes/a.md",
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[#Own]]",
         "state": "resolved",

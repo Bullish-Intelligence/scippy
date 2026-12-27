@@ -431,14 +431,10 @@ that day, with a regression test unless the entry says otherwise. All other entr
   JSON schemas and golden files are back, and so are those of `--strict`, `--strict-scope`,
   `--replace-root-set`, path clashes and names that are not UTF-8, the Python end-to-end tests and the
   digest tests. Tests of features that are gone did not return: the graph cache, reuse of roots, search
-  limits, vaults with extra roots, and TypeScript. `--project-root-only` and `--roots-links-only` have one
-  test: a run records them. They change nothing else, because no pack has extra roots.
+  limits, vaults with extra roots, and TypeScript.
 - `scripts/reference_set.py capture` finds 21 of the 48 cases without a word, because the Python
   fixtures were deleted. `compare` still works: it uses the saved inputs of step 1. It passes over a
   missing report, does not read stderr, and shows only the first difference of a JSON file.
-- `--jobs` does nothing. Unused dependencies: `tree-sitter`, `streaming-iterator`, `serde_json` and
-  the test dependency `tree-sitter-python` in `scippy-core`, `tree-sitter` in `languages/python`, and
-  `bincode` in `scippy-model`.
 
 ### Step 3
 
@@ -572,29 +568,10 @@ format of each database and no code for an older one.
 
 ## Shims left behind
 
-Old and new paths that exist side by side:
+No old path is left. What one step should still join:
 
-- One SCIP encoder is left: `AnalysisResult::scip_bytes()`, for the command line and the facade. It reads
-  the legacy result and not the `Snapshot`. `scippy-core/src/{emit,identity}.rs` only pass on to `scippy-scip`.
-- `crates/scippy-core/src/canonical_result.rs` builds the `Snapshot` out of the legacy
-  `AnalysisResult` and its symbol strings. The kernel should give typed targets instead.
-- `crates/scippy-core/src/engine.rs` turns targets into spans, and `pipeline/native.rs` joins them again
-  through `reconcile.rs` (`Place`, `RawEnd`, `RawBinding`) and `extract.rs` (`Facts`).
-- The class order is computed twice: `crates/scippy-core/src/inherit.rs` and
-  `crates/scippy-engine/src/order.rs`.
-- Manifests are read twice, with different folding of requirement names:
-  `crates/scippy-engine/src/roots.rs` for the lookup and `languages/python/src/manifest.rs` for the
-  project model.
-- `crates/scippy-core/src/cross_links.rs` resolves the links of notes after the kernel, with its own
-  reading of slugs and front matter.
-
-Left over from the deleted path:
-
-- `order_by_mro` in `pipeline/finish.rs`, `Selection` in `inherit.rs`, and `reconcile`
-  and `group_ends` in `reconcile.rs` have no caller in the native path.
-- `report.rs` and `result.rs` keep the counts of the search bounds, always 0.
-- `Engine` has one variant, and `ExtraFiles`, `--project-root-only` and `--roots-links-only` have no pack
-  that uses them.
+- Manifests are read once, and interpreted twice: `crates/scippy-engine/src/roots.rs` for the lookup, and
+  `languages/python/src/manifest.rs` for the package name and the import root of the symbols.
 - `languages/python/build.rs` and `languages/rust/build.rs` embed the pack folders.
 
 Not built, and not hidden behind a shim: layers with included ranges and `injections.scm`, the split of
@@ -724,3 +701,13 @@ one capture into named spans, extension scopes, and the `Semantics` hooks with p
   its migration and the second binder. On nine projects (`rich`, `scrapy`, `celery`, `mypy`, `pydantic-ai`,
   three Rust crates and the documents of this repository), `index`, `export`, `show`, `files`, `relations`,
   `edges` and `check` print the same values as before. Only the digest and the format version differ.
+- 2026-12-26: one path from the engine to the facts. The core used to turn each target into text positions, join
+  them again, build a result of text records, and make the fact set out of that. Now a pack names a target by its
+  document and declaration, and the core writes entities, references and edges at once (`declare.rs`, `facts.rs`,
+  `links.rs`, `hierarchy.rs`). The SCIP encoder reads the fact set. A pack has one contract (`language.rs`), and
+  the notes pack is the one place that reads a link. The class order comes from the engine only. Gone are the
+  flags and counters that did nothing. On the nine projects the SCIP files are equal byte for byte and all
+  commands print the same values, without the fields that are gone. The exception is `mypy`: a base that adds no
+  members, such as `Generic[T]`, no longer breaks the order of a class, so 6,021 references are new. Against
+  `scip-python` the strict recall of `mypy` goes from 89.23% to 92.94%, the strict precision from 96.04% to
+  96.06%, and no target is wrong.

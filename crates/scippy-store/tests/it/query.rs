@@ -8,12 +8,12 @@ use scippy_store::{EdgeQuery, Facts, Relation, RelationQuery};
 
 use crate::support::*;
 
-type Row<'a> = (&'a str, &'a str, ReferenceUse, usize, usize);
+type Row<'a> = (&'a str, &'a str, ReferenceUse, usize);
 
 fn rows<'a>(relations: &[Relation<'a>]) -> Vec<Row<'a>> {
     relations
         .iter()
-        .map(|r| (r.path, r.target.symbol, r.usage, r.supports, r.limited))
+        .map(|r| (r.path, r.target.symbol, r.usage, r.supports))
         .collect()
 }
 
@@ -29,7 +29,7 @@ fn graph() -> Facts {
         used(ReferenceUse::Use, 1, z),
         used(ReferenceUse::Use, 2, m),
         used(ReferenceUse::Import, 3, m),
-        limited(4, m),
+        used(ReferenceUse::Use, 4, m),
         used(ReferenceUse::Use, 5, a),
         used(ReferenceUse::Link, 6, a),
         used(ReferenceUse::Embed, 7, a),
@@ -42,13 +42,13 @@ fn graph() -> Facts {
 }
 
 const ALL: [Row<'static>; 7] = [
-    ("a.py", "g . . . a.", ReferenceUse::Embed, 1, 0),
-    ("a.py", "g . . . a.", ReferenceUse::Link, 1, 0),
-    ("a.py", "g . . . a.", ReferenceUse::Use, 1, 0),
-    ("a.py", "g . . . m().", ReferenceUse::Import, 1, 0),
-    ("a.py", "g . . . m().", ReferenceUse::Use, 2, 1),
-    ("a.py", "g . . . z.", ReferenceUse::Use, 1, 0),
-    ("b.py", "g . . . m().", ReferenceUse::Use, 1, 0),
+    ("a.py", "g . . . a.", ReferenceUse::Embed, 1),
+    ("a.py", "g . . . a.", ReferenceUse::Link, 1),
+    ("a.py", "g . . . a.", ReferenceUse::Use, 1),
+    ("a.py", "g . . . m().", ReferenceUse::Import, 1),
+    ("a.py", "g . . . m().", ReferenceUse::Use, 2),
+    ("a.py", "g . . . z.", ReferenceUse::Use, 1),
+    ("b.py", "g . . . m().", ReferenceUse::Use, 1),
 ];
 
 #[test]
@@ -63,8 +63,8 @@ fn relations_drop_definitions_local_targets_and_open_outcomes() {
     assert_eq!(
         rows(&facts.relations(&RelationQuery::default())),
         [
-            ("a.py", "g . . . ext.", ReferenceUse::Import, 1, 0),
-            ("a.py", "g . . . f().", ReferenceUse::Use, 2, 1),
+            ("a.py", "g . . . ext.", ReferenceUse::Import, 1),
+            ("a.py", "g . . . f().", ReferenceUse::Use, 2),
         ]
     );
 }
@@ -290,7 +290,7 @@ fn each_edge_filter_keeps_its_edges() {
     );
     keep(
         EdgeQuery {
-            kinds: vec![EdgeKind::Alias],
+            kinds: vec![EdgeKind::Embed],
             ..q()
         },
         &[],
@@ -382,18 +382,11 @@ fn counts_hold_every_key_with_zero() {
     );
     assert_eq!(
         keys(&counts.references),
-        ["ambiguous", "bounded", "resolved", "unresolved"]
+        ["ambiguous", "resolved", "unresolved"]
     );
     assert_eq!(
         keys(&counts.edges),
-        [
-            "alias",
-            "embed",
-            "import",
-            "inheritance",
-            "link",
-            "override"
-        ]
+        ["embed", "import", "inheritance", "link", "override"]
     );
     assert_eq!(keys(&counts.diagnostics), ["error", "info", "warning"]);
 }
@@ -416,8 +409,8 @@ fn counts_follow_the_facts() {
         |map: &std::collections::BTreeMap<&str, usize>| map.values().copied().collect::<Vec<_>>();
     // The values are in the order of the keys.
     assert_eq!(values(&counts.files), [1, 2, 1, 1]);
-    assert_eq!(values(&counts.references), [1, 1, 6, 1]);
-    assert_eq!(values(&counts.edges), [0, 0, 1, 0, 0, 0]);
+    assert_eq!(values(&counts.references), [1, 6, 1]);
+    assert_eq!(values(&counts.edges), [0, 1, 0, 0, 0]);
     assert_eq!(values(&counts.diagnostics), [1, 2, 0]);
 }
 

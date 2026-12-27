@@ -1,130 +1,15 @@
-//! The Python project model, symbols, and manifests.
-//!
-//! This is the code that the Scippy Python pack owns.
+//! The Python project model: the module of a file, and the symbol of a declaration.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::BTreeSet;
 
 use scippy_core::{
-    DeclKind, Descriptor, ExternalIdentity, HeaderSupertype, HierarchyFailure, Identity, InputLoss,
-    InputProblem, LossReason, Manifest, Package, ProjectModel, ProjectRelativePath, Reach,
-    Redeclaration, ReferenceKind, Scope, Severity, Stage, SymbolKind,
+    DeclKind, Descriptor, Identity, InputProblem, LossReason, Manifest, Package, ProjectModel,
+    ProjectRelativePath, Reach, Scope, Severity, Stage, SymbolKind,
 };
 
-use crate::data::{BUILTINS_SOURCE, STUB_MODULES, StubModule};
-use crate::manifest::Project;
-use crate::repair;
+use crate::manifest::{MANIFEST, Project};
 
-/// The name that the binding rules give to the builtins stub.
-pub(crate) const BUILTINS_ASSET: &str = "<builtins>";
-
-/// The package of the symbols of the builtins stub.
-pub(crate) const STDLIB_MANAGER: &str = "python";
-pub(crate) const STDLIB_PACKAGE: &str = "python-stdlib";
-pub(crate) const BUILTINS_MODULE: &str = "builtins";
-
-pub(crate) const PACK_ID: &str = "python";
-pub(crate) const SCIP_LANGUAGE: &str = "Python";
-
-pub(crate) fn accepts(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "py")
-}
-
-pub(crate) fn default_package() -> Package {
-    Package {
-        manager: "python".into(),
-        name: "workspace".into(),
-        version: String::new(),
-    }
-}
-
-pub(crate) fn manifest_name() -> Option<&'static str> {
-    Some("pyproject.toml")
-}
-
-pub(crate) fn hierarchy_failure() -> HierarchyFailure {
-    HierarchyFailure::Unordered
-}
-
-pub(crate) fn redeclaration() -> Redeclaration {
-    Redeclaration::First
-}
-
-pub(crate) fn repair_syntax(source: &str) -> Option<String> {
-    repair::repair(source)
-}
-
-/// `Generic[T].__mro_entries__` of CPython: `Generic[...]` leaves the base list when a later
-/// base has type arguments, or when the bare `Protocol` is a base. The base class that
-/// follows adds `Generic` to the order again, so the order stays valid.
-pub(crate) fn omitted_supertypes(header: &[HeaderSupertype<'_>]) -> Vec<usize> {
-    let bare_protocol = header
-        .iter()
-        .any(|b| !b.has_arguments && typing_name(b.symbol) == Some("Protocol"));
-    header
-        .iter()
-        .enumerate()
-        .filter(|(i, b)| {
-            b.has_arguments
-                && typing_name(b.symbol) == Some("Generic")
-                && (bare_protocol || header[i + 1..].iter().any(|later| later.has_arguments))
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
-pub(crate) fn input_problems(
-    _root: &Path,
-    files: &[ProjectRelativePath],
-    manifests: &[Manifest],
-) -> Vec<InputProblem> {
-    let paths: Vec<&str> = files.iter().map(ProjectRelativePath::as_str).collect();
-    let manifest_path = |folder: &str| match folder {
-        "" => "pyproject.toml".to_string(),
-        folder => format!("{folder}/pyproject.toml"),
-    };
-    let mut out = Vec::new();
-    let mut projects = Vec::new();
-    for manifest in manifests {
-        match Project::from_manifest(manifest, &paths) {
-            Some(project) => projects.push(project),
-            None => out.push(InputProblem::at(
-                Severity::Warning,
-                Stage::Discover,
-                LossReason::ManifestError,
-                &manifest_path(&manifest.folder),
-                "ignored: the manifest is not valid TOML".to_string(),
-            )),
-        }
-    }
-    // A dependency name that two roots share names no root, so the link is lost.
-    for project in &projects {
-        for name in &project.dependencies {
-            let owners = project.owners(&projects, name);
-            if owners.len() > 1 {
-                // The diagnostic names the manifest of the declaring root, so that a
-                // selection can tell whether it applies.
-                out.push(InputProblem::new(
-                    Severity::Warning,
-                    Stage::Discover,
-                    LossReason::RootNameCollision,
-                    // The links of the declaring root are lost. The project root has no
-                    // path of its own: its loss lies in the run.
-                    InputLoss::at_text(&project.folder, LossReason::RootNameCollision).scope,
-                    Some(manifest_path(&project.folder)),
-                    format!(
-                        "the dependency {name} of {:?} names more than one root: {}. \
-                         Add a dependency alias for it to the vault",
-                        project.folder,
-                        owners.join(", ")
-                    ),
-                ));
-            }
-        }
-    }
-    out
-}
-
+/// The version of the package that holds the builtins, from the header of its source.
 pub(crate) fn stub_version(stub: &str) -> String {
     stub.lines()
         .take_while(|line| line.starts_with('#'))
@@ -137,122 +22,48 @@ pub(crate) fn stub_version(stub: &str) -> String {
         .map_or_else(String::new, |hash| format!("typeshed-{}", &hash[..12]))
 }
 
-fn typing_name(symbol: &str) -> Option<&str> {
-    let mut parts = symbol.split(' ');
-    let descriptors = parts.nth(4)?;
-    let (module, name) = descriptors.split_once('/')?;
-    let name = name.strip_suffix('.')?;
-    matches!(module, "typing" | "typing_extensions").then_some(name)
-}
-
 /// The set of package directories decides the import root of each file.
 pub(crate) struct PythonModel {
     /// Directories that hold an `__init__.py`, as project-relative paths. The root is `""`.
     packages: BTreeSet<String>,
-    /// The manifests of the project root and of the shards.
-    projects: Vec<Project>,
-    /// The version of the package that holds the builtins.
-    stdlib_version: String,
-    /// The stub modules of the standard library, by the file name of the asset.
-    stubs: BTreeMap<String, Stub>,
-    targets: Targets,
-}
-
-/// Who says which declarations a reference can name.
-enum Targets {
-    /// The rules of `accepts_target` filter the ends that the graph search found. The search does
-    /// not know the scope rules of Python.
-    Filtered,
-    /// The engine read each name in the scope of its code, so each answer stands. A rule that
-    /// filters it would only be a second reading of the scope: it refuses the default value of
-    /// a method that names a class variable, which Python reads in the class scope.
-    AsGiven,
-}
-
-/// A stub module as the project model sees it.
-struct Stub {
-    /// The path of the module, for example `["typing"]`.
-    module: Vec<String>,
-    version: String,
-    /// The names that the stub binds to a builtin class: `List = list`. The key is the name
-    /// and the value is the builtin class.
-    aliases: BTreeMap<String, String>,
-}
-
-impl Stub {
-    fn new(stub: &StubModule) -> Self {
-        Self {
-            module: stub.module.split('.').map(String::from).collect(),
-            version: stub_version(stub.source),
-            aliases: builtin_aliases(stub.source, BUILTINS_SOURCE),
-        }
-    }
-}
-
-/// The names that a stub binds to a builtin class, as in `List = list` at the top level.
-/// The stub names the class `list` and the builtins define `class list`.
-fn builtin_aliases(stub: &str, builtins: &str) -> BTreeMap<String, String> {
-    let is_name = |s: &str| {
-        !s.is_empty()
-            && !s.starts_with(|c: char| c.is_ascii_digit())
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-    let classes: BTreeSet<&str> = builtins
-        .lines()
-        .filter_map(|line| line.strip_prefix("class "))
-        .filter_map(|rest| rest.split(['(', ':']).next())
-        .collect();
-    stub.lines()
-        .filter_map(|line| line.split_once(" = "))
-        .filter(|(name, class)| is_name(name) && is_name(class) && classes.contains(class))
-        .map(|(name, class)| (name.to_string(), class.to_string()))
-        .collect()
+    /// The manifest of the project root.
+    project: Project,
 }
 
 impl PythonModel {
-    pub(crate) fn new(files: &[ProjectRelativePath], manifests: &[Manifest]) -> Self {
+    /// The model of a project with these files. A manifest of the project root that is not TOML
+    /// is lost.
+    pub(crate) fn new(
+        files: &[ProjectRelativePath],
+        manifests: &[Manifest],
+        lose: &mut dyn FnMut(InputProblem),
+    ) -> Self {
         let paths: Vec<&str> = files.iter().map(ProjectRelativePath::as_str).collect();
-        let projects = manifests
+        let root = manifests.iter().find(|m| m.path == *MANIFEST);
+        let project = root.and_then(|manifest| {
+            let project = Project::read(&manifest.text, &paths);
+            if project.is_none() {
+                lose(InputProblem::at(
+                    Severity::Warning,
+                    Stage::Discover,
+                    LossReason::ManifestError,
+                    MANIFEST,
+                    "ignored: the manifest is not valid TOML".to_string(),
+                ));
+            }
+            project
+        });
+        let packages = paths
             .iter()
-            .filter_map(|m| Project::from_manifest(m, &paths))
-            .collect();
-        let packages = files
-            .iter()
-            .filter_map(|f| {
-                let path = f.as_str();
-                match path.rsplit_once('/') {
-                    Some((dir, "__init__.py")) => Some(dir.to_string()),
-                    None if path == "__init__.py" => Some(String::new()),
-                    _ => None,
-                }
+            .filter_map(|path| match path.rsplit_once('/') {
+                Some((dir, "__init__.py")) => Some(dir.to_string()),
+                None if *path == "__init__.py" => Some(String::new()),
+                _ => None,
             })
             .collect();
         Self {
             packages,
-            projects,
-            stdlib_version: stub_version(BUILTINS_SOURCE),
-            stubs: STUB_MODULES
-                .iter()
-                .map(|stub| (stub.file_name(), Stub::new(stub)))
-                .collect(),
-            targets: Targets::Filtered,
-        }
-    }
-
-    /// The model for the Scippy engine: it refuses no declaration of an answer.
-    pub(crate) fn with_given_targets(self) -> Self {
-        Self {
-            targets: Targets::AsGiven,
-            ..self
-        }
-    }
-
-    /// The package of the standard library, at the given version.
-    pub(crate) fn stdlib(version: &str) -> Package {
-        Package {
-            manager: STDLIB_MANAGER.to_string(),
-            name: STDLIB_PACKAGE.to_string(),
-            version: version.to_string(),
+            project: project.unwrap_or_default(),
         }
     }
 
@@ -260,13 +71,8 @@ impl PythonModel {
     /// or the directory of the file when that directory is not a package.
     /// The result is a project-relative directory. The project root is `""`.
     fn import_root<'a>(&self, path: &'a str) -> &'a str {
-        // A package folder of a manifest decides for the files below it.
-        let declared = self
-            .projects
-            .iter()
-            .filter_map(|p| p.package_of(path))
-            .max_by_key(|p| p.len());
-        if let Some(package) = declared {
+        // A package folder of the manifest decides for the files below it.
+        if let Some(package) = self.project.package_of(path) {
             return &path[..package.rfind('/').unwrap_or(0)];
         }
         let mut dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -312,38 +118,19 @@ impl PythonModel {
 
 impl ProjectModel for PythonModel {
     /// The project name and the version from the manifest of the project root.
-    fn package(&self) -> Option<Package> {
-        let project = self.projects.iter().find(|p| p.folder.is_empty())?;
-        Some(Package {
+    fn package(&self) -> Package {
+        let named = |name| Package {
             manager: "python".into(),
-            name: project.raw_name.clone()?,
-            version: project.version.clone().unwrap_or_default(),
-        })
-    }
-
-    /// The shards whose project name the manifest of `shard` declares as a dependency.
-    /// A name that two shards share names no shard.
-    fn dependencies(&self, shard: &str) -> Vec<String> {
-        let Some(own) = self.projects.iter().find(|p| p.folder == shard) else {
-            return Vec::new();
+            name,
+            version: self.project.version.clone().unwrap_or_default(),
         };
-        own.dependencies
-            .iter()
-            .filter_map(|name| {
-                let mut owners = own.owners(&self.projects, name).into_iter();
-                match (owners.next(), owners.next()) {
-                    (Some(owner), None) => Some(owner.to_string()),
-                    _ => None,
-                }
-            })
-            .collect()
-    }
-
-    /// A dependency provides the files of its package folders.
-    fn provides(&self, path: &ProjectRelativePath) -> bool {
-        self.projects
-            .iter()
-            .any(|p| p.package_of(path.as_str()).is_some())
+        match &self.project.name {
+            Some(name) => named(name.clone()),
+            None => Package {
+                version: String::new(),
+                ..named("workspace".into())
+            },
+        }
     }
 
     /// A package wins over a module of the same name, as in the Python import system.
@@ -385,110 +172,6 @@ impl ProjectModel for PythonModel {
         siblings: &[Scope],
     ) -> Identity {
         describe(self.module_descriptors(path), scopes, declaration, siblings)
-    }
-
-    fn accepts_target(
-        &self,
-        reference: ReferenceKind,
-        from: &[Scope],
-        scopes: &[Scope],
-        declaration: &Scope,
-    ) -> bool {
-        if matches!(self.targets, Targets::AsGiven) {
-            return true;
-        }
-        if reference == ReferenceKind::Keyword {
-            // The name in `f(name=v)` names a parameter. The default value of the parameter,
-            // or any value that the callee holds, is no target. A class variable is a target:
-            // the synthesized `__init__` of a dataclass takes the fields of the class.
-            let in_class = scopes.last().is_some_and(|s| s.kind == DeclKind::Class);
-            return declaration.kind == DeclKind::Parameter
-                || (in_class && declaration.kind == DeclKind::Variable);
-        }
-        if reference == ReferenceKind::Member {
-            // A name that a function body binds is not an attribute of any value.
-            // Only value flow reaches it: `old = self.x` makes `old` a second end of `x`.
-            // A field is the exception. A class that a function holds can have fields,
-            // class variables, and methods, and they have an enclosing class.
-            let in_function = scopes.last().is_some_and(|s| s.kind == DeclKind::Function);
-            return declaration.kind == DeclKind::Field || !in_function;
-        }
-        // An instance attribute needs a receiver: `self.x`.
-        if declaration.kind == DeclKind::Field {
-            return false;
-        }
-        // A type parameter is visible in the whole definition that declares it, with its methods.
-        if declaration.kind == DeclKind::TypeParameter {
-            return true;
-        }
-        // A name in a class body is visible in that body only. A method, a nested function,
-        // and a nested class do not see it.
-        let owned_by_class = scopes.last().is_some_and(|s| s.kind == DeclKind::Class);
-        !owned_by_class || from == scopes
-    }
-
-    fn external_identity(
-        &self,
-        asset: &str,
-        scopes: &[Scope],
-        declaration: &Scope,
-    ) -> Option<ExternalIdentity> {
-        if asset == BUILTINS_ASSET {
-            // No code names the module of the builtins.
-            if declaration.kind == DeclKind::Module {
-                return None;
-            }
-            let module = vec![Descriptor::Namespace(BUILTINS_MODULE.to_string())];
-            return self.external(&self.stdlib_version, module, scopes, declaration);
-        }
-        let stub = self.stubs.get(asset)?;
-        // The module of a stub is the module that `import typing` names.
-        if declaration.kind == DeclKind::Module {
-            let module = stub.module.iter().cloned().map(Descriptor::Namespace);
-            return Some(ExternalIdentity {
-                package: Self::stdlib(&stub.version),
-                descriptors: module.collect(),
-                kind: SymbolKind::Module,
-                display_name: declaration.name.clone(),
-            });
-        }
-        // A stub that binds a name to a builtin class, such as `List = list`, names that class.
-        // `scip-python` does the same, because the type checker follows the alias.
-        if scopes.is_empty()
-            && declaration.kind == DeclKind::Variable
-            && let Some(class) = stub.aliases.get(&declaration.name)
-        {
-            let module = vec![Descriptor::Namespace(BUILTINS_MODULE.to_string())];
-            let target = Scope {
-                kind: DeclKind::Class,
-                name: class.clone(),
-            };
-            return self.external(&self.stdlib_version, module, &[], &target);
-        }
-        let module = stub.module.iter().cloned().map(Descriptor::Namespace);
-        self.external(&stub.version, module.collect(), scopes, declaration)
-    }
-}
-
-impl PythonModel {
-    /// The identity of a declaration of a module of the standard library.
-    fn external(
-        &self,
-        version: &str,
-        module: Vec<Descriptor>,
-        scopes: &[Scope],
-        declaration: &Scope,
-    ) -> Option<ExternalIdentity> {
-        let identity = describe(module, scopes, declaration, &[]);
-        if identity.reach == Reach::Document {
-            return None;
-        }
-        Some(ExternalIdentity {
-            package: Self::stdlib(version),
-            descriptors: identity.descriptors,
-            kind: identity.kind,
-            display_name: identity.display_name,
-        })
     }
 }
 
@@ -641,28 +324,26 @@ pub(crate) fn describe(
 mod tests {
     use super::*;
 
-    fn paths(list: &[&str]) -> Vec<ProjectRelativePath> {
-        list.iter()
-            .map(|p| ProjectRelativePath::new(p).unwrap())
-            .collect()
+    /// The model of a project with these files and no manifest.
+    fn model(files: &[&str]) -> PythonModel {
+        let path = |p: &&str| ProjectRelativePath::new(p).unwrap();
+        let files: Vec<_> = files.iter().map(path).collect();
+        PythonModel::new(&files, &[], &mut |problem| panic!("{problem:?}"))
     }
 
     #[test]
     fn the_import_root_is_the_directory_above_the_topmost_package() {
-        let model = PythonModel::new(
-            &paths(&[
-                "app.py",
-                "src/app.py",
-                "src/services.py",
-                "lib/pkg/__init__.py",
-                "lib/pkg/mod.py",
-                "lib/pkg/sub/__init__.py",
-                "lib/pkg/sub/leaf.py",
-                "__init__.py",
-                "top/__init__.py",
-            ]),
-            &[],
-        );
+        let model = model(&[
+            "app.py",
+            "src/app.py",
+            "src/services.py",
+            "lib/pkg/__init__.py",
+            "lib/pkg/mod.py",
+            "lib/pkg/sub/__init__.py",
+            "lib/pkg/sub/leaf.py",
+            "__init__.py",
+            "top/__init__.py",
+        ]);
         assert_eq!(model.import_root("app.py"), "");
         assert_eq!(model.import_root("src/app.py"), "src");
         assert_eq!(model.import_root("lib/pkg/mod.py"), "lib");
@@ -674,10 +355,7 @@ mod tests {
 
     #[test]
     fn module_paths_come_from_the_import_root() {
-        let model = PythonModel::new(
-            &paths(&["lib/pkg/__init__.py", "lib/pkg/sub/__init__.py"]),
-            &[],
-        );
+        let model = model(&["lib/pkg/__init__.py", "lib/pkg/sub/__init__.py"]);
         let parts = |p: &str| model.module_parts(p);
         assert_eq!(
             parts("lib/pkg/mod.py"),
@@ -698,114 +376,19 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_name_never_names_an_instance_attribute() {
-        let model = PythonModel::new(&[], &[]);
-        let class = [scope(DeclKind::Class, "C")];
-        let init = [scope(DeclKind::Class, "C"), scope(DeclKind::Function, "f")];
-        let field = scope(DeclKind::Field, "x");
-        for from in [&class[..], &init[..]] {
-            assert!(!model.accepts_target(ReferenceKind::Plain, from, &class, &field));
-            assert!(model.accepts_target(ReferenceKind::Member, from, &class, &field));
-        }
-    }
-
-    #[test]
-    fn a_class_body_name_is_visible_in_the_class_body_only() {
-        let model = PythonModel::new(&[], &[]);
-        let class = vec![scope(DeclKind::Class, "C")];
-        let method = vec![scope(DeclKind::Class, "C"), scope(DeclKind::Function, "m")];
-        let inner = vec![scope(DeclKind::Class, "C"), scope(DeclKind::Class, "D")];
-        let accepts = |kind, from: &[Scope], scopes: &[Scope], name: &str| {
-            model.accepts_target(kind, from, scopes, &scope(kind_of(name), name))
-        };
-        fn kind_of(name: &str) -> DeclKind {
-            if name == "m" {
-                DeclKind::Function
-            } else {
-                DeclKind::Variable
-            }
-        }
-        let plain = ReferenceKind::Plain;
-        // The class body reaches its own variable.
-        assert!(accepts(plain, &class, &class, "count"));
-        // A method and a nested class do not.
-        assert!(!accepts(plain, &method, &class, "count"));
-        assert!(!accepts(plain, &inner, &class, "count"));
-        assert!(!accepts(plain, &method, &class, "m"));
-        // A member reference always passes. A local of a method passes in the method.
-        assert!(accepts(ReferenceKind::Member, &method, &class, "count"));
-        assert!(accepts(plain, &method, &method, "local"));
-        // A module-level name passes everywhere.
-        assert!(accepts(plain, &method, &[], "top"));
-    }
-
-    #[test]
-    fn a_member_reference_never_names_a_name_that_a_function_binds() {
-        let model = PythonModel::new(&[], &[]);
-        let method = vec![scope(DeclKind::Class, "C"), scope(DeclKind::Function, "m")];
-        let local_class = vec![scope(DeclKind::Function, "f"), scope(DeclKind::Class, "L")];
-        let function = vec![scope(DeclKind::Function, "f")];
-        let member = ReferenceKind::Member;
-        let accepts = |scopes: &[Scope], kind| {
-            model.accepts_target(member, &method, scopes, &scope(kind, "x"))
-        };
-        // A local variable, a parameter, and a nested function are not attributes.
-        assert!(!accepts(&method, DeclKind::Variable));
-        assert!(!accepts(&method, DeclKind::Parameter));
-        assert!(!accepts(&function, DeclKind::Function));
-        // A field is an attribute, even when the function has no class.
-        assert!(accepts(&method, DeclKind::Field));
-        assert!(accepts(&function, DeclKind::Field));
-        // A class that a function holds keeps its class variables and methods.
-        assert!(accepts(&local_class, DeclKind::Variable));
-        assert!(accepts(&local_class, DeclKind::Function));
-        // A module variable and a class variable are attributes.
-        assert!(accepts(&[], DeclKind::Variable));
-        assert!(accepts(&[scope(DeclKind::Class, "C")], DeclKind::Variable));
-        // A plain reference keeps its own rules.
-        assert!(model.accepts_target(
-            ReferenceKind::Plain,
-            &method,
-            &method,
-            &scope(DeclKind::Variable, "x")
-        ));
-    }
-
-    #[test]
-    fn a_keyword_argument_names_a_parameter_only() {
-        let model = PythonModel::new(&[], &[]);
-        let method = vec![scope(DeclKind::Class, "C"), scope(DeclKind::Function, "m")];
-        let keyword = ReferenceKind::Keyword;
-        let accepts = |kind| model.accepts_target(keyword, &[], &method, &scope(kind, "x"));
-        assert!(accepts(DeclKind::Parameter));
-        // The default value of a parameter, a field, and a method are no targets.
-        assert!(!accepts(DeclKind::Variable));
-        assert!(!accepts(DeclKind::Field));
-        assert!(!accepts(DeclKind::Function));
-        assert!(!accepts(DeclKind::Class));
-        // A class variable is a field of a synthesized `__init__`.
-        let class = vec![scope(DeclKind::Class, "C")];
-        assert!(model.accepts_target(keyword, &[], &class, &scope(DeclKind::Variable, "x")));
-        assert!(!model.accepts_target(keyword, &[], &class, &scope(DeclKind::Function, "m")));
-    }
-
-    #[test]
     fn a_package_shadows_a_module_of_the_same_name() {
-        let model = PythonModel::new(
-            &paths(&[
-                "a.py",
-                "a/__init__.py",
-                "src/util.py",
-                "src/util/__init__.py",
-                "src/util/extra.py",
-                "solo.py",
-                "pkg/__init__.py",
-                "pkg/mod.py",
-                "pkg/sub.py",
-                "pkg/sub/leaf.py",
-            ]),
-            &[],
-        );
+        let model = model(&[
+            "a.py",
+            "a/__init__.py",
+            "src/util.py",
+            "src/util/__init__.py",
+            "src/util/extra.py",
+            "solo.py",
+            "pkg/__init__.py",
+            "pkg/mod.py",
+            "pkg/sub.py",
+            "pkg/sub/leaf.py",
+        ]);
         let shadowed = |p: &str| {
             model
                 .shadowed_by(&ProjectRelativePath::new(p).unwrap())
@@ -828,10 +411,7 @@ mod tests {
 
     #[test]
     fn a_module_gets_a_namespace_symbol_from_its_import_root() {
-        let model = PythonModel::new(
-            &paths(&["lib/pkg/__init__.py", "lib/pkg/mod.py", "__init__.py"]),
-            &[],
-        );
+        let model = model(&["lib/pkg/__init__.py", "lib/pkg/mod.py", "__init__.py"]);
         let identity = |p: &str| model.module_identity(&ProjectRelativePath::new(p).unwrap());
         let names = |p: &str| -> Option<(Vec<String>, String)> {
             identity(p).map(|i| {
@@ -878,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_parameter_of_a_global_function_is_global() {
-        let model = PythonModel::new(&[], &[]);
+        let model = model(&[]);
         let path = ProjectRelativePath::new("m.py").unwrap();
         let param = scope(DeclKind::Parameter, "x");
         let id = |scopes: &[Scope], decl: &Scope, siblings: &[Scope]| {
@@ -908,7 +488,7 @@ mod tests {
 
     #[test]
     fn a_variable_that_rebinds_a_parameter_is_the_parameter() {
-        let model = PythonModel::new(&[], &[]);
+        let model = model(&[]);
         let path = ProjectRelativePath::new("m.py").unwrap();
         let function = [scope(DeclKind::Function, "f")];
         let variable = scope(DeclKind::Variable, "x");
@@ -932,7 +512,7 @@ mod tests {
 
     #[test]
     fn a_variable_or_a_field_that_rebinds_a_member_is_the_member() {
-        let model = PythonModel::new(&[], &[]);
+        let model = model(&[]);
         let path = ProjectRelativePath::new("m.py").unwrap();
         let id = |scopes: &[Scope], decl: &Scope, siblings: &[Scope]| {
             model.identity(&path, scopes, decl, siblings)
@@ -978,76 +558,5 @@ mod tests {
         let function = [scope(DeclKind::Function, "f")];
         let found = id(&function, &variable, &class_sibling);
         assert_eq!(found.reach, Reach::Document);
-    }
-
-    #[test]
-    fn a_stub_alias_is_the_builtin_class() {
-        let stub = "class Any:\n    pass\nList = list\nText = str\nOther = missing\nx = 1\n    Deep = int\n";
-        let builtins = "class list(object):\n    pass\nclass str:\n    pass\n";
-        let aliases = builtin_aliases(stub, builtins);
-        assert_eq!(aliases.get("List").map(String::as_str), Some("list"));
-        assert_eq!(aliases.get("Text").map(String::as_str), Some("str"));
-        // A name of no builtin class, a plain value, and an indented line are no alias.
-        assert_eq!(aliases.len(), 2);
-    }
-
-    #[test]
-    fn a_stub_declaration_gets_an_external_symbol_in_the_standard_library() {
-        let model = PythonModel::new(&[], &[]);
-        let asset = STUB_MODULES[0].file_name();
-        let external =
-            |scopes: &[Scope], decl: &Scope| model.external_identity(&asset, scopes, decl);
-        let any = external(&[], &scope(DeclKind::Class, "Any")).unwrap();
-        assert_eq!(names_of(&any), ["typing/", "Any#"]);
-        assert_eq!(any.package.name, "python-stdlib");
-        assert!(any.package.version.starts_with("typeshed-"));
-        // An alias of a builtin class is that class.
-        let list = external(&[], &scope(DeclKind::Variable, "List")).unwrap();
-        assert_eq!(names_of(&list), ["builtins/", "list#"]);
-        assert_eq!(list.kind, SymbolKind::Class);
-        // The same name inside a class is no alias.
-        let inner = external(
-            &[scope(DeclKind::Class, "IO")],
-            &scope(DeclKind::Variable, "List"),
-        )
-        .unwrap();
-        assert_eq!(names_of(&inner), ["typing/", "IO#", "List."]);
-        // The module has a symbol. The builtins module has none.
-        let module = external(&[], &scope(DeclKind::Module, "typing")).unwrap();
-        assert_eq!(names_of(&module), ["typing/"]);
-        assert_eq!(module.kind, SymbolKind::Module);
-        assert!(
-            model
-                .external_identity(BUILTINS_ASSET, &[], &scope(DeclKind::Module, "x"))
-                .is_none()
-        );
-        // An unknown asset gives nothing.
-        assert!(
-            model
-                .external_identity("<other>", &[], &scope(DeclKind::Class, "Any"))
-                .is_none()
-        );
-        // A local name inside a stub function gives nothing.
-        assert!(
-            external(
-                &[scope(DeclKind::Function, "f")],
-                &scope(DeclKind::Variable, "x")
-            )
-            .is_none()
-        );
-    }
-
-    fn names_of(identity: &ExternalIdentity) -> Vec<String> {
-        identity
-            .descriptors
-            .iter()
-            .map(|d| match d {
-                Descriptor::Namespace(n) => format!("{n}/"),
-                Descriptor::Type(n) => format!("{n}#"),
-                Descriptor::Term(n) => format!("{n}."),
-                Descriptor::Method { name, .. } => format!("{name}()."),
-                Descriptor::Parameter(n) => format!("({n})"),
-            })
-            .collect()
     }
 }

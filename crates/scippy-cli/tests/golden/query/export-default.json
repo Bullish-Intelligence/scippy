@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<tmp>/scratch/export-project/project",
-    "shards": []
+    "project_root": "<tmp>/scratch/export-project/project"
   },
   "input_complete": true,
   "analysis_exact": true,
@@ -27,8 +26,6 @@
     "files": [
       {
         "path": "notes/note.md",
-        "root": "",
-        "real_path": null,
         "pack": "notes",
         "language": "Markdown",
         "status": "indexed",
@@ -38,8 +35,6 @@
       },
       {
         "path": "pkg/__init__.py",
-        "root": "",
-        "real_path": null,
         "pack": "python",
         "language": "Python",
         "status": "indexed",
@@ -49,8 +44,6 @@
       },
       {
         "path": "pkg/extras.py",
-        "root": "",
-        "real_path": null,
         "pack": "python",
         "language": "Python",
         "status": "indexed",
@@ -60,8 +53,6 @@
       },
       {
         "path": "pkg/sample.py",
-        "root": "",
-        "real_path": null,
         "pack": "python",
         "language": "Python",
         "status": "indexed",
@@ -648,8 +639,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -663,8 +653,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -678,8 +667,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -693,8 +681,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "callee-unknown",
-        "limited": null
+        "reason": "callee-unknown"
       },
       {
         "file": "pkg/extras.py",
@@ -708,8 +695,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -723,8 +709,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -738,8 +723,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -753,8 +737,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -768,8 +751,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -783,8 +765,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -798,8 +779,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -813,8 +793,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -828,8 +807,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "receiver-unknown",
-        "limited": null
+        "reason": "receiver-unknown"
       },
       {
         "file": "pkg/extras.py",
@@ -843,8 +821,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/extras.py",
@@ -858,8 +835,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -873,8 +849,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -888,8 +863,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -903,8 +877,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -918,8 +891,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -933,8 +905,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -948,8 +919,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -963,8 +933,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": "member-not-found",
-        "limited": null
+        "reason": "member-not-found"
       },
       {
         "file": "pkg/sample.py",
@@ -978,8 +947,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -993,8 +961,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -1008,8 +975,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -1023,8 +989,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -1038,8 +1003,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -1053,8 +1017,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       },
       {
         "file": "pkg/sample.py",
@@ -1068,8 +1031,7 @@
         "candidates": [],
         "ambiguity": null,
         "unordered": null,
-        "reason": null,
-        "limited": null
+        "reason": null
       }
     ],
     "edges": [
@@ -1086,7 +1048,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,

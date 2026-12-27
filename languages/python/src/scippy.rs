@@ -1,26 +1,30 @@
-//! The Python pack on the Scippy engine.
+//! The Python pack: the engine reads the files and resolves the references.
 //!
-//! The pack is native: the engine reads the files and resolves the references, and the core
-//! writes the index. The table and the queries of the pack are in the folder `pack`. This crate
-//! embeds them, so a binary needs no file beside it. The project model, the package, the
-//! manifest problems, the shadowed files, and the repair of the syntax are the ones of
-//! [`PythonPack`], so both engines give one declaration the same symbol.
+//! The table and the queries of the pack are in the folder `pack`. This crate embeds them, so a
+//! binary needs no file beside it. The project model, the manifest, and the repair of the syntax
+//! are in the other modules.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use scippy_core::{
-    DeclKind, Descriptor, Engine, EngineLanguage, ExternalIdentity, HeaderSupertype,
-    HierarchyFailure, InputProblem, LanguagePack, Manifest, NativeAnalysis, NativeInput,
-    NativeOutput, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
-    ProjectRelativePath, Redeclaration, RootMode, Scope, SymbolKind, analyze_with_engine,
+    DeclKind, Descriptor, EngineLanguage, InputProblem, LanguagePack, Manifest, OutsideIdentity,
+    PackInput, PackOutput, Package, PrepareError, PreparedPack, ProjectFile, ProjectModel,
+    ProjectRelativePath, Scope, SymbolKind, analyze_with_engine,
 };
 use scippy_engine::{Claim, Grammar, Grammars, Listing, Outside, Pack, PackSource};
 
 use crate::data::BUILTINS_SOURCE;
-use crate::model::{self, BUILTINS_MODULE, PythonModel, STDLIB_MANAGER, describe, stub_version};
+use crate::manifest::MANIFEST;
+use crate::model::{PythonModel, describe, stub_version};
+use crate::repair;
 
-/// The Python pack that uses the Scippy engine.
+/// The package of the standard library, and the module of the builtins in it.
+const MANAGER: &str = "python";
+const STDLIB_PACKAGE: &str = "python-stdlib";
+const BUILTINS_MODULE: &str = "builtins";
+
+/// The Python pack.
 pub struct PythonScippyPack;
 
 mod embedded {
@@ -48,70 +52,30 @@ fn pack() -> Result<&'static Arc<Pack>, &'static str> {
 
 impl LanguagePack for PythonScippyPack {
     fn id(&self) -> &'static str {
-        model::PACK_ID
+        "python"
     }
 
     fn scip_language(&self) -> &'static str {
-        model::SCIP_LANGUAGE
+        "Python"
     }
 
     fn accepts(&self, path: &Path) -> bool {
-        model::accepts(path)
+        path.extension().is_some_and(|e| e == "py")
     }
 
-    fn engine(&self) -> Option<Engine<'_>> {
-        Some(Engine::Native(self))
-    }
-
-    fn prepare(&self, _: &Path, _: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
+    fn prepare(&self, _: &Path) -> Result<Box<dyn PreparedPack>, PrepareError> {
         let pack = pack().map_err(|message| PrepareError {
             pack: self.id(),
             message: format!("the embedded pack does not load: {message}"),
         })?;
         Ok(Box::new(Prepared {
             pack: Arc::clone(pack),
-            stdlib: PythonModel::stdlib(&stub_version(BUILTINS_SOURCE)),
+            stdlib: Package {
+                manager: MANAGER.to_owned(),
+                name: STDLIB_PACKAGE.to_owned(),
+                version: stub_version(BUILTINS_SOURCE),
+            },
         }))
-    }
-}
-
-impl NativeAnalysis for PythonScippyPack {
-    fn default_package(&self) -> Package {
-        model::default_package()
-    }
-
-    fn manifest_name(&self) -> Option<&'static str> {
-        model::manifest_name()
-    }
-
-    fn project_model(
-        &self,
-        _root: &Path,
-        files: &[ProjectRelativePath],
-        manifests: &[Manifest],
-    ) -> Box<dyn ProjectModel> {
-        Box::new(PythonModel::new(files, manifests).with_given_targets())
-    }
-
-    fn hierarchy_failure(&self) -> HierarchyFailure {
-        model::hierarchy_failure()
-    }
-
-    fn redeclaration(&self) -> Redeclaration {
-        model::redeclaration()
-    }
-
-    fn omitted_supertypes(&self, header: &[HeaderSupertype<'_>]) -> Vec<usize> {
-        model::omitted_supertypes(header)
-    }
-
-    fn input_problems(
-        &self,
-        root: &Path,
-        files: &[ProjectRelativePath],
-        manifests: &[Manifest],
-    ) -> Vec<InputProblem> {
-        model::input_problems(root, files, manifests)
     }
 }
 
@@ -123,7 +87,20 @@ struct Prepared {
 }
 
 impl PreparedPack for Prepared {
-    fn analyze(&self, input: &NativeInput) -> NativeOutput {
+    fn root_manifest(&self) -> Option<&'static str> {
+        Some(MANIFEST)
+    }
+
+    fn project_model(
+        &self,
+        files: &[ProjectRelativePath],
+        manifests: &[Manifest],
+        lose: &mut dyn FnMut(InputProblem),
+    ) -> Box<dyn ProjectModel> {
+        Box::new(PythonModel::new(files, manifests, lose))
+    }
+
+    fn analyze(&self, input: &PackInput) -> PackOutput {
         analyze_with_engine(&self.pack, self, input)
     }
 
@@ -139,17 +116,17 @@ impl PreparedPack for Prepared {
 
 impl EngineLanguage for Prepared {
     fn repair_syntax(&self, source: &str) -> Option<String> {
-        model::repair_syntax(source)
+        repair::repair(source)
     }
 
-    fn builtin_identity(&self, name: &str, kind: DeclKind) -> ExternalIdentity {
+    fn builtin_identity(&self, name: &str, kind: DeclKind) -> OutsideIdentity {
         let module = vec![Descriptor::Namespace(BUILTINS_MODULE.to_owned())];
         let declaration = Scope {
             kind,
             name: name.to_owned(),
         };
         let identity = describe(module, &[], &declaration, &[]);
-        ExternalIdentity {
+        OutsideIdentity {
             package: self.stdlib.clone(),
             descriptors: identity.descriptors,
             kind: identity.kind,
@@ -160,7 +137,7 @@ impl EngineLanguage for Prepared {
     /// A module is a namespace of its path, and a name in it is a term below the namespaces. The
     /// engine does not know what the name is, and the stubs write an alias such as `List = list`
     /// as a name of its own, so the symbol of a name is not the symbol of what it aliases.
-    fn outside_identity(&self, outside: &Outside) -> ExternalIdentity {
+    fn outside_identity(&self, outside: &Outside) -> OutsideIdentity {
         let mut descriptors: Vec<Descriptor> = outside
             .path()
             .iter()
@@ -176,7 +153,7 @@ impl EngineLanguage for Prepared {
                 outside.path().last().cloned().unwrap_or_default(),
             ),
         };
-        ExternalIdentity {
+        OutsideIdentity {
             package: self.outside_package(outside),
             descriptors,
             kind,
@@ -192,7 +169,7 @@ impl Prepared {
     fn outside_package(&self, outside: &Outside) -> Package {
         match (outside.listing(), outside.path().first()) {
             (Listing::Unlisted, Some(first)) => Package {
-                manager: STDLIB_MANAGER.to_owned(),
+                manager: MANAGER.to_owned(),
                 name: first.clone(),
                 version: String::new(),
             },
@@ -211,11 +188,7 @@ mod tests {
         if let Err(message) = pack() {
             panic!("the embedded pack does not load: {message}");
         }
-        assert!(
-            PythonScippyPack
-                .prepare(Path::new("."), RootMode::All)
-                .is_ok()
-        );
+        assert!(PythonScippyPack.prepare(Path::new(".")).is_ok());
     }
 
     /// The embedded files are the files of the folder, so a new query file cannot be missed.
@@ -234,8 +207,7 @@ mod tests {
     /// The core reads the manifest by the name that the pack gives, and the engine must claim it.
     #[test]
     fn the_engine_claims_the_manifest_that_the_core_reads() {
-        let name = PythonScippyPack.manifest_name().expect("a manifest name");
-        let path = ProjectRelativePath::new(name).unwrap();
+        let path = ProjectRelativePath::new(MANIFEST).unwrap();
         let claim = pack().unwrap().claims(&path);
         assert_eq!(claim, Some(scippy_engine::Claim::Manifest));
     }

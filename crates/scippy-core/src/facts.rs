@@ -1,0 +1,490 @@
+//! The facts of a run, from the outputs of the packs.
+//!
+//! A pack names a declaration by its position. Each document first gets the entities of its
+//! declarations, so a position gives an entity. Then every reference gets its outcome, and the
+//! links find their targets among the documents of every pack.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+
+use scippy_model::{
+    AmbiguityKind, Candidates, Diagnostic, Edge, EdgeKind, Entity, EntityId, FileFacts, FileIx,
+    IdentityFamily, Link, Outcome, OutsideEntity, OutsideId, Package, ProjectRelativePath,
+    Reference, ReferenceKind, ReferenceUse, Severity, Span, Stage, Target,
+};
+use scippy_scip::global_symbol;
+
+use crate::declare::{Declared, Declarer, entity_kind};
+use crate::error::ScippyError;
+use crate::hierarchy::Hierarchy;
+use crate::language::{
+    LanguagePack, LinkPlace, PackDocument, PackOutput, PackTarget, ProjectModel,
+};
+use crate::links::{LinkTarget, LinkedDocument, Links};
+
+/// The targets of the reference exist, but another document declares them for itself only.
+const NOT_ADDRESSABLE: &str = "not-addressable";
+/// The reference names a module that has no name.
+const NO_DECLARATION: &str = "no-declaration";
+/// The pack gives neither a target nor a reason.
+const NO_PATH: &str = "no-path";
+
+/// A document of a pack, with its entities.
+struct Placed {
+    file: FileIx,
+    document: PackDocument,
+    module: Option<EntityId>,
+    declarations: Vec<EntityId>,
+}
+
+/// The documents of one pack.
+struct Unit {
+    documents: Vec<Placed>,
+    outside: Vec<Option<OutsideEntity>>,
+}
+
+/// The facts of a run while they grow.
+#[derive(Default)]
+pub(crate) struct Facts {
+    pub files: Vec<FileFacts>,
+    pub entities: Vec<Entity>,
+    pub outside: Vec<OutsideEntity>,
+    pub edges: Vec<Edge>,
+    pub diagnostics: Vec<Diagnostic>,
+    texts: HashMap<FileIx, Arc<str>>,
+    /// The entity of each global symbol.
+    symbols: HashMap<String, EntityId>,
+    outside_ids: HashMap<String, OutsideId>,
+    hierarchy: Hierarchy,
+    units: Vec<Unit>,
+}
+
+/// What the references at one place give together.
+#[derive(Default)]
+struct Merged<'p> {
+    targets: Vec<&'p PackTarget>,
+    reason: Option<&'static str>,
+    kind: Option<ReferenceKind>,
+    import: bool,
+    /// A reference at the place names targets that compete.
+    competing: bool,
+    supertype_of: Option<usize>,
+}
+
+/// What a reference names, before the choice between a union and a tie.
+struct Decided {
+    file: FileIx,
+    span: (u32, u32),
+    kind: Option<ReferenceKind>,
+    usage: ReferenceUse,
+    union: bool,
+    targets: Result<Vec<Target>, String>,
+}
+
+impl Facts {
+    /// Declare the documents of a pack. `files` maps the path of each source to its file, and the
+    /// file has its row and its text already.
+    pub fn add_pack(
+        &mut self,
+        pack: &dyn LanguagePack,
+        model: &dyn ProjectModel,
+        package: &Package,
+        output: PackOutput,
+        files: &HashMap<ProjectRelativePath, FileIx>,
+    ) -> Result<(), ScippyError> {
+        let declarer = Declarer {
+            model,
+            package,
+            pack: pack.id(),
+            family: match pack.identity_family() {
+                IdentityFamily::Code => "code".into(),
+                IdentityFamily::Notes => "notes".into(),
+            },
+        };
+        let mut documents = Vec::with_capacity(output.documents.len());
+        for document in output.documents {
+            let file = files[&document.path];
+            let size = self.texts[&file].len() as u32;
+            let declared = declarer.declare(file, &document, size)?;
+            documents.push(self.place(file, document, declared)?);
+        }
+        let mut outside = Vec::with_capacity(output.outside.len());
+        for identity in output.outside {
+            outside.push(
+                match global_symbol(&identity.package, &identity.descriptors) {
+                    Ok(symbol) => Some(OutsideEntity {
+                        key: symbol.as_str().to_owned(),
+                        kind: entity_kind(identity.kind),
+                        name: identity.display_name,
+                    }),
+                    Err(error) => {
+                        self.diagnostics.push(Diagnostic {
+                            severity: Severity::Warning,
+                            stage: Stage::Identity,
+                            file: None,
+                            range: None,
+                            code: "external-symbol-invalid",
+                            message: error.to_string(),
+                        });
+                        None
+                    }
+                },
+            );
+        }
+        self.units.push(Unit { documents, outside });
+        Ok(())
+    }
+
+    /// Add a file and its text.
+    pub fn add_file(&mut self, file: FileFacts, text: Arc<str>) -> FileIx {
+        let ix = FileIx(self.files.len() as u32);
+        self.files.push(file);
+        self.texts.insert(ix, text);
+        ix
+    }
+
+    /// The text of each file that has one.
+    pub fn texts(&self) -> BTreeMap<ProjectRelativePath, Arc<str>> {
+        let path = |ix: &FileIx| self.files[ix.0 as usize].path.clone();
+        self.texts
+            .iter()
+            .map(|(ix, text)| (path(ix), Arc::clone(text)))
+            .collect()
+    }
+
+    /// Give the entities of a document their ids. Two documents never declare one global symbol.
+    fn place(
+        &mut self,
+        file: FileIx,
+        document: PackDocument,
+        declared: Declared,
+    ) -> Result<Placed, ScippyError> {
+        let base = self.entities.len() as u32;
+        let id = |local: EntityId| EntityId(base + local.0);
+        for (n, mut entity) in declared.entities.into_iter().enumerate() {
+            entity.container = entity.container.map(id);
+            if !entity.is_local()
+                && let Some(first) = self
+                    .symbols
+                    .insert(entity.symbol.clone(), id(EntityId(n as u32)))
+            {
+                let first = self.entities[first.0 as usize].file;
+                return Err(ScippyError::SymbolCollision {
+                    detail: format!(
+                        "declared in {} and in {}",
+                        self.files[first.0 as usize].path, document.path
+                    ),
+                    symbol: entity.symbol,
+                });
+            }
+            self.entities.push(entity);
+        }
+        let declarations: Vec<EntityId> = declared.declarations.into_iter().map(id).collect();
+        for member in declared.members {
+            let entity = declarations[member.declaration];
+            let name = &self.entities[entity.0 as usize].name;
+            self.hierarchy
+                .add_member(declarations[member.class], name, entity, member.is_method);
+        }
+        self.files[file.0 as usize].sites = declared
+            .sites
+            .into_iter()
+            .map(|mut site| {
+                site.entity = id(site.entity);
+                site
+            })
+            .collect();
+        Ok(Placed {
+            file,
+            document,
+            module: declared.module.map(id),
+            declarations,
+        })
+    }
+
+    /// Resolve the references and the links of every pack. Call it once, after the last pack.
+    pub fn resolve(&mut self, root: &Path) {
+        let units = std::mem::take(&mut self.units);
+        let mut decided = Vec::new();
+        for unit in &units {
+            for at in 0..unit.documents.len() {
+                self.decide(unit, at, &mut decided);
+            }
+        }
+        // Every class is known now, so a union can be told from a tie.
+        for one in decided {
+            let outcome = match one.targets {
+                Err(reason) => Outcome::Unresolved { reason },
+                Ok(targets) => {
+                    let union = one.union && self.hierarchy.is_union(&targets);
+                    outcome_of(targets, union)
+                }
+            };
+            self.push_reference(one.file, one.span, one.usage, one.kind, outcome);
+        }
+        for (method, bases) in self.hierarchy.overrides() {
+            self.edges.extend(bases.into_iter().map(|base| Edge {
+                kind: EdgeKind::Override,
+                file: self.entities[method.0 as usize].file,
+                span: None,
+                from: Some(Target::Entity(method)),
+                to: Outcome::resolved(Target::Entity(base)),
+                link: None,
+            }));
+        }
+        self.resolve_links(root, &units);
+    }
+
+    fn push_reference(
+        &mut self,
+        file: FileIx,
+        (start, end): (u32, u32),
+        usage: ReferenceUse,
+        kind: Option<ReferenceKind>,
+        outcome: Outcome<Target>,
+    ) {
+        let span = Span::new(start, end);
+        if usage == ReferenceUse::Import {
+            self.edges.push(Edge {
+                kind: EdgeKind::Import,
+                file,
+                span: Some(span),
+                from: None,
+                to: outcome.clone(),
+                link: None,
+            });
+        }
+        self.files[file.0 as usize].references.push(Reference {
+            span,
+            usage,
+            kind,
+            outcome,
+        });
+    }
+
+    /// Decide what each reference of a document names. References at one place merge.
+    fn decide(&mut self, unit: &Unit, at: usize, out: &mut Vec<Decided>) {
+        let Placed {
+            file,
+            document,
+            declarations,
+            ..
+        } = &unit.documents[at];
+        // A reference at the name of a declaration names that declaration.
+        let names: HashMap<(u32, u32), EntityId> = document
+            .declarations
+            .iter()
+            .map(|d| d.span)
+            .zip(declarations.iter().copied())
+            .collect();
+        let mut places: BTreeMap<(u32, u32), Merged> = BTreeMap::new();
+        for r in &document.references {
+            let merged = places.entry(r.span).or_default();
+            merged.targets.extend(&r.targets);
+            merged.reason = merged.reason.or(r.reason);
+            merged.kind = merged.kind.or(r.kind);
+            merged.import |= r.import;
+            merged.competing |= !r.union;
+            merged.supertype_of = merged.supertype_of.or(r.supertype_of);
+        }
+        for (span, merged) in places {
+            let own = names.get(&span);
+            let targets = match own {
+                Some(own) => Ok(vec![Target::Entity(*own)]),
+                None => self
+                    .targets(unit, at, &merged.targets)
+                    .map_err(|reason| reason.or(merged.reason).unwrap_or(NO_PATH).to_owned()),
+            };
+            let resolved = match targets.as_deref() {
+                Ok([one]) => Some(*one),
+                _ => None,
+            };
+            if let (Some(to), Some(class)) = (resolved, merged.supertype_of) {
+                self.add_supertype(*file, span, declarations[class], to);
+            }
+            let usage = if own.is_some() {
+                ReferenceUse::Definition
+            } else if merged.import && resolved.is_some() && span.0 < span.1 {
+                ReferenceUse::Import
+            } else {
+                ReferenceUse::Use
+            };
+            out.push(Decided {
+                file: *file,
+                span,
+                kind: merged.kind,
+                usage,
+                union: !merged.competing,
+                targets,
+            });
+        }
+    }
+
+    /// The targets of a reference, each one once. A target in the project wins over one outside.
+    /// The error is the reason for no target, when the core knows it better than the pack.
+    fn targets(
+        &mut self,
+        unit: &Unit,
+        at: usize,
+        named: &[&PackTarget],
+    ) -> Result<Vec<Target>, Option<&'static str>> {
+        let mut inside: BTreeSet<Target> = BTreeSet::new();
+        let mut outside: Vec<&OutsideEntity> = Vec::new();
+        let mut hidden = false;
+        let mut nameless = false;
+        for target in named {
+            match **target {
+                PackTarget::Declaration {
+                    document,
+                    declaration,
+                } => {
+                    let entity = unit.documents[document].declarations[declaration];
+                    // Only the document that declares a local entity can name it.
+                    if document != at && self.entities[entity.0 as usize].is_local() {
+                        hidden = true;
+                    } else {
+                        inside.insert(Target::Entity(entity));
+                    }
+                }
+                PackTarget::Module(document) => match unit.documents[document].module {
+                    Some(module) => {
+                        inside.insert(Target::Entity(module));
+                    }
+                    None => nameless = true,
+                },
+                PackTarget::Outside(entry) => outside.extend(&unit.outside[entry]),
+            }
+        }
+        if inside.is_empty() && !hidden {
+            inside = outside.into_iter().map(|o| self.outside(o)).collect();
+        }
+        if !inside.is_empty() {
+            Ok(inside.into_iter().collect())
+        } else if hidden {
+            Err(Some(NOT_ADDRESSABLE))
+        } else {
+            Err(nameless.then_some(NO_DECLARATION))
+        }
+    }
+
+    /// The target of an outside entity. A pack can declare the symbol: it then names that entity.
+    fn outside(&mut self, entity: &OutsideEntity) -> Target {
+        if let Some(id) = self.symbols.get(&entity.key) {
+            return Target::Entity(*id);
+        }
+        let next = OutsideId(self.outside.len() as u32);
+        let id = *self
+            .outside_ids
+            .entry(entity.key.clone())
+            .or_insert_with(|| {
+                self.outside.push(entity.clone());
+                next
+            });
+        Target::Outside(id)
+    }
+
+    fn add_supertype(&mut self, file: FileIx, span: (u32, u32), class: EntityId, to: Target) {
+        if self.entities[class.0 as usize].is_local() {
+            return;
+        }
+        self.hierarchy.add_supertype(class, to);
+        self.edges.push(Edge {
+            kind: EdgeKind::Inheritance,
+            file,
+            span: Some(Span::new(span.0, span.1)),
+            from: Some(Target::Entity(class)),
+            to: Outcome::resolved(to),
+            link: None,
+        });
+    }
+
+    fn resolve_links(&mut self, root: &Path, units: &[Unit]) {
+        let mut placed: Vec<&Placed> = units.iter().flat_map(|u| &u.documents).collect();
+        if placed.iter().all(|p| p.document.links.is_empty()) {
+            return;
+        }
+        placed.sort_by(|a, b| a.document.path.cmp(&b.document.path));
+        let mut found = Vec::new();
+        {
+            let documents: Vec<LinkedDocument> = placed
+                .iter()
+                .map(|p| LinkedDocument {
+                    path: p.document.path.as_str(),
+                    text: &self.texts[&p.file],
+                    sites: &self.files[p.file.0 as usize].sites,
+                    names: &p.document.names,
+                })
+                .collect();
+            let links = Links::new(root, &self.entities, &documents);
+            for p in &placed {
+                for link in &p.document.links {
+                    if let Some(target) = links.target(p.document.path.as_str(), link) {
+                        found.push((p.file, link, target));
+                    }
+                }
+            }
+        }
+        for (file, link, target) in found {
+            let outcome = match target {
+                LinkTarget::Missing(reason) => Outcome::Unresolved {
+                    reason: reason.to_owned(),
+                },
+                LinkTarget::Entities(entities) => {
+                    outcome_of(entities.into_iter().map(Target::Entity).collect(), false)
+                }
+            };
+            let state = match outcome {
+                Outcome::Resolved { .. } => "resolved",
+                Outcome::Ambiguous { .. } => "ambiguous",
+                Outcome::Unresolved { .. } => "missing",
+            };
+            let anchor_state = if link.place == LinkPlace::File {
+                "none"
+            } else {
+                state
+            };
+            let (usage, kind) = if link.embed {
+                (ReferenceUse::Embed, EdgeKind::Embed)
+            } else {
+                (ReferenceUse::Link, EdgeKind::Link)
+            };
+            self.edges.push(Edge {
+                kind,
+                file,
+                span: Some(Span::new(link.span.0, link.span.1)),
+                from: None,
+                to: outcome.clone(),
+                link: Some(Link {
+                    kind: Some(link.style.code().to_owned()),
+                    label: Some(link.label.clone()),
+                    state: Some(state.to_owned()),
+                    anchor_state: Some(anchor_state.to_owned()),
+                }),
+            });
+            self.push_reference(file, link.span, usage, Some(ReferenceKind::Plain), outcome);
+        }
+    }
+}
+
+/// The outcome of a reference with these targets.
+fn outcome_of(targets: Vec<Target>, union: bool) -> Outcome<Target> {
+    let kind = if union {
+        AmbiguityKind::Union
+    } else {
+        AmbiguityKind::Competing
+    };
+    match Candidates::new(targets) {
+        Ok(candidates) => Outcome::Ambiguous {
+            candidates,
+            kind,
+            unordered: false,
+        },
+        Err(one) => match one.first() {
+            Some(target) => Outcome::resolved(*target),
+            None => Outcome::Unresolved {
+                reason: NO_PATH.to_owned(),
+            },
+        },
+    }
+}

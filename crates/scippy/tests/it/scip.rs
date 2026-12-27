@@ -6,7 +6,7 @@ use std::path::Path;
 use protobuf::Message;
 use scip::types::{Document, Index, Occurrence, SymbolRole};
 use scippy::Scippy;
-use scippy_core::{IndexRequest, PreparedWorkspace, RootMode, analyze};
+use scippy_core::{IndexRequest, PreparedWorkspace, analyze};
 
 const FILES: [(&str, &str); 9] = [
     (
@@ -79,8 +79,7 @@ fn the_facade_and_the_command_line_path_write_the_same_bytes() {
     let dir = tempfile::tempdir().unwrap();
     project(dir.path());
     let indexed = Scippy::open(dir.path()).index().unwrap();
-    let mut request = IndexRequest::new(dir.path(), dir.path().join("index.scip"));
-    request.root_mode = RootMode::All;
+    let request = IndexRequest::new(dir.path(), dir.path().join("index.scip"));
     let workspace = PreparedWorkspace::new(&request, &Scippy::packs()).unwrap();
     let result = analyze(&workspace).unwrap();
     assert_eq!(

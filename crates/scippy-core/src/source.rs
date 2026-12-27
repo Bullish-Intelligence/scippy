@@ -11,7 +11,7 @@ use scippy_model::{LossReason, sha256_hex};
 
 /// A function that the run calls with the path of a project file after it reads the file.
 /// It serves tests: a test counts the reads, or changes the file after its first read.
-/// The run never calls it for a manifest or for a support file.
+/// The run never calls it for a manifest.
 #[derive(Clone)]
 pub struct ReadHook(Arc<dyn Fn(&Path) + Send + Sync>);
 
@@ -69,7 +69,7 @@ impl SourceStore {
                 (
                     f.path.as_str().to_owned(),
                     Entry {
-                        disk: f.disk_path(root),
+                        disk: root.join(f.path.as_str()),
                         max_bytes: limits[f.pack].max_file_bytes,
                         read: OnceLock::new(),
                     },

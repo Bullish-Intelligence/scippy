@@ -52,7 +52,6 @@ fn item(relation: &Relation<'_>) -> Value {
         "target": target_value(relation.target),
         "kind": relation.usage.code(),
         "supports": relation.supports,
-        "limited": relation.limited,
     })
 }
 

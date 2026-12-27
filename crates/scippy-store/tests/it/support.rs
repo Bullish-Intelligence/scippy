@@ -3,10 +3,10 @@
 use std::path::Path;
 
 use scippy_model::{
-    AmbiguityKind, BaseKind, Bound, Candidates, Edge, EdgeKind, Entity, EntityId, EntityKey,
-    EntityOriginKey, FileFacts, FileIx, FileStatus, KeptBound, KeyPart, Kind, Link, LossReason,
-    Outcome, OutsideEntity, OutsideId, ProjectRelativePath, Reference, ReferenceUse, RunInfo,
-    Snapshot, Span, Target, sha256_hex,
+    AmbiguityKind, BaseKind, Candidates, Edge, EdgeKind, Entity, EntityId, EntityKey,
+    EntityOriginKey, FileFacts, FileIx, FileStatus, KeyPart, Kind, Link, LossReason, Outcome,
+    OutsideEntity, OutsideId, ProjectRelativePath, Reference, ReferenceUse, RunInfo, Snapshot,
+    Span, Target, sha256_hex,
 };
 use scippy_store::{Facts, FactsStore, PublishOptions};
 
@@ -34,7 +34,6 @@ pub fn indexed(path: &str, text: &str) -> FileFacts {
         status: FileStatus::Indexed,
         pack: Some("python".into()),
         language: Some("Python".into()),
-        real_path: None,
         sha256: Some(sha256_hex(text.as_bytes())),
         size: Some(text.len() as u64),
         stale: false,
@@ -60,7 +59,6 @@ pub fn entity(symbol: &str, file: u32) -> Entity {
         key: EntityKey {
             origin: EntityOriginKey {
                 pack: "python".into(),
-                root: String::new(),
                 package: None,
             },
             parents: Vec::new(),
@@ -109,16 +107,6 @@ pub fn used(usage: ReferenceUse, start: u32, target: Target) -> Reference {
         usage,
         ..reference(start, Outcome::resolved(target))
     }
-}
-
-pub fn limited(start: u32, target: Target) -> Reference {
-    reference(
-        start,
-        Outcome::Resolved {
-            target,
-            limit: Some(KeptBound::Work),
-        },
-    )
 }
 
 pub fn ambiguous(first: Target, second: Target) -> Outcome<Target> {
@@ -178,14 +166,13 @@ pub fn rich() -> Snapshot {
         used(ReferenceUse::Use, 14, f),
         used(ReferenceUse::Use, 16, local_a),
         used(ReferenceUse::Import, 22, ext),
-        limited(30, f),
+        used(ReferenceUse::Use, 30, f),
         reference(
             40,
             Outcome::Unresolved {
                 reason: "no-path".into(),
             },
         ),
-        reference(42, Outcome::Bounded { bound: Bound::Work }),
         reference(44, ambiguous(f, ext)),
     ];
     let mut b = indexed("b.py", "b");

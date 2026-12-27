@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use scippy::store::default_identity_path;
 use scippy::{Databases, IndexFailure, Scippy, Strictness, index_and_publish};
-use scippy_core::{IndexRequest, LimitOverrides, RootMode};
+use scippy_core::{IndexRequest, LimitOverrides};
 
 mod index_output;
 mod metalayer;
@@ -61,10 +61,6 @@ struct IndexArgs {
     /// Write one line for each reference location to this file. It is a debugging report.
     #[arg(long)]
     trace: Option<PathBuf>,
-    /// Index this many shards at once. The default is the number of logical cores. The output is
-    /// the same for every value.
-    #[arg(long, short, value_parser = clap::value_parser!(u64).range(1..))]
-    jobs: Option<u64>,
     /// Publish the analysis to this metalayer SQLite database.
     #[arg(long)]
     metalayer: Option<PathBuf>,
@@ -87,18 +83,6 @@ struct IndexArgs {
     /// does, and the revision records `strict` as true.
     #[arg(long = "strict-scope", value_name = "PATH_PREFIX")]
     strict_scope: Vec<String>,
-    /// Index the project root only. Ignore every extra root that a pack names. A link that
-    /// would reach an extra root is missing. The revision and the `--json` value record the
-    /// flag. The root set key stays the project root, so a later run without the flag needs no
-    /// `--replace-root-set`.
-    #[arg(long, conflicts_with = "roots_links_only")]
-    project_root_only: bool,
-    /// Index the project root and keep the extra roots as link targets. No source file of a
-    /// root is parsed or resolved. A link to a file of a root resolves, and the file is a stub
-    /// document. The revision and the `--json` value record the flag. The root set key stays
-    /// the project root. The flag excludes `--project-root-only`.
-    #[arg(long, conflicts_with = "project_root_only")]
-    roots_links_only: bool,
     /// Print one JSON envelope to the standard output stream, in place of the text summary. A
     /// failed run prints an error envelope. The diagnostics also go to the standard error
     /// stream.
@@ -221,24 +205,15 @@ fn main() -> ExitCode {
                 package_name,
                 package_version,
                 trace,
-                jobs,
                 metalayer,
                 strict,
                 strict_scope,
-                project_root_only,
-                roots_links_only,
                 json,
                 replace_root_set,
                 identity: _,
                 no_identity: _,
             } = *args;
-            // The clap rules keep the two root flags apart.
-            let Some(root_mode) = RootMode::from_flags(project_root_only, roots_links_only) else {
-                eprintln!("scippy: --project-root-only and --roots-links-only exclude each other");
-                return ExitCode::from(2);
-            };
             let mut request = IndexRequest::new(project_root, output);
-            request.root_mode = root_mode;
             // A pack that is active for the project can suggest limits. A flag wins over it. The
             // run prepares each pack once and applies the limits itself.
             request.limit_overrides = Some(LimitOverrides {
@@ -248,9 +223,6 @@ fn main() -> ExitCode {
             request.package_name = package_name;
             request.package_version = package_version;
             request.trace = trace;
-            if let Some(jobs) = jobs {
-                request.jobs = usize::try_from(jobs).unwrap_or(usize::MAX);
-            }
             let databases = metalayer.map(|facts| Databases {
                 identity,
                 replace_root_set,

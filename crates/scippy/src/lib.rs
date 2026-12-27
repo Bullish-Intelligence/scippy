@@ -8,8 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use scippy_core::{
-    AnalysisResult, IndexRequest, LanguagePack, PreparedWorkspace, RootMode, ScippyError, analyze,
-    write_scip,
+    AnalysisResult, IndexRequest, LanguagePack, PreparedWorkspace, ScippyError, analyze, write_scip,
 };
 use scippy_model::{FileStatus, LossReason, Snapshot};
 use scippy_notes::NotesPack;
@@ -35,12 +34,10 @@ pub use strictness::{Refusal, Strictness};
 pub struct Config {
     pub root: PathBuf,
     pub output: PathBuf,
-    pub root_mode: RootMode,
     pub package_name: Option<String>,
     pub package_version: Option<String>,
     /// The input limits that the caller fixes. Each pack has a default for the others.
     pub limits: scippy_core::LimitOverrides,
-    pub jobs: usize,
 }
 
 impl Config {
@@ -51,11 +48,9 @@ impl Config {
         Self {
             root,
             output,
-            root_mode: RootMode::All,
             package_name: None,
             package_version: None,
             limits: scippy_core::LimitOverrides::default(),
-            jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
         }
     }
 }
@@ -90,11 +85,9 @@ impl Scippy {
 
     fn request(&self) -> IndexRequest {
         let mut request = IndexRequest::new(self.config.root.clone(), self.config.output.clone());
-        request.root_mode = self.config.root_mode;
         request.limit_overrides = Some(self.config.limits);
         request.package_name = self.config.package_name.clone();
         request.package_version = self.config.package_version.clone();
-        request.jobs = self.config.jobs;
         request
     }
 
@@ -106,27 +99,24 @@ impl Scippy {
 }
 
 /// The result of one library run.
-pub struct Indexed {
-    snapshot: Snapshot,
-    result: AnalysisResult,
-}
+pub struct Indexed(AnalysisResult);
 
 impl Indexed {
     /// Index the project of a request with these packs.
     pub fn new(request: &IndexRequest, packs: &[&dyn LanguagePack]) -> Result<Self, ScippyError> {
         let workspace = PreparedWorkspace::new(request, packs)?;
-        Ok(analyze(&workspace)?.into())
+        Ok(Self(analyze(&workspace)?))
     }
 
     /// The canonical fact set. Every projection reads this value.
     pub fn snapshot(&self) -> &Snapshot {
-        &self.snapshot
+        self.0.snapshot()
     }
 
     /// The SCIP index of the run. The first call encodes it, and each later call returns the same
     /// bytes.
     pub fn scip_bytes(&self) -> Result<&[u8], ScippyError> {
-        self.result.scip_bytes()
+        self.0.scip_bytes()
     }
 
     /// Write the SCIP bytes to `path` through an atomic rename.
@@ -135,21 +125,21 @@ impl Indexed {
     }
 
     pub fn report(&self) -> &scippy_core::IndexReport {
-        self.result.report()
+        self.0.report()
     }
 
     pub fn result(&self) -> &AnalysisResult {
-        &self.result
+        &self.0
     }
 
     /// See [`Snapshot::input_complete`].
     pub fn input_complete(&self) -> bool {
-        self.snapshot.input_complete()
+        self.snapshot().input_complete()
     }
 
     /// See [`Snapshot::analysis_exact`].
     pub fn analysis_exact(&self) -> bool {
-        self.snapshot.analysis_exact()
+        self.snapshot().analysis_exact()
     }
 
     /// The run lost input other than notes that are symbolic links or not UTF-8. Such a note is
@@ -157,11 +147,11 @@ impl Indexed {
     /// another program. The run reports it, and `input_complete` is false, but the command line
     /// does not call the run incomplete for it.
     pub fn lost_more_than_notes(&self) -> bool {
-        self.snapshot.losses.iter().any(|loss| {
+        self.snapshot().losses.iter().any(|loss| {
             !matches!(
                 loss.reason,
                 LossReason::InvalidUtf8 | LossReason::SymlinkSkipped
-            ) || !self.snapshot.files.iter().any(|file| {
+            ) || !self.snapshot().files.iter().any(|file| {
                 Some(file.path.as_str()) == loss.path()
                     && file.pack.as_deref() == Some("notes")
                     && file.status == FileStatus::Lost(loss.reason)
@@ -172,10 +162,7 @@ impl Indexed {
 
 impl From<AnalysisResult> for Indexed {
     fn from(result: AnalysisResult) -> Self {
-        Self {
-            snapshot: result.snapshot(),
-            result,
-        }
+        Self(result)
     }
 }
 

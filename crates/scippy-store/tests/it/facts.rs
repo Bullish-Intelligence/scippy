@@ -6,7 +6,7 @@ use std::sync::{Arc, Barrier};
 use rusqlite::Connection;
 use scippy_model::{
     AnalysisDiagnostic, AnalysisInput, DeclKind, EdgeKind, EntityId, InputLoss, LossReason,
-    Outcome, ReferenceKind, RootMode, Severity, Site, Snapshot, Span, Stage, Target,
+    Outcome, ReferenceKind, Severity, Site, Snapshot, Span, Stage, Target,
 };
 use scippy_store::{FactsStore, PublishOptions, StoreError, snapshot_digest};
 
@@ -33,7 +33,6 @@ fn diagnostic(message: &str) -> AnalysisDiagnostic {
 fn input(path: &str, sha256: Option<&str>) -> AnalysisInput {
     AnalysisInput {
         path: path.into(),
-        real_path: None,
         sha256: sha256.map(str::to_owned),
     }
 }
@@ -65,13 +64,10 @@ fn other_root(mut s: Snapshot) -> Snapshot {
 fn full() -> Snapshot {
     let mut s = rich();
     s.run.options = "o".into();
-    s.run.root_mode = RootMode::LinksOnly;
-    s.run.shards = vec!["app".into(), "lib".into()];
     s.run.inputs = vec![input("pyproject.toml", Some("aa")), input("x.json", None)];
     s.files[0].sites = vec![site()];
     s.files[0].references[1].kind = Some(ReferenceKind::Member);
     s.files[1].stale = true;
-    s.files[1].real_path = Some("/real/b.py".into());
     s.files.push(lost("c.py", LossReason::SyntaxError));
     s.losses = vec![InputLoss::at_text("c.py", LossReason::SyntaxError)];
     s.diagnostics = vec![diagnostic("first"), diagnostic("second")];
@@ -144,11 +140,9 @@ fn equal_facts_keep_the_revision_and_its_time() {
 #[test]
 fn every_change_of_a_fact_or_an_option_gets_the_next_id() {
     type Change = fn(&mut Snapshot, &mut PublishOptions);
-    let changes: [(&str, Change); 30] = [
+    let changes: [(&str, Change); 27] = [
         ("tool version", |s, _| s.run.tool_version = "other".into()),
         ("run options", |s, _| s.run.options = "other".into()),
-        ("root mode", |s, _| s.run.root_mode = RootMode::ProjectOnly),
-        ("shards", |s, _| s.run.shards = vec!["lib".into()]),
         ("support input", |s, _| {
             s.run.inputs = vec![input("pyproject.toml", Some("bb"))]
         }),
@@ -160,7 +154,6 @@ fn every_change_of_a_fact_or_an_option_gets_the_next_id() {
         ("language", |s, _| {
             s.files[0].language = Some("Other".into())
         }),
-        ("real path", |s, _| s.files[0].real_path = Some("/r".into())),
         ("hash", |s, _| s.files[0].sha256 = Some("00".into())),
         ("size", |s, _| s.files[0].size = Some(99)),
         ("stale", |s, _| s.files[0].stale = true),
@@ -179,7 +172,7 @@ fn every_change_of_a_fact_or_an_option_gets_the_next_id() {
         ("site", |s, _| s.files[0].sites = vec![site()]),
         ("entity name", |s, _| s.entities[0].name = "other".into()),
         ("outside name", |s, _| s.outside[0].name = "other".into()),
-        ("edge", |s, _| s.edges[0].kind = EdgeKind::Alias),
+        ("edge", |s, _| s.edges[0].kind = EdgeKind::Override),
         ("edge link", |s, _| s.edges[0].link = link_state("missing")),
         ("edge gone", |s, _| s.edges.clear()),
         ("loss", |s, _| {

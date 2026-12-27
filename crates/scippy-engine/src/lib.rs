@@ -9,7 +9,6 @@
 //! RawFile    -> Inventory     every file that the pack claims, read once; ids that never dangle
 //! Inventory  -> ParsedFiles   text, hash, and facts of each file, bound together
 //!            -> LinkedFacts   each reference has exactly one outcome
-//!            -> CompleteFacts nothing was lost
 //! ```
 //!
 //! There are two ways to look a name up. The scope lookup serves names in code. The path lookup
@@ -19,7 +18,6 @@
 mod assemble;
 mod binding_order;
 mod capture;
-mod complete;
 mod exports;
 mod extract;
 mod facts;
@@ -45,7 +43,6 @@ mod typing;
 mod values;
 
 pub use assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft, VisibleRange};
-pub use complete::{CompleteFacts, Incomplete};
 pub use facts::{
     Binding, Decl, Def, Expr, Extension, FileFacts, Glob, Import, Index, LocalDef, Narrow, Reach,
     Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, TypeParam, Written,

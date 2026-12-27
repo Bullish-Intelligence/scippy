@@ -15,6 +15,7 @@ scippy-core = { path = "../../crates/scippy-core" }
 scippy-engine = { path = "../../crates/scippy-engine" }
 
 [dev-dependencies]
+scippy-model = { path = "../../crates/scippy-model" }
 protobuf.workspace = true
 scip.workspace = true
 tempfile.workspace = true

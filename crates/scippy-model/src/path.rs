@@ -43,17 +43,7 @@ impl PartialEq<String> for ProjectRelativePath {
 
 /// A canonical document path: UTF-8, `/` separators, no empty, `.` or `..` segment.
 #[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    bincode::Encode,
-    bincode::Decode,
-    serde::Serialize,
-    serde::Deserialize,
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(try_from = "String", into = "String")]
 pub struct ProjectRelativePath(String);

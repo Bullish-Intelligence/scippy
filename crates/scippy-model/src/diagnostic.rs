@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::loss::LossReason;
 
 /// How serious a diagnostic is.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Severity {
     Error,
     Warning,
@@ -28,17 +26,12 @@ impl Severity {
 }
 
 /// The pipeline stage that raised a diagnostic.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, bincode::Encode, bincode::Decode, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     Discover,
     Parse,
-    Extract,
-    Bind,
-    Reconcile,
+    Resolve,
     Identity,
-    Emit,
 }
 
 impl Stage {
@@ -47,11 +40,8 @@ impl Stage {
         match self {
             Self::Discover => "Discover",
             Self::Parse => "Parse",
-            Self::Extract => "Extract",
-            Self::Bind => "Bind",
-            Self::Reconcile => "Reconcile",
+            Self::Resolve => "Resolve",
             Self::Identity => "Identity",
-            Self::Emit => "Emit",
         }
     }
 }
@@ -92,13 +82,9 @@ pub struct LostFile {
     pub path: String,
     /// The id of the language pack that accepts the file, when one pack does.
     pub pack: Option<String>,
-    /// Where the run read a file that lies outside the project root.
-    pub real_path: Option<String>,
     /// Why the run did not index the file. The code of the reason is the code of the diagnostic
     /// that reports it.
     pub reason: LossReason,
-    /// The SHA-256 of the bytes that the run read, when it read them.
-    pub sha256: Option<String>,
 }
 
 #[cfg(test)]
@@ -117,11 +103,8 @@ mod tests {
         for stage in [
             Stage::Discover,
             Stage::Parse,
-            Stage::Extract,
-            Stage::Bind,
-            Stage::Reconcile,
+            Stage::Resolve,
             Stage::Identity,
-            Stage::Emit,
         ] {
             assert_eq!(stage.code(), format!("{stage:?}"));
             assert_eq!(

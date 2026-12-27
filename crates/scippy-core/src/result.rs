@@ -1,423 +1,138 @@
-//! The one analysis result of a run.
-//!
-//! [`AnalysisResult`] holds what a run found: the documents, the symbols, the references, the
-//! edges, the lost input, and the diagnostics. The SCIP encoder, the facts publisher, the
-//! identity rebinder, the strictness check, and the diagnostics all read it.
-//!
-//! The fields are private. The result computes `input_complete` and `analysis_exact` from its
-//! content and never stores them. The run report keeps the counters and the timings. They stay
-//! outside the equality of two results.
+//! The result of a run: the facts, and what the run says about itself.
 
-use std::borrow::Cow;
-use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use scippy_model::{
-    AnalysisDiagnostic, AnalysisDocument, AnalysisEdge, AnalysisFile, AnalysisInput,
-    AnalysisOccurrence, AnalysisReference, AnalysisSymbol, InputLoss, input_complete, sha256_hex,
-};
+use scippy_model::{LineIndex, Outcome, Snapshot, Target};
+use scippy_scip::Texts;
 
-use crate::RootMode;
-use crate::emit::{self, Document, Occurrence, ScipInput, SymbolInfo};
 use crate::error::ScippyError;
 use crate::report::IndexReport;
-use crate::snapshot::{Capture, RunContext, lost_input, symbol_info};
 
-/// The facts and the diagnostics of one completed analysis run.
-#[derive(Clone, Debug)]
+/// The facts and the report of one completed analysis run.
 pub struct AnalysisResult {
-    documents: Vec<AnalysisDocument>,
-    /// The accepted files that the run did not index, sorted by path. A file here can still have
-    /// a document, as a note that the run could not read has a document with no facts but its
-    /// module.
-    lost_files: Vec<AnalysisFile>,
-    references: Vec<AnalysisReference>,
-    /// The inheritance edges, and the links and embeds of native packs, sorted.
-    edges: Vec<AnalysisEdge>,
-    external_symbols: Vec<AnalysisSymbol>,
-    diagnostics: Vec<AnalysisDiagnostic>,
-    /// The input that the run lost, sorted. It holds a record for each file with the status
-    /// `skipped` or `failed`, a record from each producer that lost input without a file row,
-    /// and a `Run` record with the reason `unclassified-error` for each error diagnostic that
-    /// no other record explains.
-    lost_input: Vec<InputLoss>,
-    /// The version of the tool that made the run.
-    tool_version: String,
-    /// The canonical absolute path of the project root.
-    project_root: PathBuf,
-    /// The virtual folders of the extra roots, sorted. A links-only run lists them too, but it
-    /// resolves no shard.
-    shards: Vec<String>,
-    /// The settings of the run that change the analysis: the input limits, the resolve limits,
-    /// and the package overrides. It is text with a fixed order.
-    options: String,
-    /// Which roots the run read.
-    root_mode: RootMode,
-    /// The support files that the run read, sorted by path. Each one is part of the input.
-    support_inputs: Vec<AnalysisInput>,
-    /// The counters and the timings of the run. They are not part of the result: they stay out
-    /// of its equality.
+    snapshot: Snapshot,
+    /// The canonical root of the project.
+    root: PathBuf,
+    /// The text of each indexed file, as the run read it once.
+    texts: Texts,
     report: IndexReport,
-    /// The trace file and its lines, when the request names a trace file. The result keeps them
-    /// until [`AnalysisResult::write_trace`] writes them. They are not part of the result.
-    trace: Option<(PathBuf, Vec<String>)>,
-    /// The SCIP encoding of the result, made on first use. It is not part of the result: it is
-    /// a function of the other fields. Each change of a field in a test drops it.
-    scip: EncodedScip,
-}
-
-/// The SCIP bytes of one result. [`AnalysisResult::scip_bytes`] makes them once.
-#[derive(Clone, Default)]
-struct EncodedScip(OnceLock<Vec<u8>>);
-
-impl fmt::Debug for EncodedScip {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.get() {
-            Some(bytes) => write!(f, "EncodedScip({} bytes)", bytes.len()),
-            None => f.write_str("EncodedScip(not encoded)"),
-        }
-    }
+    /// The trace file that the request names.
+    trace: Option<PathBuf>,
+    /// The SCIP index, made on first use.
+    scip: OnceLock<Vec<u8>>,
 }
 
 impl AnalysisResult {
     pub(crate) fn new(
-        documents: &[Document],
-        external_symbols: &[SymbolInfo],
-        mut capture: Capture,
-        mut report: IndexReport,
-        context: RunContext,
+        snapshot: Snapshot,
+        root: PathBuf,
+        texts: Texts,
+        report: IndexReport,
+        trace: Option<PathBuf>,
     ) -> Self {
-        let mut links = crate::cross_links::resolve(
-            documents,
-            &mut capture,
-            &mut report,
-            &context.project_root,
-        );
-        let mut stages = crate::stagelog::StageLog::new();
-        let mark = stages.start();
-        let stale: std::collections::HashSet<&str> =
-            report.stale_files.iter().map(String::as_str).collect();
-        let documents = documents
-            .iter()
-            .map(|d| {
-                // A stub document has no language and no text.
-                let stub = d.language.is_empty();
-                let file = context.files.get(d.path.as_str());
-                AnalysisDocument {
-                    path: d.path.clone(),
-                    language: d.language.clone(),
-                    pack: file.map(|f| f.0.clone()),
-                    identity: context
-                        .identities
-                        .get(d.path.as_str())
-                        .copied()
-                        .unwrap_or_default(),
-                    real_path: file
-                        .and_then(|f| f.1.clone())
-                        .or_else(|| context.link_targets.get(d.path.as_str()).cloned()),
-                    sha256: (!stub).then(|| sha256_hex(d.source.as_bytes())),
-                    source: d.source.clone(),
-                    stale: stale.contains(d.path.as_str()),
-                    occurrences: d
-                        .occurrences
-                        .iter()
-                        .chain(links.remove(d.path.as_str()).iter().flatten())
-                        .map(|o| AnalysisOccurrence {
-                            start: o.start_byte,
-                            end: o.end_byte,
-                            symbol: o.symbol.clone(),
-                            role: o.role,
-                        })
-                        .collect(),
-                    symbols: d.symbols.iter().map(symbol_info).collect(),
-                    sites: d.sites.clone(),
-                }
-            })
-            .collect();
-        stages.add("documents", mark);
-        let mark = stages.start();
-        let Capture {
-            mut references,
-            mut edges,
-        } = capture;
-        references.sort_by(|a, b| (&a.path, a.start, a.end).cmp(&(&b.path, b.start, b.end)));
-        edges.sort_by(|a, b| {
-            (&a.path, a.span, &a.kind, &a.source).cmp(&(&b.path, b.span, &b.kind, &b.source))
-        });
-        let lost_files: Vec<AnalysisFile> = report
-            .lost_files
-            .iter()
-            .map(|l| AnalysisFile {
-                path: l.path.clone(),
-                pack: l.pack.clone(),
-                real_path: l.real_path.clone(),
-                status: l.reason.file_status().to_owned(),
-                reason: l.reason.code().to_owned(),
-                sha256: l.sha256.clone(),
-            })
-            .collect();
-        let lost_input = lost_input(&report);
-        stages.add("sort_and_flags", mark);
-        stages.print("result");
-        let diagnostics = report
-            .diagnostics
-            .iter()
-            .map(|d| AnalysisDiagnostic {
-                severity: d.severity,
-                stage: d.stage,
-                file: d.file.clone(),
-                range: d.range,
-                code: d.code.to_owned(),
-                message: d.message.clone(),
-            })
-            .collect();
         Self {
-            documents,
-            lost_files,
-            references,
-            edges,
-            external_symbols: external_symbols.iter().map(symbol_info).collect(),
-            diagnostics,
-            lost_input,
-            tool_version: env!("CARGO_PKG_VERSION").to_owned(),
-            project_root: context.project_root,
-            shards: context.shards,
-            options: context.options,
-            root_mode: context.root_mode,
-            support_inputs: context.support_inputs,
+            snapshot,
+            root,
+            texts,
             report,
-            trace: None,
-            scip: EncodedScip::default(),
+            trace,
+            scip: OnceLock::new(),
         }
     }
 
-    pub fn documents(&self) -> &[AnalysisDocument] {
-        &self.documents
+    /// The canonical fact set. Every projection reads this value.
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
     }
 
-    /// The accepted files that the run did not index, sorted by path.
-    pub fn lost_files(&self) -> &[AnalysisFile] {
-        &self.lost_files
-    }
-
-    pub fn references(&self) -> &[AnalysisReference] {
-        &self.references
-    }
-
-    /// The inheritance edges, and the links and embeds of native packs, sorted.
-    pub fn edges(&self) -> &[AnalysisEdge] {
-        &self.edges
-    }
-
-    pub fn external_symbols(&self) -> &[AnalysisSymbol] {
-        &self.external_symbols
-    }
-
-    pub fn diagnostics(&self) -> &[AnalysisDiagnostic] {
-        &self.diagnostics
-    }
-
-    /// The input that the run lost, sorted.
-    pub fn lost_input(&self) -> &[InputLoss] {
-        &self.lost_input
-    }
-
-    /// False when the run lost input: [`lost_input`](Self::lost_input) has a record. The
-    /// function [`input_complete`](crate::input_complete) decides it. A shadowed file does not
-    /// change it. A bounded search does not change it: see
-    /// [`analysis_exact`](Self::analysis_exact).
-    pub fn input_complete(&self) -> bool {
-        input_complete(&self.lost_input)
-    }
-
-    /// False when a reference search stopped at a limit, or when a reference needs the order of
-    /// a class that has none. A reference with the outcome `Bounded` has no target. A resolved
-    /// reference with a limit keeps the nearest binding. An unordered reference is ambiguous
-    /// with the kind `Competing`. Any other `Competing` reference does not change this. This does
-    /// not depend on [`input_complete`](Self::input_complete).
-    pub fn analysis_exact(&self) -> bool {
-        self.bounded_references() == 0 && !self.references.iter().any(|r| r.outcome.is_unordered())
-    }
-
-    /// The count of references whose search stopped at a limit. It counts both kinds.
-    pub fn bounded_references(&self) -> usize {
-        self.references
-            .iter()
-            .filter(|r| r.outcome.is_inexact())
-            .count()
-    }
-
-    pub fn tool_version(&self) -> &str {
-        &self.tool_version
-    }
-
-    /// The canonical absolute path of the project root. A path that is not UTF-8 shows
-    /// replacement characters.
-    pub fn project_root(&self) -> Cow<'_, str> {
-        self.project_root.to_string_lossy()
-    }
-
-    pub fn shards(&self) -> &[String] {
-        &self.shards
-    }
-
-    pub fn options(&self) -> &str {
-        &self.options
-    }
-
-    /// Which roots the run read. The revision records it in two columns.
-    pub fn root_mode(&self) -> RootMode {
-        self.root_mode
-    }
-
-    pub fn support_inputs(&self) -> &[AnalysisInput] {
-        &self.support_inputs
-    }
-
-    pub(crate) fn keep_trace(&mut self, path: Option<PathBuf>, lines: Vec<String>) {
-        self.trace = path.map(|path| (path, lines));
-    }
-
-    /// Write the trace file of the request, one sorted line for each reference. It does nothing
-    /// when the request names no trace file.
-    ///
-    /// A trace file is output. A caller that checks strictness calls this after the check
-    /// passes, so a refused run does not create or overwrite the file.
-    pub fn write_trace(&self) -> Result<(), ScippyError> {
-        let Some((path, lines)) = &self.trace else {
-            return Ok(());
-        };
-        let mut lines = lines.clone();
-        lines.sort();
-        let mut text = String::new();
-        for line in lines {
-            text.push_str(&line);
-            text.push('\n');
-        }
-        // The trace file is output, so it gets the atomic write of the index file.
-        crate::emit::write_atomic(path, text.as_bytes())
-    }
-
-    /// The counters and the timings of the run. They are not part of the result.
+    /// The counters and the diagnostics of the run.
     pub fn report(&self) -> &IndexReport {
         &self.report
     }
 
-    /// Take the report out of the result.
-    pub fn into_report(self) -> IndexReport {
-        self.report
-    }
-
     /// The SCIP index of the result. The first call encodes it, and each later call returns the
-    /// same bytes. Check the strictness first. A publication takes its bytes from here only, so
-    /// the publisher and the file writer share one encoding, and the bytes always belong to
-    /// the result.
+    /// same bytes, so the publisher and the file writer share one encoding. Check the strictness
+    /// first.
     pub fn scip_bytes(&self) -> Result<&[u8], ScippyError> {
-        if let Some(bytes) = self.scip.0.get() {
+        if let Some(bytes) = self.scip.get() {
             return Ok(bytes);
         }
-        let bytes = self.encode_scip()?;
-        Ok(self.scip.0.get_or_init(|| bytes))
-    }
-
-    /// Encode the SCIP index of the result again, and return a new copy. A publication calls
-    /// [`scip_bytes`](Self::scip_bytes) instead, which encodes once.
-    pub fn encode_scip(&self) -> Result<Vec<u8>, ScippyError> {
         #[cfg(any(test, feature = "test-support"))]
-        support::count_encode(&self.project_root);
-        emit::encode(self.scip_input())
+        support::count_encode(&self.root);
+        let bytes = scippy_scip::encode(&self.root, &self.snapshot, &self.texts)?;
+        Ok(self.scip.get_or_init(|| bytes))
     }
 
-    /// The input of the SCIP encoder.
-    pub(crate) fn scip_input(&self) -> ScipInput {
-        ScipInput {
-            project_root: self.project_root.clone(),
-            documents: self.documents.iter().map(document_input).collect(),
-            external_symbols: self.external_symbols.iter().map(symbol_input).collect(),
-        }
+    /// Write the trace file of the request, one sorted line for each reference: the place, the
+    /// outcome, and the targets or the reason. It does nothing when the request names no trace
+    /// file.
+    ///
+    /// A trace file is output. A caller that checks strictness calls this after the check
+    /// passes, so a refused run does not create or overwrite the file.
+    pub fn write_trace(&self) -> Result<(), ScippyError> {
+        let Some(path) = &self.trace else {
+            return Ok(());
+        };
+        let mut lines = self.trace_lines();
+        lines.sort();
+        lines.push(String::new());
+        Ok(scippy_scip::write_atomic(
+            path,
+            lines.join("\n").as_bytes(),
+        )?)
     }
-}
 
-/// Two results are equal when their content is equal. The report is not content.
-impl PartialEq for AnalysisResult {
-    fn eq(&self, other: &Self) -> bool {
-        // The pattern has no `..`: a new field must join the comparison or leave it on purpose.
-        let Self {
-            documents,
-            lost_files,
-            references,
-            edges,
-            external_symbols,
-            diagnostics,
-            lost_input,
-            tool_version,
-            project_root,
-            shards,
-            options,
-            root_mode,
-            support_inputs,
-            report: _,
-            trace: _,
-            scip: _,
-        } = self;
-        *documents == other.documents
-            && *lost_files == other.lost_files
-            && *references == other.references
-            && *edges == other.edges
-            && *external_symbols == other.external_symbols
-            && *diagnostics == other.diagnostics
-            && *lost_input == other.lost_input
-            && *tool_version == other.tool_version
-            && *project_root == other.project_root
-            && *shards == other.shards
-            && *options == other.options
-            && *root_mode == other.root_mode
-            && *support_inputs == other.support_inputs
-    }
-}
-
-impl Eq for AnalysisResult {}
-
-/// The encoder document of a result document. It copies typed values and checks nothing: the
-/// types hold the proof.
-fn document_input(d: &AnalysisDocument) -> Document {
-    Document {
-        path: d.path.clone(),
-        language: d.language.clone(),
-        source: d.source.clone(),
-        occurrences: d
-            .occurrences
+    fn trace_lines(&self) -> Vec<String> {
+        let symbol = |target: &Target| match target {
+            Target::Entity(id) => self.snapshot.entities[id.0 as usize].symbol.as_str(),
+            Target::Outside(id) => self.snapshot.outside[id.0 as usize].key.as_str(),
+        };
+        let mut out = Vec::new();
+        for file in self
+            .snapshot
+            .files
             .iter()
-            .map(|o| Occurrence {
-                start_byte: o.start,
-                end_byte: o.end,
-                symbol: o.symbol.clone(),
-                role: o.role,
-            })
-            .collect(),
-        symbols: d.symbols.iter().map(symbol_input).collect(),
-        sites: Vec::new(),
+            .filter(|f| !f.references.is_empty())
+        {
+            let lines = LineIndex::new(self.texts.get(&file.path).map_or("", |text| text));
+            for reference in &file.references {
+                let at = match lines.point(reference.span.start) {
+                    Ok(at) => format!("{}:{}", at.start_line + 1, at.start_character),
+                    Err(_) => format!("byte {}", reference.span.start),
+                };
+                let detail = match &reference.outcome {
+                    Outcome::Resolved { target } => format!("resolved\t{}", symbol(target)),
+                    Outcome::Ambiguous {
+                        candidates, kind, ..
+                    } => {
+                        let names: Vec<&str> = candidates.iter().map(symbol).collect();
+                        let word = match kind {
+                            scippy_model::AmbiguityKind::Union => "union",
+                            scippy_model::AmbiguityKind::Competing => "ambiguous",
+                        };
+                        format!("{word}\t{}", names.join(" | "))
+                    }
+                    Outcome::Unresolved { reason } => format!("unresolved\t{reason}"),
+                };
+                out.push(format!("{}:{at}\t{detail}", file.path));
+            }
+        }
+        out
     }
 }
 
-fn symbol_input(s: &AnalysisSymbol) -> SymbolInfo {
-    SymbolInfo {
-        symbol: s.symbol.clone(),
-        kind: s.kind,
-        display_name: s.display_name.clone(),
-        implements: s.implements.clone(),
-        references: s.references.clone(),
-        decl: s.decl.clone(),
-    }
+/// Write the bytes of a SCIP index to `output` through a temporary file and a rename. A failure
+/// leaves no truncated file.
+pub fn write_scip(output: &Path, bytes: &[u8]) -> Result<(), ScippyError> {
+    Ok(scippy_scip::write_atomic(output, bytes)?)
 }
 
 /// Seams for tests. A product build leaves them out.
 #[cfg(any(test, feature = "test-support"))]
 mod support {
-    use super::*;
     use std::collections::HashMap;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, PoisonError};
 
     /// The encoder calls, counted for each project root. A call from any thread counts. A test
@@ -451,60 +166,78 @@ pub use support::encode_calls;
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use scippy_model::{
+        FileFacts, FileStatus, ProjectRelativePath, Reference, ReferenceUse, RunInfo, Span,
+    };
 
     use super::*;
 
-    /// An empty result of the project at `root`.
-    fn empty(root: &str) -> AnalysisResult {
-        AnalysisResult {
-            documents: Vec::new(),
-            lost_files: Vec::new(),
-            references: Vec::new(),
+    /// A result with one file, `b\na\n`, that has a reference at each letter.
+    fn result(root: &str, trace: Option<PathBuf>) -> AnalysisResult {
+        let path = ProjectRelativePath::new("x.py").unwrap();
+        let reference = |start| Reference {
+            span: Span::new(start, start + 1),
+            usage: ReferenceUse::Use,
+            kind: None,
+            outcome: Outcome::Unresolved {
+                reason: "no-binding".into(),
+            },
+        };
+        let snapshot = Snapshot {
+            run: RunInfo::default(),
+            files: vec![FileFacts {
+                path: path.clone(),
+                status: FileStatus::Indexed,
+                pack: None,
+                language: None,
+                sha256: None,
+                size: None,
+                stale: false,
+                references: vec![reference(2), reference(0)],
+                sites: Vec::new(),
+            }],
+            entities: Vec::new(),
+            outside: Vec::new(),
             edges: Vec::new(),
-            external_symbols: Vec::new(),
+            losses: Vec::new(),
             diagnostics: Vec::new(),
-            lost_input: Vec::new(),
-            tool_version: "test".into(),
-            project_root: PathBuf::from(root),
-            shards: Vec::new(),
-            options: "options".into(),
-            root_mode: RootMode::All,
-            support_inputs: Vec::new(),
-            report: IndexReport::default(),
-            trace: None,
-            scip: EncodedScip::default(),
-        }
+        };
+        let texts = Texts::from([(path, "b\na\n".into())]);
+        AnalysisResult::new(
+            snapshot,
+            PathBuf::from(root),
+            texts,
+            IndexReport::default(),
+            trace,
+        )
     }
 
     #[test]
-    fn the_encode_count_includes_a_call_on_another_thread() {
+    fn the_index_is_encoded_once_and_the_count_includes_another_thread() {
         let root = "/scippy-encode-count-thread";
-        let result = empty(root);
+        let one = result(root, None);
         assert_eq!(encode_calls(Path::new(root)), 0);
         std::thread::scope(|scope| {
-            scope.spawn(|| result.encode_scip().unwrap());
+            scope.spawn(|| one.scip_bytes().unwrap());
         });
+        one.scip_bytes().unwrap();
         assert_eq!(encode_calls(Path::new(root)), 1);
-        result.encode_scip().unwrap();
-        assert_eq!(encode_calls(Path::new(root)), 2);
         // Another project root has its own count.
         assert_eq!(encode_calls(Path::new("/scippy-encode-count-other")), 0);
     }
 
-    fn with_trace(path: &Path) -> AnalysisResult {
-        let mut result = empty("/project");
-        result.keep_trace(Some(path.to_path_buf()), vec!["b".into(), "a".into()]);
-        result
-    }
-
     #[test]
-    fn the_trace_file_is_replaced_whole_and_leaves_no_temporary_file() {
+    fn the_trace_file_is_sorted_and_replaced_whole() {
         let dir = tempfile::tempdir().unwrap();
         let trace = dir.path().join("trace.tsv");
         std::fs::write(&trace, "old\n").unwrap();
-        with_trace(&trace).write_trace().unwrap();
-        assert_eq!(std::fs::read_to_string(&trace).unwrap(), "a\nb\n");
+        result("/project", Some(trace.clone()))
+            .write_trace()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&trace).unwrap(),
+            "x.py:1:0\tunresolved\tno-binding\nx.py:2:0\tunresolved\tno-binding\n"
+        );
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -513,20 +246,21 @@ mod tests {
     }
 
     #[test]
-    fn a_trace_that_cannot_be_written_names_the_temporary_file() {
+    fn a_trace_that_cannot_be_written_keeps_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
-        let Err(ScippyError::Io { path, .. }) =
-            with_trace(&dir.path().join("none/trace.tsv")).write_trace()
-        else {
-            panic!("a missing folder must fail");
-        };
-        let name = path.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with(".scippy-tmp-"), "{name}");
-        // A failed write keeps the old trace file.
+        let missing = dir.path().join("none/trace.tsv");
+        assert!(matches!(
+            result("/project", Some(missing)).write_trace(),
+            Err(ScippyError::Io { .. })
+        ));
         let trace = dir.path().join("trace.tsv");
         std::fs::create_dir(&trace).unwrap();
         std::fs::write(trace.join("keep"), "old").unwrap();
-        assert!(with_trace(&trace).write_trace().is_err());
+        assert!(
+            result("/project", Some(trace.clone()))
+                .write_trace()
+                .is_err()
+        );
         assert_eq!(std::fs::read(trace.join("keep")).unwrap(), b"old");
     }
 }

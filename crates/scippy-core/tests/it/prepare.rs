@@ -1,180 +1,16 @@
-//! Pack preparation and the explicit record of lost input.
+//! Pack preparation, the input limits, the manifests, and the explicit record of lost input.
 //!
-//! The core prepares every enabled pack before discovery, also a pack that finds no file. A
-//! malformed required configuration fails the run, whatever files the project holds. A pack that
-//! is not enabled is never prepared. An error diagnostic that no producer explained still makes
-//! the input incomplete, through a loss with no path.
-
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+//! The core prepares every pack before discovery, also a pack that finds no file. A malformed
+//! required configuration fails the run, whatever files the project holds. An error diagnostic
+//! that no producer explained still makes the input incomplete, through a loss with no path.
 
 use scippy_core::{
-    DeclKind, Descriptor, Diagnostic, Engine, Identity, IndexReport, IndexRequest, InputLimits,
-    InputLoss, InputProblem, LanguagePack, LimitOverrides, LossReason, LossScope, Manifest,
-    NativeAnalysis, NativeDeclaration, NativeDocument, NativeInput, NativeOutput, Package,
-    PrepareError, PreparedPack, PreparedWorkspace, ProjectModel, ProjectRelativePath, Reach,
-    RootMode, ScippyError, Scope, Severity, Stage, SymbolKind, analyze, write_scip,
+    Diagnostic, IndexRequest, InputLimits, InputLoss, InputProblem, LimitOverrides, LossReason,
+    LossScope, PreparedWorkspace, ScippyError, Severity, Stage, discover_files,
 };
+use scippy_model::{FileStatus, sha256_hex};
 
-/// Analyze, encode, and write the SCIP file: what a publication does without a database.
-fn index_to_file(
-    request: &IndexRequest,
-    packs: &[&dyn LanguagePack],
-) -> Result<IndexReport, ScippyError> {
-    let result = PreparedWorkspace::new(request, packs).and_then(|w| analyze(&w))?;
-    write_scip(&request.output, &result.encode_scip()?)?;
-    Ok(result.into_report())
-}
-
-/// A native pack. Its preparation fails when `fail` is set. Its analysis reports what `report`
-/// holds: a diagnostic and the losses.
-struct Probe {
-    enabled: bool,
-    fail: bool,
-    prepared: Arc<AtomicUsize>,
-    diagnostic: Option<Diagnostic>,
-    problem: Option<InputProblem>,
-    /// The input limits that the prepared pack suggests.
-    limits: Option<InputLimits>,
-}
-
-impl Probe {
-    fn new() -> Self {
-        Self {
-            enabled: true,
-            fail: false,
-            prepared: Arc::default(),
-            diagnostic: None,
-            problem: None,
-            limits: None,
-        }
-    }
-}
-
-struct Model;
-
-impl ProjectModel for Model {
-    fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
-        Some(Identity {
-            reach: Reach::Global,
-            descriptors: vec![Descriptor::Namespace(path.as_str().to_string())],
-            kind: SymbolKind::File,
-            display_name: path.as_str().to_string(),
-        })
-    }
-    fn identity(
-        &self,
-        path: &ProjectRelativePath,
-        _: &[Scope],
-        d: &Scope,
-        _: &[Scope],
-    ) -> Identity {
-        Identity {
-            reach: Reach::Global,
-            descriptors: vec![
-                Descriptor::Namespace(path.as_str().to_string()),
-                Descriptor::Term(d.name.clone()),
-            ],
-            kind: SymbolKind::Key,
-            display_name: d.name.clone(),
-        }
-    }
-}
-
-impl LanguagePack for Probe {
-    fn id(&self) -> &'static str {
-        "probe"
-    }
-    fn scip_language(&self) -> &'static str {
-        "Text"
-    }
-    fn accepts(&self, path: &Path) -> bool {
-        path.extension().is_some_and(|e| e == "txt")
-    }
-    fn engine(&self) -> Option<Engine<'_>> {
-        Some(Engine::Native(self))
-    }
-    fn enabled(&self, _: &Path) -> bool {
-        self.enabled
-    }
-    fn prepare(&self, _: &Path, _: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
-        self.prepared.fetch_add(1, Ordering::SeqCst);
-        if self.fail {
-            return Err(PrepareError {
-                pack: "probe",
-                message: "the settings are malformed".to_string(),
-            });
-        }
-        Ok(Box::new(Prepared {
-            diagnostic: self.diagnostic.clone(),
-            problem: self.problem.clone(),
-            limits: self.limits,
-        }))
-    }
-}
-
-impl NativeAnalysis for Probe {
-    fn default_package(&self) -> Package {
-        Package {
-            manager: "probe".into(),
-            name: "p".into(),
-            version: String::new(),
-        }
-    }
-    fn project_model(
-        &self,
-        _: &Path,
-        _: &[ProjectRelativePath],
-        _: &[Manifest],
-    ) -> Box<dyn ProjectModel> {
-        Box::new(Model)
-    }
-}
-
-struct Prepared {
-    diagnostic: Option<Diagnostic>,
-    problem: Option<InputProblem>,
-    limits: Option<InputLimits>,
-}
-
-impl PreparedPack for Prepared {
-    fn input_limits(&self) -> Option<InputLimits> {
-        self.limits
-    }
-
-    fn analyze(&self, input: &NativeInput) -> NativeOutput {
-        let mut out = NativeOutput::default();
-        for source in input.sources {
-            out.documents.push(NativeDocument {
-                named_scopes: Vec::new(),
-                path: source.path.clone(),
-                stub: false,
-                module: true,
-                outline: None,
-                declarations: vec![NativeDeclaration {
-                    local: None,
-                    span: (0, 4),
-                    name: "head".into(),
-                    kind: DeclKind::Section,
-                    of_module: false,
-                    whole: None,
-                    digests: None,
-                    outline: None,
-                    extent: None,
-                    body: None,
-                }],
-                scopes: Vec::new(),
-                references: Vec::new(),
-            });
-        }
-        out.diagnostics.extend(self.diagnostic.clone());
-        if let Some(problem) = self.problem.clone() {
-            out.lose(problem);
-        }
-        out
-    }
-}
+use crate::pack::{LinePack, Settings, project};
 
 fn error(code: &'static str, file: Option<&str>) -> Diagnostic {
     Diagnostic {
@@ -187,88 +23,90 @@ fn error(code: &'static str, file: Option<&str>) -> Diagnostic {
     }
 }
 
-fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    for (name, text) in files {
-        std::fs::write(dir.path().join(name), text).unwrap();
-    }
-    dir
-}
-
-fn index_error(pack: &Probe, dir: &Path) -> (String, bool) {
-    let out = dir.join("out").join("index.scip");
-    let result = index_to_file(&IndexRequest::new(dir, &out), &[pack]);
-    let Err(ScippyError::Prepare(error)) = result else {
-        panic!("expected a preparation error: {:?}", result.map(|_| ()));
-    };
-    (error.to_string(), out.exists())
-}
-
 #[test]
 fn a_failed_preparation_gives_one_error_for_every_set_of_files() {
-    let pack = Probe {
+    let pack = LinePack::new(Settings {
         fail: true,
-        ..Probe::new()
-    };
+        ..Settings::default()
+    });
     // No file, a file that no pack accepts, and a file that the pack accepts.
-    let none = project(&[]);
-    let other = project(&[("private.py", "x = 1\n")]);
-    let own = project(&[("private.py", "x = 1\n"), ("n.txt", "head\n")]);
-    let errors: Vec<(String, bool)> = [&none, &other, &own]
-        .iter()
-        .map(|d| index_error(&pack, d.path()))
-        .collect();
-    assert!(
-        errors[0].0.contains("the settings are malformed"),
-        "{errors:?}"
-    );
-    assert_eq!(errors[0], errors[1]);
-    assert_eq!(errors[1], errors[2]);
-    // The run wrote no file.
-    assert!(!errors[2].1);
-    assert_eq!(pack.prepared.load(Ordering::SeqCst), 3);
+    let projects = [
+        project(&[]),
+        project(&[("private.py", "x = 1\n")]),
+        project(&[("private.py", "x = 1\n"), ("n.txt", "decl x\n")]),
+    ];
+    for (_dir, request) in &projects {
+        let Err(ScippyError::Prepare(error)) = PreparedWorkspace::new(request, &[&pack]) else {
+            panic!("expected a preparation error");
+        };
+        assert!(error.to_string().contains("the settings are malformed"));
+    }
+    assert_eq!(pack.times_prepared(), 3);
 }
 
 #[test]
-fn a_disabled_pack_is_never_prepared() {
-    let pack = Probe {
-        enabled: false,
-        fail: true,
-        ..Probe::new()
-    };
-    let dir = project(&[("n.txt", "head\n")]);
-    let out = dir.path().join("index.scip");
-    index_to_file(&IndexRequest::new(dir.path(), &out), &[&pack]).unwrap();
-    assert_eq!(pack.prepared.load(Ordering::SeqCst), 0);
+fn a_run_prepares_each_pack_once() {
+    let pack = LinePack::default();
+    let (_dir, request) = project(&[("a.txt", ""), ("b.txt", "")]);
+    pack.analyze(&request);
+    assert_eq!(pack.times_prepared(), 1);
 }
 
 #[test]
-fn a_run_prepares_each_enabled_pack_once() {
-    let pack = Probe::new();
-    let dir = project(&[("a.txt", "head\n"), ("b.txt", "head\n")]);
-    let out = dir.path().join("index.scip");
-    index_to_file(&IndexRequest::new(dir.path(), &out), &[&pack]).unwrap();
-    assert_eq!(pack.prepared.load(Ordering::SeqCst), 1);
+fn the_files_of_a_run_are_the_discovered_files() {
+    let (_dir, request) = project(&[("b.txt", ""), ("a.txt", ""), ("c.py", "")]);
+    let files = discover_files(&request, &[&LinePack::default()]).unwrap();
+    let files: Vec<&str> = files.iter().map(|f| f.as_str()).collect();
+    assert_eq!(files, ["a.txt", "b.txt"]);
 }
 
-fn snapshot_of(pack: &Probe) -> scippy_core::AnalysisResult {
-    let dir = project(&[("n.txt", "head\n")]);
-    let out = dir.path().join("index.scip");
-    PreparedWorkspace::new(&IndexRequest::new(dir.path(), &out), &[pack])
-        .and_then(|workspace| analyze(&workspace))
-        .unwrap()
+// ---- the manifests ----
+
+/// The recorded manifest inputs and the losses of a project with this manifest.
+fn with_manifest(manifest: Option<&[u8]>) -> (Vec<(String, Option<String>)>, usize, usize) {
+    let (dir, request) = project(&[("a.txt", "")]);
+    if let Some(bytes) = manifest {
+        std::fs::write(dir.path().join("lines.toml"), bytes).unwrap();
+    }
+    let pack = LinePack::default();
+    let result = pack.analyze(&request);
+    let snapshot = result.snapshot();
+    let inputs = snapshot.run.inputs.iter();
+    let seen = pack.seen.lock().unwrap();
+    (
+        inputs.map(|i| (i.path.clone(), i.sha256.clone())).collect(),
+        snapshot.losses.len(),
+        seen.iter().filter(|(path, _)| path == "lines.toml").count(),
+    )
+}
+
+#[test]
+fn a_run_records_the_hash_of_each_manifest_and_a_missing_root_manifest() {
+    let row = |sha256| vec![("lines.toml".to_owned(), sha256)];
+    assert_eq!(with_manifest(None), (row(None), 0, 0));
+    let hash = Some(sha256_hex(b"a = 1\n"));
+    assert_eq!(with_manifest(Some(b"a = 1\n")), (row(hash), 0, 1));
+    // A manifest that is not UTF-8 is lost, and the pack does not see it.
+    let hash = Some(sha256_hex(b"\xff"));
+    assert_eq!(with_manifest(Some(b"\xff")), (row(hash), 1, 0));
+}
+
+// ---- lost input ----
+
+fn result_with(settings: Settings) -> scippy_core::AnalysisResult {
+    let (_dir, request) = project(&[("n.txt", "decl x\n")]);
+    LinePack::new(settings).analyze(&request)
 }
 
 #[test]
 fn an_error_with_no_producer_record_still_makes_the_input_incomplete() {
-    let pack = Probe {
+    let result = result_with(Settings {
         diagnostic: Some(error("probe-failure", None)),
-        ..Probe::new()
-    };
-    let snapshot = snapshot_of(&pack);
-    assert!(!snapshot.input_complete());
+        ..Settings::default()
+    });
+    assert!(!result.snapshot().input_complete());
     assert_eq!(
-        snapshot.lost_input(),
+        result.snapshot().losses,
         [InputLoss::run(LossReason::UnclassifiedError)]
     );
 }
@@ -276,110 +114,86 @@ fn an_error_with_no_producer_record_still_makes_the_input_incomplete() {
 #[test]
 fn a_producer_record_explains_its_error() {
     // One constructor makes the record and the diagnostic: they name the same path and code.
-    let pack = Probe {
+    let result = result_with(Settings {
         problem: Some(InputProblem::at(
             Severity::Error,
             Stage::Discover,
-            LossReason::SupportFileError,
+            LossReason::ManifestError,
             "n.txt",
             "the probe reports an error".to_string(),
         )),
-        ..Probe::new()
+        ..Settings::default()
+    });
+    let snapshot = result.snapshot();
+    let [loss] = &snapshot.losses[..] else {
+        panic!("one loss: {:?}", snapshot.losses);
     };
-    let snapshot = snapshot_of(&pack);
-    assert!(!snapshot.input_complete());
-    assert_eq!(snapshot.lost_input().len(), 1);
+    assert_eq!(loss.reason, LossReason::ManifestError);
+    assert!(matches!(loss.scope, LossScope::Path(_)));
     assert_eq!(
-        snapshot.lost_input()[0].reason,
-        LossReason::SupportFileError
+        snapshot.diagnostics[0].code,
+        LossReason::ManifestError.code()
     );
-    assert_eq!(snapshot.diagnostics()[0].code, "support-file-error");
-    assert!(matches!(snapshot.lost_input()[0].scope, LossScope::Path(_)));
 }
 
 #[test]
 fn a_run_without_a_loss_is_complete() {
-    let snapshot = snapshot_of(&Probe::new());
-    assert!(snapshot.input_complete());
-    assert!(snapshot.lost_input().is_empty());
+    let result = result_with(Settings::default());
+    assert!(result.snapshot().input_complete());
+    assert!(result.snapshot().losses.is_empty());
 }
 
-// ---- the input limits come from the one preparation of the run ----
+// ---- the input limits ----
 
-fn files_over_the_limit(request: &IndexRequest, pack: &Probe) -> (usize, usize) {
-    let result = PreparedWorkspace::new(request, &[pack])
-        .and_then(|w| analyze(&w))
-        .unwrap();
-    (result.documents().len(), result.lost_files().len())
+/// The indexed and the lost files of a small file and a file of 21 bytes.
+fn files(pack: &LinePack, change: impl Fn(&mut IndexRequest)) -> (usize, usize) {
+    let (_dir, mut request) = project(&[
+        ("small.txt", "decl x\n"),
+        ("big.txt", "decl a_very_long_key\n"),
+    ]);
+    change(&mut request);
+    let result = pack.analyze(&request);
+    let all = &result.snapshot().files;
+    let indexed = all
+        .iter()
+        .filter(|f| f.status == FileStatus::Indexed)
+        .count();
+    (indexed, all.len() - indexed)
+}
+
+fn limited(max_file_bytes: u64) -> LinePack {
+    LinePack::new(Settings {
+        limits: Some(InputLimits {
+            max_file_bytes,
+            max_total_bytes: 1000,
+        }),
+        ..Settings::default()
+    })
 }
 
 #[test]
-fn the_run_prepares_each_pack_once_and_takes_the_limits_of_the_pack() {
-    let dir = project(&[
-        ("small.txt", "head\n"),
-        ("big.txt", "head and a long tail\n"),
-    ]);
-    let pack = Probe {
-        limits: Some(InputLimits {
-            max_file_bytes: 8,
-            max_total_bytes: 1000,
-        }),
-        ..Probe::new()
-    };
-    let mut request = IndexRequest::new(dir.path(), dir.path().join("out").join("index.scip"));
-    request.limit_overrides = Some(LimitOverrides::default());
+fn the_limits_come_from_the_pack_unless_the_caller_fixes_them() {
     // The pack allows 8 bytes: the big file is lost, the small file is indexed.
-    assert_eq!(files_over_the_limit(&request, &pack), (1, 1));
-    assert_eq!(pack.prepared.load(Ordering::SeqCst), 1);
+    let pack = limited(8);
+    let defaults = |r: &mut IndexRequest| r.limit_overrides = Some(LimitOverrides::default());
+    assert_eq!(files(&pack, defaults), (1, 1));
+    let fixed = |file: u64, total: Option<u64>| {
+        move |r: &mut IndexRequest| {
+            r.limit_overrides = Some(LimitOverrides {
+                max_file_bytes: Some(file),
+                max_total_bytes: total,
+            });
+        }
+    };
+    assert_eq!(files(&pack, fixed(100, None)), (2, 0));
+    // 22 bytes hold the big file and no more.
+    assert_eq!(files(&pack, fixed(100, Some(22))), (1, 1));
+    // A pack with no limits leaves the default.
+    assert_eq!(files(&LinePack::default(), defaults), (2, 0));
 }
 
 #[test]
-fn a_limit_that_the_caller_fixes_wins_over_the_limit_of_the_pack() {
-    let dir = project(&[
-        ("small.txt", "head\n"),
-        ("big.txt", "head and a long tail\n"),
-    ]);
-    let pack = Probe {
-        limits: Some(InputLimits {
-            max_file_bytes: 8,
-            max_total_bytes: 1000,
-        }),
-        ..Probe::new()
-    };
-    let mut request = IndexRequest::new(dir.path(), dir.path().join("out").join("index.scip"));
-    request.limit_overrides = Some(LimitOverrides {
-        max_file_bytes: Some(100),
-        max_total_bytes: None,
-    });
-    assert_eq!(files_over_the_limit(&request, &pack), (2, 0));
-    // The caller fixes the total limit too: 22 bytes hold the big file (21 bytes) and no more.
-    request.limit_overrides = Some(LimitOverrides {
-        max_file_bytes: Some(100),
-        max_total_bytes: Some(22),
-    });
-    assert_eq!(files_over_the_limit(&request, &pack), (1, 1));
-    assert_eq!(pack.prepared.load(Ordering::SeqCst), 2);
-}
-
-#[test]
-fn a_pack_with_no_limits_leaves_the_default_and_no_overrides_leave_the_request() {
-    let dir = project(&[
-        ("small.txt", "head\n"),
-        ("big.txt", "head and a long tail\n"),
-    ]);
-    let pack = Probe::new();
-    let mut request = IndexRequest::new(dir.path(), dir.path().join("out").join("index.scip"));
-    request.limit_overrides = Some(LimitOverrides::default());
-    assert_eq!(files_over_the_limit(&request, &pack), (2, 0));
-    // With no overrides the run uses `request.limits`, as before.
-    request.limit_overrides = None;
-    request.limits.max_file_bytes = 8;
-    let pack = Probe {
-        limits: Some(InputLimits {
-            max_file_bytes: 1000,
-            max_total_bytes: 1000,
-        }),
-        ..Probe::new()
-    };
-    assert_eq!(files_over_the_limit(&request, &pack), (1, 1));
+fn without_overrides_the_run_uses_the_limits_of_the_request() {
+    let of_request = |r: &mut IndexRequest| r.limits.max_file_bytes = 8;
+    assert_eq!(files(&limited(1000), of_request), (1, 1));
 }

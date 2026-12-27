@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<root>",
-    "shards": []
+    "project_root": "<root>"
   },
   "input_complete": false,
   "analysis_exact": true,
@@ -38,7 +37,6 @@
           "file": null
         },
         "target_path": "notes/target.md",
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[target]]",
         "state": "resolved",
@@ -55,7 +53,6 @@
         "source": null,
         "target": null,
         "target_path": null,
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[target#Nope]]",
         "state": "missing",
@@ -72,7 +69,6 @@
         "source": null,
         "target": null,
         "target_path": null,
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[dup]]",
         "state": "ambiguous",
@@ -100,7 +96,6 @@
         "source": null,
         "target": null,
         "target_path": null,
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[nowhere]]",
         "state": "missing",
@@ -120,7 +115,6 @@
           "file": null
         },
         "target_path": "notes/Überblick.md",
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[Überblick]]",
         "state": "resolved",

@@ -27,26 +27,9 @@ pub struct Args {
     json: bool,
 }
 
-/// The name of the root that holds a file. `path` always starts at the project root. A file of
-/// an extra root has the root name as its first folder, so the root is the longest shard that
-/// holds the path. A file of the project root has the empty name.
-fn root_of<'a>(path: &str, shards: &'a [String]) -> &'a str {
-    shards
-        .iter()
-        .map(String::as_str)
-        .filter(|shard| {
-            path.strip_prefix(shard)
-                .is_some_and(|rest| rest.starts_with('/'))
-        })
-        .max_by_key(|shard| shard.len())
-        .unwrap_or("")
-}
-
-fn file_item(file: &FileFacts, shards: &[String]) -> Value {
+fn file_item(file: &FileFacts) -> Value {
     json!({
         "path": file.path.as_str(),
-        "root": root_of(file.path.as_str(), shards),
-        "real_path": file.real_path,
         "pack": file.pack,
         "language": file.language,
         "status": file.status.code(),
@@ -56,21 +39,45 @@ fn file_item(file: &FileFacts, shards: &[String]) -> Value {
     })
 }
 
-/// A definition site. The ids of the sites count from 1 over all files, and `first` is the id
-/// of the first site of the file.
-fn site_item(facts: &Facts, path: &str, first: usize, at: usize, site: &Site) -> Value {
-    let entity = &facts.snapshot.entities[site.entity.0 as usize];
-    json!({
-        "id": first + at,
-        "symbol": entity.symbol,
-        "kind": site.kind.code(),
-        "symbol_kind": entity.kind.label,
-        "name": entity.name,
-        "file": path,
-        "extent": [site.extent.start, site.extent.end],
-        "body": site.body.map(|body| [body.start, body.end]),
-        "container": site.container.map(|c| first + c as usize),
-    })
+/// The definition sites of a file, without the sites of local symbols: such a symbol has no name
+/// outside its file. The container of a site is the nearest one that the export lists. The ids
+/// count from 1 over all files, and `first` is the id of the first site of the file.
+fn site_items(facts: &Facts, file: &FileFacts, first: usize) -> Vec<Value> {
+    let entity = |site: &Site| &facts.snapshot.entities[site.entity.0 as usize];
+    let mut ids = Vec::with_capacity(file.sites.len());
+    let mut next = first;
+    for site in &file.sites {
+        let listed = !entity(site).is_local();
+        ids.push(listed.then_some(next));
+        next += usize::from(listed);
+    }
+    let container = |site: &Site| {
+        let mut holder = site.container;
+        while let Some(c) = holder {
+            if let Some(id) = ids[c as usize] {
+                return Some(id);
+            }
+            holder = file.sites[c as usize].container;
+        }
+        None
+    };
+    let listed = file.sites.iter().zip(&ids);
+    listed
+        .filter_map(|(site, id)| {
+            let entity = entity(site);
+            Some(json!({
+                "id": (*id)?,
+                "symbol": entity.symbol,
+                "kind": site.kind.code(),
+                "symbol_kind": entity.kind.label,
+                "name": entity.name,
+                "file": file.path.as_str(),
+                "extent": [site.extent.start, site.extent.end],
+                "body": site.body.map(|body| [body.start, body.end]),
+                "container": container(site),
+            }))
+        })
+        .collect()
 }
 
 /// The reference item: the place, the target, and the shared projection.
@@ -84,7 +91,7 @@ fn reference_item(facts: &Facts, path: &str, r: &Reference) -> Value {
         item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
     }
     item.insert("target".into(), json!(target));
-    for key in ["candidates", "ambiguity", "unordered", "reason", "limited"] {
+    for key in ["candidates", "ambiguity", "unordered", "reason"] {
         item.insert(key.into(), shared.remove(key).unwrap_or(Value::Null));
     }
     Value::Object(item)
@@ -154,16 +161,12 @@ fn validate(facts: &Facts, file: &FileFacts) -> Result<(), CliError> {
 
 fn build(facts: &Facts) -> Result<Output, CliError> {
     let snapshot = &facts.snapshot;
-    let shards = &snapshot.run.shards;
     let (mut files, mut sites, mut references) = (Vec::new(), Vec::new(), Vec::new());
     for file in &snapshot.files {
         validate(facts, file)?;
         let path = file.path.as_str();
-        files.push(file_item(file, shards));
-        let first = sites.len() + 1;
-        for (at, site) in file.sites.iter().enumerate() {
-            sites.push(site_item(facts, path, first, at, site));
-        }
+        files.push(file_item(file));
+        sites.extend(site_items(facts, file, sites.len() + 1));
         references.extend(
             file.references
                 .iter()

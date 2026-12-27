@@ -13,16 +13,7 @@ use crate::error::ScippyError;
 pub(crate) trait Router {
     fn id(&self) -> &'static str;
     fn accepts(&self, path: &Path) -> bool;
-    /// Say whether the pack takes a file of an extra root. The default follows `accepts`.
-    fn accepts_extra(&self, path: &Path) -> bool {
-        self.accepts(path)
-    }
-    /// Say whether the pack wants to enter a directory that the walker ignores by default.
-    fn enter_ignored(&self, relative_dir: &str) -> bool {
-        let _ = relative_dir;
-        false
-    }
-    /// Say whether the pack hides a directory or a file from every pack.
+    /// Say whether the pack hides a directory or a file from itself.
     fn hidden(&self, relative: &str) -> bool {
         let _ = relative;
         false
@@ -90,17 +81,7 @@ const IGNORED_DIRS: &[&str] = &[
     "target",
 ];
 
-/// A file that the project owns but that lies outside its root.
-#[derive(Clone, Debug)]
-pub struct ExtraFile {
-    /// The virtual path of the file in the project.
-    pub path: ProjectRelativePath,
-    /// Where the core reads the file.
-    pub real: PathBuf,
-    pub size: u64,
-}
-
-/// A regular file that the walker saw. A native pack sees all of them, not only its own.
+/// A regular file that the walker saw. A pack sees all of them, not only its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFile {
     pub path: ProjectRelativePath,
@@ -112,17 +93,6 @@ pub(crate) struct FoundFile {
     pub path: ProjectRelativePath,
     /// The index of the pack in the `languages` slice.
     pub pack: usize,
-    /// Where to read a file that lies outside the root. `None` for a file below the root.
-    pub real: Option<PathBuf>,
-}
-
-impl FoundFile {
-    /// The path to read the file from.
-    pub fn disk_path(&self, root: &Path) -> PathBuf {
-        self.real
-            .clone()
-            .unwrap_or_else(|| root.join(self.path.as_str()))
-    }
 }
 
 /// The files that the walker routed to a language pack.
@@ -154,7 +124,6 @@ pub(crate) fn discover(
     output: &Path,
     languages: &[&dyn Router],
     limits: &[InputLimits],
-    extra: &[ExtraFile],
 ) -> Result<Discovery, ScippyError> {
     let invalid = |reason: String| ScippyError::InvalidRoot {
         path: root.to_path_buf(),
@@ -182,22 +151,7 @@ pub(crate) fn discover(
             losses: Vec::new(),
         },
     };
-    walk.directory(&root, "", None, &[]);
-    for file in extra {
-        let name = file.path.as_str().rsplit('/').next().unwrap_or_default();
-        walk.found.files_discovered += 1;
-        walk.found.all_files.push(ProjectFile {
-            path: file.path.clone(),
-            size: file.size,
-        });
-        walk.route(
-            file.path.clone(),
-            Path::new(name),
-            file.size,
-            None,
-            Some(file.real.clone()),
-        );
-    }
+    walk.directory(&root, "", &[]);
     Ok(walk.found)
 }
 
@@ -233,11 +187,9 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// `only` names the one pack that owns the files of this directory. The walker entered the
-    /// directory for that pack, although it ignores such a directory by default.
     /// `hidden` lists the packs whose own rules hide this directory. A rule of one pack hides
     /// nothing from the others.
-    fn directory(&mut self, dir: &Path, prefix: &str, only: Option<usize>, hidden: &[usize]) {
+    fn directory(&mut self, dir: &Path, prefix: &str, hidden: &[usize]) {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -277,19 +229,11 @@ impl Walk<'_> {
             }
 
             if kind.is_dir() {
-                let mut owner = only;
-                if let Some(n) = utf8.filter(|n| IGNORED_DIRS.contains(n)) {
-                    let relative = format!("{prefix}{n}");
-                    let wanting = (0..self.languages.len()).find(|&i| {
-                        only.is_none_or(|o| o == i) && self.languages[i].enter_ignored(&relative)
-                    });
-                    if wanting.is_none() {
-                        continue;
-                    }
-                    owner = wanting;
+                if utf8.is_some_and(|n| IGNORED_DIRS.contains(&n)) {
+                    continue;
                 }
                 match utf8 {
-                    Some(n) => self.directory(&path, &format!("{prefix}{n}/"), owner, &hidden),
+                    Some(n) => self.directory(&path, &format!("{prefix}{n}/"), &hidden),
                     None => {
                         self.found.files_skipped += 1;
                         self.lose_folder(
@@ -305,7 +249,7 @@ impl Walk<'_> {
             }
 
             let accepting: Vec<usize> = (0..self.languages.len())
-                .filter(|&i| only.is_none_or(|o| o == i) && !hidden.contains(&i))
+                .filter(|i| !hidden.contains(i))
                 .filter(|&i| self.languages[i].accepts(Path::new(&name)))
                 .collect();
 
@@ -316,7 +260,6 @@ impl Walk<'_> {
                     self.lose_file(
                         format!("{prefix}{n}"),
                         pack,
-                        None,
                         LossReason::SymlinkSkipped,
                         Some((
                             Severity::Warning,
@@ -372,40 +315,19 @@ impl Walk<'_> {
                 }
             };
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            self.route(relative, Path::new(&name), size, only, None);
+            self.route(relative, &accepting, size);
         }
     }
 
     /// Give a file that the walker saw to the pack that accepts it, within the input limits.
-    /// `real` is where to read a file that lies outside the root.
-    fn route(
-        &mut self,
-        relative: ProjectRelativePath,
-        name: &Path,
-        size: u64,
-        only: Option<usize>,
-        real: Option<PathBuf>,
-    ) {
-        let accepting: Vec<usize> = (0..self.languages.len())
-            .filter(|&i| only.is_none_or(|o| o == i))
-            .filter(|&i| {
-                if real.is_some() {
-                    self.languages[i].accepts_extra(name)
-                } else {
-                    self.languages[i].accepts(name)
-                }
-            })
-            .collect();
-        if accepting.is_empty() {
-            return;
-        }
+    /// `accepting` lists the packs that accept it: at least one.
+    fn route(&mut self, relative: ProjectRelativePath, accepting: &[usize], size: u64) {
         if accepting.len() > 1 {
             self.found.files_skipped += 1;
             let ids: Vec<_> = accepting.iter().map(|&i| self.languages[i].id()).collect();
             self.lose_file(
                 relative.as_str().to_owned(),
                 None,
-                real.as_deref(),
                 LossReason::AmbiguousLanguage,
                 Some((
                     Severity::Error,
@@ -421,7 +343,6 @@ impl Walk<'_> {
             self.lose_file(
                 relative.as_str().to_owned(),
                 pack,
-                real.as_deref(),
                 LossReason::FileTooLarge,
                 Some((
                     Severity::Warning,
@@ -441,7 +362,6 @@ impl Walk<'_> {
             self.lose_file(
                 relative.as_str().to_owned(),
                 pack,
-                real.as_deref(),
                 LossReason::InputLimitReached,
                 None,
             );
@@ -453,7 +373,6 @@ impl Walk<'_> {
             self.lose_file(
                 relative.as_str().to_owned(),
                 pack,
-                real.as_deref(),
                 LossReason::InputLimitReached,
                 Some((
                     Severity::Error,
@@ -470,7 +389,6 @@ impl Walk<'_> {
         self.found.files.push(FoundFile {
             path: relative,
             pack: accepting[0],
-            real,
         });
     }
 
@@ -481,7 +399,6 @@ impl Walk<'_> {
         &mut self,
         path: String,
         pack: Option<&'static str>,
-        real: Option<&Path>,
         reason: LossReason,
         warning: Option<(Severity, String)>,
     ) {
@@ -498,9 +415,7 @@ impl Walk<'_> {
         self.found.lost.push(LostFile {
             path,
             pack: pack.map(str::to_owned),
-            real_path: real.map(|p| p.to_string_lossy().into_owned()),
             reason,
-            sha256: None,
         });
     }
 
@@ -572,7 +487,6 @@ mod tests {
             &dir.path().join("index.scip"),
             &[&py],
             &[InputLimits::default(); 3],
-            &[],
         )
         .unwrap();
         let paths: Vec<_> = found.files.iter().map(|f| f.path.as_str()).collect();
@@ -612,18 +526,12 @@ mod tests {
         let notes = Hiding(Ext("notes", "md"), &["b.py", "gen"]);
         let paths = |packs: &[&dyn Router]| -> Vec<String> {
             let output = dir.path().join("index.scip");
-            discover(
-                dir.path(),
-                &output,
-                packs,
-                &[InputLimits::default(); 3],
-                &[],
-            )
-            .unwrap()
-            .files
-            .iter()
-            .map(|f| f.path.as_str().to_owned())
-            .collect()
+            discover(dir.path(), &output, packs, &[InputLimits::default(); 3])
+                .unwrap()
+                .files
+                .iter()
+                .map(|f| f.path.as_str().to_owned())
+                .collect()
         };
         assert_eq!(
             paths(&[&py, &notes]),
@@ -642,7 +550,6 @@ mod tests {
             &dir.path().join("a.scip"),
             &[&scip],
             &[InputLimits::default(); 3],
-            &[],
         )
         .unwrap();
         assert!(found.files.is_empty());
@@ -658,7 +565,6 @@ mod tests {
             &dir.path().join("o.scip"),
             &[&one, &two],
             &[InputLimits::default(); 3],
-            &[],
         )
         .unwrap();
         assert!(found.files.is_empty());
@@ -667,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_every_regular_file_for_native_packs() {
+    fn lists_every_regular_file_for_the_packs() {
         let dir = tempfile::tempdir().unwrap();
         for f in ["a.py", "b.png", "sub/c.txt", "node_modules/x.js"] {
             touch(dir.path(), f);
@@ -678,50 +584,11 @@ mod tests {
             &dir.path().join("o.scip"),
             &[&py],
             &[InputLimits::default(); 3],
-            &[],
         )
         .unwrap();
         let all: Vec<_> = found.all_files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(all, ["a.py", "b.png", "sub/c.txt"]);
         assert_eq!(found.files.len(), 1);
-    }
-
-    struct Enter(&'static str, &'static str, bool);
-    impl Router for Enter {
-        fn id(&self) -> &'static str {
-            self.0
-        }
-        fn accepts(&self, path: &Path) -> bool {
-            path.extension().is_some_and(|e| e == self.1)
-        }
-        fn enter_ignored(&self, relative_dir: &str) -> bool {
-            self.2 && relative_dir.ends_with("target")
-        }
-    }
-
-    #[test]
-    fn a_pack_can_enter_an_ignored_folder_for_its_own_files() {
-        let dir = tempfile::tempdir().unwrap();
-        for f in [
-            "target/n.md",
-            "target/x.py",
-            "a/target/m.md",
-            "node_modules/q.md",
-        ] {
-            touch(dir.path(), f);
-        }
-        let (md, py) = (Enter("md", "md", true), Enter("py", "py", false));
-        let found = discover(
-            dir.path(),
-            &dir.path().join("o.scip"),
-            &[&md, &py],
-            &[InputLimits::default(); 3],
-            &[],
-        )
-        .unwrap();
-        let paths: Vec<_> = found.files.iter().map(|f| f.path.as_str()).collect();
-        // The other pack gets no file below the folder. `node_modules` stays closed.
-        assert_eq!(paths, ["a/target/m.md", "target/n.md"]);
     }
 
     #[cfg(unix)]
@@ -736,7 +603,6 @@ mod tests {
             &dir.path().join("o.scip"),
             &[&py],
             &[InputLimits::default(); 3],
-            &[],
         )
         .unwrap();
         assert_eq!(found.files.len(), 1);
@@ -757,7 +623,6 @@ mod tests {
                 &out,
                 &[],
                 &[InputLimits::default(); 3],
-                &[]
             )
             .is_err()
         );
@@ -768,7 +633,6 @@ mod tests {
                 &out,
                 &[],
                 &[InputLimits::default(); 3],
-                &[]
             )
             .is_err()
         );
@@ -790,14 +654,7 @@ mod tests {
             max_file_bytes: 10,
             max_total_bytes: 1000,
         };
-        let found = discover(
-            dir.path(),
-            &dir.path().join("o.scip"),
-            &[&py],
-            &[limits],
-            &[],
-        )
-        .unwrap();
+        let found = discover(dir.path(), &dir.path().join("o.scip"), &[&py], &[limits]).unwrap();
         let paths: Vec<_> = found.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["small.py"]);
         assert_eq!(found.diagnostics.len(), 1);
@@ -817,14 +674,7 @@ mod tests {
             max_file_bytes: 10,
             max_total_bytes: 25,
         };
-        let found = discover(
-            dir.path(),
-            &dir.path().join("o.scip"),
-            &[&py],
-            &[limits],
-            &[],
-        )
-        .unwrap();
+        let found = discover(dir.path(), &dir.path().join("o.scip"), &[&py], &[limits]).unwrap();
         let paths: Vec<_> = found.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a.py", "b.py"]);
         // One diagnostic names the first file that the walker dropped.
@@ -856,7 +706,7 @@ mod tests {
             max_total_bytes: 20,
         };
         let output = dir.path().join("o.scip");
-        let found = discover(dir.path(), &output, &[&md, &py], &[limits; 2], &[]).unwrap();
+        let found = discover(dir.path(), &output, &[&md, &py], &[limits; 2]).unwrap();
         let paths: Vec<_> = found.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a.md", "b.md", "d.py", "e.py"]);
         assert_eq!(
@@ -868,7 +718,7 @@ mod tests {
             max_total_bytes: 30,
             ..limits
         };
-        let found = discover(dir.path(), &output, &[&md, &py], &[more, limits], &[]).unwrap();
+        let found = discover(dir.path(), &output, &[&md, &py], &[more, limits]).unwrap();
         assert_eq!(found.files.len(), 5);
     }
 }

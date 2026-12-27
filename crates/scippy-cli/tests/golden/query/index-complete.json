@@ -27,38 +27,9 @@
       "unresolved": 0,
       "ambiguous": 0,
       "union": 0,
-      "bounded": 0,
-      "bounded_by_kind": {
-        "work": 0,
-        "queue_length": 0,
-        "arena_cells": 0,
-        "failed": 0
-      },
-      "search_work": {
-        "searches": 0,
-        "work_total": 0,
-        "work_max": 0,
-        "queue_length_max": 0,
-        "arena_cells_max": 0
-      },
-      "unresolved_reasons": {},
-      "unjoined_end_kinds": {},
-      "multi_target": {
-        "raw": 0,
-        "shadow_filtered": 0,
-        "pack_refused": 0,
-        "nearest_binding": 0,
-        "alias_collapsed": 0,
-        "builtin_shadow": 0,
-        "same_symbol": 0,
-        "ambiguous": 0,
-        "unresolved": 0,
-        "bounded": 0
-      }
+      "unresolved_reasons": {}
     },
     "lost_files": [],
-    "project_root_only": false,
-    "roots_links_only": false,
     "stale_files": [],
     "diagnostics": [],
     "metalayer": null

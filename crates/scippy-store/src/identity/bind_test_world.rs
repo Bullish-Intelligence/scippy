@@ -19,7 +19,6 @@ pub(super) fn file_facts(path: &str, source: &str) -> FileFacts {
         status: FileStatus::Indexed,
         pack: None,
         language: None,
-        real_path: None,
         sha256: Some(sha256_hex(source.as_bytes())),
         size: Some(source.len() as u64),
         stale: false,
@@ -41,7 +40,6 @@ pub(super) fn entity(
         key: EntityKey {
             origin: EntityOriginKey {
                 pack: "test".into(),
-                root: String::new(),
                 package: None,
             },
             parents: Vec::new(),

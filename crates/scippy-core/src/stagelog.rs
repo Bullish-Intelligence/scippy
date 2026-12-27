@@ -1,7 +1,6 @@
-//! Timers for the stages of a run: the pack-wide stages, the native pack, the snapshot, the
-//! publish, and the SCIP write.
+//! Timers for the stages of a run: each pack, the snapshot, the publish, and the SCIP write.
 //!
-//! The log is off unless `SCIPPY_SHARD_LOG` is set. When it is off, each call costs one branch.
+//! The log is off unless `SCIPPY_STAGE_LOG` is set. When it is off, each call costs one branch.
 //! The log adds the time of each named stage across calls, and prints one line for each stage.
 //! The time is the CPU time of the calling thread, read from `/proc`. When `/proc` has no
 //! figure, the time is wall time.
@@ -30,7 +29,7 @@ fn thread_cpu_ns() -> u64 {
 impl StageLog {
     pub fn new() -> Self {
         Self {
-            on: std::env::var_os("SCIPPY_SHARD_LOG").is_some(),
+            on: std::env::var_os("SCIPPY_STAGE_LOG").is_some(),
             rows: Vec::new(),
         }
     }

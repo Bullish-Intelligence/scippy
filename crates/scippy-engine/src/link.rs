@@ -14,7 +14,16 @@ use crate::syntax::BodyDigests;
 pub struct LinkedFacts<'a> {
     parsed: ParsedFiles<'a>,
     linked: Vec<Vec<Linked>>,
+    unordered: Vec<DefId>,
     losses: Vec<InputLoss>,
+}
+
+/// What the resolver answers for a project.
+struct Answers {
+    /// The outcomes of the references of each file.
+    linked: Vec<Vec<Linked>>,
+    /// The classes whose bases have no consistent order.
+    unordered: Vec<DefId>,
 }
 
 /// A declaration, as the encoders read it.
@@ -64,7 +73,7 @@ const LINK_STACK: usize = 512 << 20;
 const LINK_FRAMES: usize = 8192;
 
 /// Resolve every reference on a thread with a deep call stack.
-fn answers(parsed: &ParsedFiles<'_>, order: &[FileId], reverse: bool) -> Vec<Vec<Linked>> {
+fn answers(parsed: &ParsedFiles<'_>, order: &[FileId], reverse: bool) -> Answers {
     let run = |frames| answers_here(parsed, order, reverse, frames);
     std::thread::scope(|scope| {
         let deep = std::thread::Builder::new()
@@ -85,7 +94,7 @@ fn answers_here(
     file_order: &[FileId],
     reverse: bool,
     frames: Option<usize>,
-) -> Vec<Vec<Linked>> {
+) -> Answers {
     let resolver = Resolver::new(parsed);
     if let Some(frames) = frames {
         resolver.queries.set_max_frames(frames);
@@ -116,7 +125,14 @@ fn answers_here(
         }
         linked[id.index()] = Some(answers);
     }
-    linked.into_iter().map(Option::unwrap_or_default).collect()
+    let classes = all.iter().flat_map(|file| {
+        let defs = parsed.get(*file).facts().def_ids();
+        defs.map(|local| DefId { file: *file, local })
+    });
+    Answers {
+        linked: linked.into_iter().map(Option::unwrap_or_default).collect(),
+        unordered: classes.filter(|c| resolver.has_no_order(*c)).collect(),
+    }
 }
 
 impl<'a> LinkedFacts<'a> {
@@ -133,7 +149,7 @@ impl<'a> LinkedFacts<'a> {
         file_order: &[FileId],
         reverse_refs: bool,
     ) -> Self {
-        let linked = answers(&parsed, file_order, reverse_refs);
+        let Answers { linked, unordered } = answers(&parsed, file_order, reverse_refs);
         let mut losses = parsed.inventory().losses().to_vec();
         let broken = parsed.iter().filter(|f| f.facts().has_syntax_error());
         losses.extend(broken.map(|f| {
@@ -145,6 +161,7 @@ impl<'a> LinkedFacts<'a> {
         Self {
             parsed,
             linked,
+            unordered,
             losses,
         }
     }
@@ -284,6 +301,11 @@ impl<'a> LinkedFacts<'a> {
             summary: decl.summary,
             digests: decl.digests.as_ref(),
         })
+    }
+
+    /// The classes whose bases have no consistent order, in the order of the files.
+    pub fn unordered_classes(&self) -> impl Iterator<Item = Declaration<'_>> {
+        self.unordered.iter().filter_map(|id| self.declaration(*id))
     }
 
     /// The input that the facts do not cover: files that are not UTF-8, manifests that do not

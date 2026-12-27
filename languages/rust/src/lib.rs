@@ -5,10 +5,9 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use scippy_core::{
-    DeclKind, Descriptor, Engine, EngineLanguage, ExternalIdentity, Identity, LanguagePack,
-    Manifest, NativeAnalysis, NativeInput, NativeOutput, Package, PrepareError, PreparedPack,
-    ProjectFile, ProjectModel, ProjectRelativePath, Reach, RootMode, Scope, SymbolKind,
-    analyze_with_engine,
+    DeclKind, Descriptor, EngineLanguage, Identity, InputProblem, LanguagePack, Manifest,
+    OutsideIdentity, PackInput, PackOutput, Package, PrepareError, PreparedPack, ProjectFile,
+    ProjectModel, ProjectRelativePath, Reach, Scope, SymbolKind, analyze_with_engine,
 };
 use scippy_engine::{Claim, Grammar, Grammars, Pack, PackSource};
 
@@ -45,10 +44,7 @@ impl LanguagePack for RustPack {
     fn accepts(&self, path: &Path) -> bool {
         path.extension().is_some_and(|e| e == "rs")
     }
-    fn engine(&self) -> Option<Engine<'_>> {
-        Some(Engine::Native(self))
-    }
-    fn prepare(&self, _: &Path, _: RootMode) -> Result<Box<dyn PreparedPack>, PrepareError> {
+    fn prepare(&self, _: &Path) -> Result<Box<dyn PreparedPack>, PrepareError> {
         let pack = pack().map_err(|message| PrepareError {
             pack: self.id(),
             message: format!("the embedded pack does not load: {message}"),
@@ -57,23 +53,11 @@ impl LanguagePack for RustPack {
     }
 }
 
-impl NativeAnalysis for RustPack {
-    fn default_package(&self) -> Package {
-        Package {
-            manager: "cargo".into(),
-            name: "workspace".into(),
-            version: String::new(),
-        }
-    }
-    fn project_model(
-        &self,
-        _: &Path,
-        files: &[ProjectRelativePath],
-        _: &[Manifest],
-    ) -> Box<dyn ProjectModel> {
-        Box::new(Model {
-            files: files.iter().map(|f| module_path(f).to_owned()).collect(),
-        })
+fn cargo_package(name: &str) -> Package {
+    Package {
+        manager: "cargo".into(),
+        name: name.to_owned(),
+        version: String::new(),
     }
 }
 
@@ -129,6 +113,9 @@ fn descriptor(declaration: &Scope) -> Descriptor {
 }
 
 impl ProjectModel for Model {
+    fn package(&self) -> Package {
+        cargo_package("workspace")
+    }
     fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
         let descriptors = module_descriptors(path);
         let name = descriptors.last().and_then(|d| match d {
@@ -182,7 +169,18 @@ impl ProjectModel for Model {
 struct Prepared(Arc<Pack>);
 
 impl PreparedPack for Prepared {
-    fn analyze(&self, input: &NativeInput) -> NativeOutput {
+    fn project_model(
+        &self,
+        files: &[ProjectRelativePath],
+        _: &[Manifest],
+        _: &mut dyn FnMut(InputProblem),
+    ) -> Box<dyn ProjectModel> {
+        Box::new(Model {
+            files: files.iter().map(|f| module_path(f).to_owned()).collect(),
+        })
+    }
+
+    fn analyze(&self, input: &PackInput) -> PackOutput {
         analyze_with_engine(&self.0, self, input)
     }
 
@@ -197,22 +195,15 @@ impl PreparedPack for Prepared {
 }
 
 impl EngineLanguage for Prepared {
-    fn repair_syntax(&self, _: &str) -> Option<String> {
-        None
-    }
-    fn builtin_identity(&self, name: &str, kind: DeclKind) -> ExternalIdentity {
-        ExternalIdentity {
-            package: Package {
-                manager: "cargo".into(),
-                name: "std".into(),
-                version: String::new(),
-            },
+    fn builtin_identity(&self, name: &str, kind: DeclKind) -> OutsideIdentity {
+        OutsideIdentity {
+            package: cargo_package("std"),
             descriptors: vec![Descriptor::Term(name.to_owned())],
             kind: symbol_kind(kind),
             display_name: name.to_owned(),
         }
     }
-    fn outside_identity(&self, outside: &scippy_engine::Outside) -> ExternalIdentity {
+    fn outside_identity(&self, outside: &scippy_engine::Outside) -> OutsideIdentity {
         let mut descriptors: Vec<Descriptor> = outside
             .path()
             .iter()
@@ -225,16 +216,8 @@ impl EngineLanguage for Prepared {
         } else {
             SymbolKind::Module
         };
-        ExternalIdentity {
-            package: Package {
-                manager: "cargo".into(),
-                name: outside
-                    .path()
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "std".into()),
-                version: String::new(),
-            },
+        OutsideIdentity {
+            package: cargo_package(outside.path().first().map_or("std", String::as_str)),
             descriptors,
             kind,
             display_name: name,

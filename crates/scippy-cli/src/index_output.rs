@@ -76,7 +76,6 @@ pub fn envelope(run: &IndexRun, output: &Path, database: Option<&Path>) -> Value
                 "status": f.status.code(),
                 "reason": f.status.reason(),
                 "pack": f.pack,
-                "real_path": f.real_path,
                 "sha256": f.sha256,
             })
         })
@@ -99,9 +98,6 @@ pub fn envelope(run: &IndexRun, output: &Path, database: Option<&Path>) -> Value
             "identity": identity,
         })
     });
-    let m = &r.multi_target;
-    let b = &r.bounded_by_kind;
-    let w = &r.search_work;
     let mut value = json!({
         "output": {
             "scip": output.to_string_lossy(),
@@ -121,38 +117,9 @@ pub fn envelope(run: &IndexRun, output: &Path, database: Option<&Path>) -> Value
             "unresolved": r.references_unresolved,
             "ambiguous": r.references_ambiguous,
             "union": r.references_union,
-            "bounded": r.references_bounded,
-            "bounded_by_kind": {
-                "work": b.work,
-                "queue_length": b.queue_length,
-                "arena_cells": b.arena_cells,
-                "failed": b.failed,
-            },
-            "search_work": {
-                "searches": w.searches,
-                "work_total": w.work_total,
-                "work_max": w.work_max,
-                "queue_length_max": w.queue_length_max,
-                "arena_cells_max": w.arena_cells_max,
-            },
             "unresolved_reasons": r.unresolved_reasons,
-            "unjoined_end_kinds": r.unjoined_end_kinds,
-            "multi_target": {
-                "raw": m.raw,
-                "shadow_filtered": m.shadow_filtered,
-                "pack_refused": m.pack_refused,
-                "nearest_binding": m.nearest_binding,
-                "alias_collapsed": m.alias_collapsed,
-                "builtin_shadow": m.builtin_shadow,
-                "same_symbol": m.same_symbol,
-                "ambiguous": m.ambiguous,
-                "unresolved": m.unresolved,
-                "bounded": m.bounded,
-            },
         },
         "lost_files": lost,
-        "project_root_only": snapshot.run.root_mode.is_project_only(),
-        "roots_links_only": snapshot.run.root_mode.is_links_only(),
         "stale_files": r.stale_files,
         "diagnostics": r.diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
         "metalayer": metalayer,

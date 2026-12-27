@@ -7,7 +7,7 @@
     "items": {
       "items": {
         "type": "object",
-        "required": ["path", "target", "kind", "supports", "limited"],
+        "required": ["path", "target", "kind", "supports"],
         "properties": {
           "path": {"type": "string"},
           "target": {
@@ -32,8 +32,7 @@
             "type": "string",
             "examples": ["import", "use", "link", "embed"]
           },
-          "supports": {"type": "integer", "minimum": 0},
-          "limited": {"type": "integer", "minimum": 0}
+          "supports": {"type": "integer", "minimum": 0}
         }
       }
     }

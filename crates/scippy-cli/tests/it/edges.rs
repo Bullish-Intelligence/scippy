@@ -15,14 +15,13 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 
 fn publish(root: &Path, database: &Path) -> Facts {
-    let mut request = IndexRequest::new(root, root.parent().unwrap().join("index.scip"));
-    request.jobs = 2;
+    let request = IndexRequest::new(root, root.parent().unwrap().join("index.scip"));
     let snapshot = PreparedWorkspace::new(&request, &[&PythonScippyPack])
         .and_then(|workspace| analyze(&workspace))
         .unwrap();
     let mut store = FactsStore::open(database).unwrap();
     store
-        .publish(&snapshot.snapshot(), &PublishOptions::default())
+        .publish(snapshot.snapshot(), &PublishOptions::default())
         .unwrap();
     store.read().unwrap().unwrap()
 }

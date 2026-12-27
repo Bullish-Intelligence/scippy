@@ -24,20 +24,12 @@
       "items": {
         "type": "object",
         "required": [
-          "path", "root", "real_path", "pack", "language", "status", "sha256", "size", "stale"
+          "path", "pack", "language", "status", "sha256", "size", "stale"
         ],
         "properties": {
           "path": {
             "type": "string",
-            "description": "The path from the project root. A file of an extra root has the root name as its first folder."
-          },
-          "root": {
-            "type": "string",
-            "description": "The name of the root that holds the file: the longest shard of root_set that is a folder prefix of path. It is the empty string for a file of the project root."
-          },
-          "real_path": {
-            "type": ["string", "null"],
-            "description": "Where the run read a file that lies outside the project root."
+            "description": "The path from the project root."
           },
           "pack": {"type": ["string", "null"]},
           "language": {"type": ["string", "null"]},
@@ -95,7 +87,7 @@
       "description": "Every reference, sorted by file and span.",
       "items": {
         "type": "object",
-        "required": ["file", "span", "kind", "outcome", "target", "candidates", "ambiguity", "unordered", "reason", "limited"],
+        "required": ["file", "span", "kind", "outcome", "target", "candidates", "ambiguity", "unordered", "reason"],
         "properties": {
           "file": {"type": "string"},
           "span": {"$ref": "#/$defs/span"},
@@ -105,7 +97,7 @@
           },
           "outcome": {
             "type": "string",
-            "examples": ["resolved", "ambiguous", "unresolved", "bounded"]
+            "examples": ["resolved", "ambiguous", "unresolved"]
           },
           "target": {
             "type": ["string", "null"],
@@ -127,12 +119,7 @@
           },
           "reason": {
             "type": ["string", "null"],
-            "description": "The reason of an unresolved or bounded reference."
-          },
-          "limited": {
-            "type": ["string", "null"],
-            "examples": ["work", "queue-length", "arena-cells", "failed"],
-            "description": "The stable name of the bound that stopped the search of a resolved reference. It is null when the search had no limit, and for every other outcome."
+            "description": "The reason of an unresolved reference."
           }
         }
       }

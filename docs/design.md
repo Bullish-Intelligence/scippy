@@ -327,7 +327,7 @@ identity binding are each a pure projection of it.
 
 ```rust
 pub struct Snapshot {
-    pub run: RunInfo,                 // tool version, project root, options, roots, support files
+    pub run: RunInfo,                 // tool version, project root, options, manifests
     pub files: Vec<FileFacts>,        // one per accepted file, lost ones included
     pub entities: Vec<Entity>,
     pub outside: Vec<OutsideEntity>,  // builtins, external modules, tags
@@ -371,20 +371,19 @@ pub struct Reference {
     pub outcome: Outcome<Target>,
 }
 pub enum Outcome<T> {
-    Resolved { target: T, limit: Option<KeptBound> },
+    Resolved { target: T },
     Ambiguous { candidates: Candidates<T>, kind: AmbiguityKind, unordered: bool },
     Unresolved { reason: String },
-    Bounded { bound: Bound },
 }
 pub enum Target { Entity(EntityId), Outside(OutsideId) }
 
 pub struct Edge {
-    pub kind: EdgeKind,               // Alias | Embed | Import | Inheritance | Link | Override
+    pub kind: EdgeKind,               // Embed | Import | Inheritance | Link | Override
     pub file: FileIx,
     pub span: Option<Span>,
     pub from: Option<Target>,         // none for an edge of the file itself
     pub to: Outcome<Target>,          // a link may be missing or ambiguous
-    pub link: Option<Link>,           // link kind, label, state, anchor
+    pub link: Option<Link>,           // link kind, label, state
 }
 pub struct Code(Arc<str>);            // a stable text that a pack supplies
 ```
@@ -393,7 +392,7 @@ Rules:
 
 - A reference carries an entity id from the kernel to every projection. Nothing
   is flattened to a span and joined back.
-- Closed, language-neutral: spans, paths, roles, the three outcomes, base kinds,
+- Closed, language-neutral: spans, paths, usages, the three outcomes, base kinds,
   loss reasons, the edge kinds.
 - Open, supplied by a pack: unresolved reasons, kind labels, family, link kinds
   and states.
@@ -441,10 +440,10 @@ The tiers are a table of specifications (`identity/rebind/tiers.rs`).
 
 ### SCIP
 
-SCIP is an export at the edge, in its own optional crate. There is one encoder. It
-still encodes the analysis result and not the fact set. The symbol string is
-derived there from the entity key and the pack's `[symbols]` table. No other
-crate sees SCIP text or depends on protobuf.
+SCIP is an export at the edge, in its own crate. There is one encoder, and it reads
+the fact set and the texts of the files. It also makes the symbol string of an
+entity, from the package and the descriptors that the pack gives. No other crate
+depends on protobuf.
 
 The same edge can later import: where a precise indexer already emits SCIP for a
 language, its output can become a fact set, and identity and annotations work on
@@ -458,8 +457,8 @@ top. This is an open door, not a plan.
 - One configuration model, resolved once, each value remembering its source:
   explicit options, then `SCIPPY_*` environment, then a per-project
   `scippy.toml`, then a pack's suggestion, then defaults.
-- The request holds roots, limits, a package override and a job count. It holds
-  no cache or thread knobs of a former resolver.
+- The request holds the root, limits and a package override. It holds no cache or
+  thread knobs.
 
 ## 7. Crates
 

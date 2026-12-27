@@ -125,7 +125,6 @@ impl From<ScippyError> for CliError {
     fn from(error: ScippyError) -> Self {
         let kind = match error {
             ScippyError::Io { .. } => "io",
-            ScippyError::InvalidRequest(_) => "invalid-request",
             ScippyError::Prepare(_) => "prepare",
             _ => "index",
         };
@@ -267,7 +266,6 @@ fn read(
             "root_set": {
                 "key": sha256_hex(run.project_root.as_bytes()),
                 "project_root": run.project_root,
-                "shards": run.shards,
             },
             "input_complete": snapshot.input_complete(),
             "analysis_exact": snapshot.analysis_exact(),

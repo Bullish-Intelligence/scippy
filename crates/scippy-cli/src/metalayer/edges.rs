@@ -47,12 +47,6 @@ pub(super) fn item(facts: &Facts, edge: &Edge) -> Value {
         "source": edge.from.map(symbol).map(symbol_value),
         "target": target.map(symbol_value),
         "target_path": target.filter(|_| site).and_then(|t| t.defined_in),
-        "anchor": link.anchor.map(symbol).map(|anchor| json!({
-            "symbol": anchor.symbol,
-            "file": anchor.file,
-            "kind": anchor.kind,
-            "display_name": anchor.name,
-        })),
         "link_kind": link.kind,
         "label": link.label,
         "state": link.state,

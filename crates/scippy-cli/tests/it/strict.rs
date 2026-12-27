@@ -226,19 +226,6 @@ fn strict_and_strict_scope_are_a_usage_error() {
 }
 
 #[test]
-fn the_two_root_flags_are_a_usage_error() {
-    let (dir, root) = lossy_project();
-    let output = scippy_index(&[
-        root.to_str().unwrap(),
-        "--project-root-only",
-        "--roots-links-only",
-        "-o",
-        dir.path().join("a.scip").to_str().unwrap(),
-    ]);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-}
-
-#[test]
 fn a_refused_selection_json_error_carries_the_losses() {
     let (dir, root) = lossy_project();
     let db = dir.path().join("layer.sqlite");
@@ -424,36 +411,4 @@ fn a_refused_run_writes_no_trace_file_and_a_passing_run_writes_it() {
     assert_eq!(index(false), Some(3));
     assert!(!fs::read_to_string(&trace).unwrap().is_empty());
     assert!(output.exists());
-}
-
-/// No pack has extra roots now, so the two root flags change no file. The run still records them.
-#[test]
-fn the_envelope_and_the_revision_record_the_root_flags() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("project");
-    write(&root, "a.py", "x = 1\n");
-    let db = dir.path().join("layer.sqlite");
-    let scip = dir.path().join("index.scip");
-    for (flag, project_only, links_only) in [
-        (Some("--project-root-only"), true, false),
-        (None, false, false),
-        (Some("--roots-links-only"), false, true),
-    ] {
-        let mut args = vec![root.to_str().unwrap(), "--json", "-o"];
-        args.extend([scip.to_str().unwrap(), "--metalayer", db.to_str().unwrap()]);
-        args.extend(flag);
-        let output = scippy_index(&args);
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        let run: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let shown = common::scippy()
-            .args(["metalayer", "show", "--json", "--db"])
-            .arg(&db)
-            .output()
-            .unwrap();
-        let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
-        for value in [&run["value"], &shown["value"]] {
-            assert_eq!(value["project_root_only"], project_only, "{flag:?}");
-            assert_eq!(value["roots_links_only"], links_only, "{flag:?}");
-        }
-    }
 }

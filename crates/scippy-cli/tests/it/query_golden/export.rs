@@ -383,15 +383,6 @@ fn a_block_has_its_anchor_span_and_lies_inside_its_section() {
 }
 
 #[test]
-fn files_name_their_root() {
-    let (value, _) = export();
-    for file in value["files"].as_array().unwrap() {
-        // The fixture has no extra root, so every file belongs to the project root.
-        assert_eq!(file["root"], "", "{file}");
-    }
-}
-
-#[test]
 fn the_export_reads_no_source_text() {
     let (_, stdout) = export();
     assert!(

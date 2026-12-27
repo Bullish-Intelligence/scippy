@@ -16,13 +16,8 @@ test-support = []
 scippy-model = { path = "../scippy-model" }
 scippy-scip = { path = "../scippy-scip" }
 scippy-engine = { path = "../scippy-engine" }
-tree-sitter.workspace = true
-streaming-iterator = "0.1"
-protobuf.workspace = true
-scip.workspace = true
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json.workspace = true
 
 [dev-dependencies]
+protobuf.workspace = true
+scip.workspace = true
 tempfile.workspace = true
-tree-sitter-python.workspace = true

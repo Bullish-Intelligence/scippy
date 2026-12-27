@@ -41,11 +41,10 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["kind", "supports", "limited"],
+        "required": ["kind", "supports"],
         "properties": {
           "kind": {"type": "string", "examples": ["import", "use", "link", "embed"]},
-          "supports": {"type": "integer", "minimum": 0},
-          "limited": {"type": "integer", "minimum": 0}
+          "supports": {"type": "integer", "minimum": 0}
         }
       }
     },
@@ -53,11 +52,10 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["kind", "span", "limited", "line", "column", "reference"],
+        "required": ["kind", "span", "line", "column", "reference"],
         "properties": {
           "kind": {"type": "string", "examples": ["import", "use", "link", "embed"]},
           "span": {"$ref": "../metalayer-v1.schema.json#/$defs/span"},
-          "limited": {"type": ["string", "null"], "examples": ["work", "queue-length", "arena-cells", "failed"]},
           "line": {"type": ["integer", "null"], "minimum": 1},
           "column": {"type": ["integer", "null"], "minimum": 1},
           "reference": {
@@ -86,12 +84,11 @@
   "$defs": {
     "reference": {
       "type": "object",
-      "required": ["kind", "outcome", "reason", "limited", "ambiguity", "unordered", "candidates"],
+      "required": ["kind", "outcome", "reason", "ambiguity", "unordered", "candidates"],
       "properties": {
         "kind": {"type": ["string", "null"], "examples": ["plain", "member", "keyword"]},
-        "outcome": {"type": "string", "examples": ["resolved", "ambiguous", "unresolved", "bounded"]},
+        "outcome": {"type": "string", "examples": ["resolved", "ambiguous", "unresolved"]},
         "reason": {"type": ["string", "null"]},
-        "limited": {"type": ["string", "null"], "examples": ["work", "queue-length", "arena-cells", "failed"]},
         "ambiguity": {"type": ["string", "null"], "examples": ["competing", "union"]},
         "unordered": {
           "type": ["boolean", "null"],

@@ -8,6 +8,6 @@
   "ok": false,
   "error": {
     "kind": "schema-mismatch",
-    "message": "the facts database <tmp>/scratch/newer-version.sqlite has format version 99, but this build reads version 18; run `scippy index` to rebuild it"
+    "message": "the facts database <tmp>/scratch/newer-version.sqlite has format version 99, but this build reads version 19; run `scippy index` to rebuild it"
   }
 }

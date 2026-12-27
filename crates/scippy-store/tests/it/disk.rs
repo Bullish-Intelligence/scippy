@@ -40,15 +40,6 @@ impl Disk {
         std::fs::create_dir(self.root().join(path)).unwrap();
     }
 
-    /// The facts of a file that lies outside the root and has a virtual path.
-    fn far(&self) -> FileFacts {
-        let real = self.dir.path().join("far.py");
-        std::fs::write(&real, TEXT).unwrap();
-        let mut file = indexed("virtual/far.py", TEXT);
-        file.real_path = Some(real.to_string_lossy().into_owned());
-        file
-    }
-
     fn state(&self, file: &FileFacts) -> FileState {
         file_state(&self.root(), file).unwrap()
     }
@@ -65,7 +56,6 @@ fn a() -> FileFacts {
 fn input(path: &str, sha256: Option<String>) -> AnalysisInput {
     AnalysisInput {
         path: path.into(),
-        real_path: None,
         sha256,
     }
 }
@@ -107,17 +97,6 @@ fn a_file_without_a_hash_is_unchecked_and_its_source_is_not_verified() {
     disk.remove("a.py");
     assert_eq!(disk.state(&lost), FileState::Unchecked);
     assert_eq!(disk.source(&lost), Source::Missing);
-}
-
-#[test]
-fn a_file_outside_the_root_is_read_at_its_real_path() {
-    let disk = Disk::new();
-    let far = disk.far();
-    assert_eq!(disk.state(&far), FileState::Ok);
-    assert_eq!(disk.source(&far), Source::Verified(TEXT.into()));
-    std::fs::remove_file(far.real_path.as_ref().unwrap()).unwrap();
-    assert_eq!(disk.state(&far), FileState::Missing);
-    assert_eq!(disk.source(&far), Source::Missing);
 }
 
 #[test]
@@ -198,13 +177,4 @@ fn a_support_file_that_appears_after_the_run_is_a_change() {
     std::fs::remove_dir(disk.root().join("tsconfig.json")).unwrap();
     disk.write("tsconfig.json", "{}");
     assert_eq!(state(), FileState::Changed);
-}
-
-#[test]
-fn a_support_file_outside_the_root_is_read_at_its_real_path() {
-    let disk = Disk::new();
-    let far = disk.far();
-    let mut stored = input("virtual/far.py", far.sha256.clone());
-    stored.real_path = far.real_path.clone();
-    assert_eq!(input_state(&disk.root(), &stored).unwrap(), FileState::Ok);
 }

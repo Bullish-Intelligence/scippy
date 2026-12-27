@@ -142,11 +142,10 @@
         },
         "root_set": {
           "type": "object",
-          "required": ["key", "project_root", "shards"],
+          "required": ["key", "project_root"],
           "properties": {
             "key": {"type": "string"},
-            "project_root": {"type": "string"},
-            "shards": {"type": "array", "items": {"type": "string"}}
+            "project_root": {"type": "string"}
           }
         },
         "input_complete": {"type": "boolean"},

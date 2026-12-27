@@ -3,7 +3,7 @@
 use std::fmt::Write;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use scippy_model::{AnalysisInput, FileFacts, sha256_hex};
 use sha2::{Digest, Sha256};
@@ -47,11 +47,6 @@ fn is_missing(error: &io::Error) -> bool {
         error.kind(),
         ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::IsADirectory
     )
-}
-
-/// Where a run read a file: below the project root, or at the path that it recorded.
-fn place(root: &Path, path: &str, real_path: Option<&str>) -> PathBuf {
-    real_path.map_or_else(|| root.join(path), PathBuf::from)
 }
 
 /// Compare the file at `path` with a stored size and a stored SHA-256.
@@ -100,14 +95,14 @@ pub fn file_state(root: &Path, file: &FileFacts) -> Result<FileState, StoreError
     let Some(sha256) = file.sha256.as_deref() else {
         return Ok(FileState::Unchecked);
     };
-    let path = place(root, file.path.as_str(), file.real_path.as_deref());
+    let path = root.join(file.path.as_str());
     compare_file(&path, file.size, sha256)
 }
 
 /// Compare a support file with the disk. A file that did not exist at the start of the run
 /// is `Ok` while it is still absent, and `Changed` once it exists.
 pub fn input_state(root: &Path, input: &AnalysisInput) -> Result<FileState, StoreError> {
-    let path = place(root, &input.path, input.real_path.as_deref());
+    let path = root.join(&input.path);
     match input.sha256.as_deref() {
         Some(sha256) => compare_file(&path, None, sha256),
         None if path.is_file() => Ok(FileState::Changed),
@@ -118,7 +113,7 @@ pub fn input_state(root: &Path, input: &AnalysisInput) -> Result<FileState, Stor
 /// Read the text of a file again, and check it against the stored hash. A file without a
 /// stored hash counts as changed: nothing tells that the text is the one of the facts.
 pub fn source(root: &Path, file: &FileFacts) -> Result<Source, StoreError> {
-    let path = place(root, file.path.as_str(), file.real_path.as_deref());
+    let path = root.join(file.path.as_str());
     match std::fs::read(&path) {
         Ok(bytes) if file.sha256.as_deref() == Some(&sha256_hex(&bytes)) => {
             Ok(String::from_utf8(bytes).map_or(Source::Changed, Source::Verified))

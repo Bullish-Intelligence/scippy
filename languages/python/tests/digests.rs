@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use scippy_core::{AnalysisSymbol, DeclRecord, IndexRequest, PreparedWorkspace, analyze};
+use scippy_core::{Digests, IndexRequest, PreparedWorkspace, analyze};
+use scippy_model::{Declaration, Entity};
 use scippy_python::PythonScippyPack;
 
 const BASE: &str = "\
@@ -21,39 +22,45 @@ def top(a, b):
 x = 1
 ";
 
-/// Index one file. Return its symbols by display name.
-fn symbols(source: &str) -> BTreeMap<String, AnalysisSymbol> {
+/// Index one file. Return its entities by name.
+fn entities(source: &str) -> BTreeMap<String, Entity> {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("project");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("m.py"), source).unwrap();
     let request = IndexRequest::new(&root, scratch.path().join("index.scip"));
-    let snapshot = PreparedWorkspace::new(&request, &[&PythonScippyPack])
+    let result = PreparedWorkspace::new(&request, &[&PythonScippyPack])
         .and_then(|workspace| analyze(&workspace))
         .unwrap();
-    snapshot.documents()[0]
-        .symbols
-        .iter()
-        .map(|s| (s.display_name.clone(), s.clone()))
-        .collect()
+    let entities = result.snapshot().entities.iter();
+    entities.map(|e| (e.name.clone(), e.clone())).collect()
 }
 
-fn decl(source: &str, name: &str) -> DeclRecord {
-    symbols(source)
-        .remove(name)
-        .and_then(|s| s.decl)
-        .unwrap_or_else(|| panic!("`{name}` has no decl record"))
+/// The record of a declaration that has one, and its digests.
+fn decl(source: &str, name: &str) -> (Declaration, Option<Digests>) {
+    let entity = entities(source).remove(name);
+    let entity = entity.unwrap_or_else(|| panic!("no `{name}`"));
+    let record = entity.declaration;
+    (
+        record.unwrap_or_else(|| panic!("`{name}` has no record")),
+        entity.digests,
+    )
+}
+
+fn digests(source: &str, name: &str) -> Digests {
+    decl(source, name).1.expect("digests")
 }
 
 #[test]
 fn a_function_has_both_digests_and_a_count() {
-    let top = decl(BASE, "top");
-    assert_eq!(top.sig_digest.as_ref().unwrap().len(), 32);
-    assert_eq!(top.body_digest.as_ref().unwrap().len(), 32);
-    assert_ne!(top.sig_digest, top.body_digest);
+    let (record, top) = decl(BASE, "top");
+    let top = top.unwrap();
+    assert_eq!(top.signature.as_ref().unwrap().len(), 32);
+    assert_eq!(top.body.as_ref().unwrap().len(), 32);
+    assert_ne!(top.signature, top.body);
     assert!(top.body_tokens.unwrap() >= 5);
-    assert!(top.container.is_empty());
-    assert_eq!(top.parent, None);
+    assert!(record.container.is_empty());
+    assert_eq!(record.parent, None);
 }
 
 #[test]
@@ -85,33 +92,33 @@ x = 1
 }
 
 #[test]
-fn a_body_edit_changes_only_the_body_digest() {
+fn a_body_edit_changes_only_the_body() {
     let edited = BASE.replace("return a + b", "return a - b");
-    let (a, b) = (decl(BASE, "top"), decl(&edited, "top"));
-    assert_eq!(a.sig_digest, b.sig_digest);
-    assert_ne!(a.body_digest, b.body_digest);
+    let (a, b) = (digests(BASE, "top"), digests(&edited, "top"));
+    assert_eq!(a.signature, b.signature);
+    assert_ne!(a.body, b.body);
     assert_eq!(a.body_tokens, b.body_tokens);
     // The class holds the edit in its body only when it holds the function.
     let edited = BASE.replace("return total", "return total + 1");
-    let (a, b) = (decl(BASE, "put"), decl(&edited, "put"));
-    assert_eq!(a.sig_digest, b.sig_digest);
-    assert_ne!(a.body_digest, b.body_digest);
-    let (a, b) = (decl(BASE, "Box"), decl(&edited, "Box"));
-    assert_eq!(a.sig_digest, b.sig_digest);
-    assert_ne!(a.body_digest, b.body_digest);
+    let (a, b) = (digests(BASE, "put"), digests(&edited, "put"));
+    assert_eq!(a.signature, b.signature);
+    assert_ne!(a.body, b.body);
+    let (a, b) = (digests(BASE, "Box"), digests(&edited, "Box"));
+    assert_eq!(a.signature, b.signature);
+    assert_ne!(a.body, b.body);
 }
 
 #[test]
 fn a_parameter_change_changes_only_the_signature_digest() {
     let edited = BASE.replace("def top(a, b)", "def top(a, b, c)");
-    let (a, b) = (decl(BASE, "top"), decl(&edited, "top"));
-    assert_ne!(a.sig_digest, b.sig_digest);
-    assert_eq!(a.body_digest, b.body_digest);
+    let (a, b) = (digests(BASE, "top"), digests(&edited, "top"));
+    assert_ne!(a.signature, b.signature);
+    assert_eq!(a.body, b.body);
     assert_eq!(a.body_tokens, b.body_tokens);
     let edited = BASE.replace("count=1", "count=2");
-    let (a, b) = (decl(BASE, "put"), decl(&edited, "put"));
-    assert_ne!(a.sig_digest, b.sig_digest);
-    assert_eq!(a.body_digest, b.body_digest);
+    let (a, b) = (digests(BASE, "put"), digests(&edited, "put"));
+    assert_ne!(a.signature, b.signature);
+    assert_eq!(a.body, b.body);
 }
 
 #[test]
@@ -131,32 +138,28 @@ fn a_decorator_is_outside_the_extent() {
 
 #[test]
 fn a_variable_has_a_record_without_digests() {
-    let x = decl(BASE, "x");
-    assert!(x.container.is_empty());
-    assert_eq!(
-        (x.sig_digest, x.body_digest, x.body_tokens),
-        (None, None, None)
-    );
+    let (record, digests) = decl(BASE, "x");
+    assert!(record.container.is_empty());
+    assert_eq!(digests, None);
 }
 
 #[test]
 fn a_method_and_its_parameter_carry_the_container_and_the_parent() {
-    let all = symbols(BASE);
-    let put = all["put"].decl.as_ref().unwrap();
+    let all = entities(BASE);
+    let put = all["put"].declaration.as_ref().unwrap();
     assert_eq!(put.container, ["Box"]);
-    let item = all["item"].decl.as_ref().unwrap();
+    let item = all["item"].declaration.as_ref().unwrap();
     assert_eq!(item.container, ["Box", "put"]);
     assert_eq!(item.parent.as_deref(), Some(all["put"].symbol.as_str()));
-    assert_eq!(item.sig_digest, None);
-    assert_eq!(item.body_digest, None);
+    assert_eq!(all["item"].digests, None);
     // A local variable has no record.
-    assert!(all["total"].decl.is_none());
+    assert!(all["total"].declaration.is_none());
 }
 
 #[test]
 fn a_parameter_of_a_nested_function_has_no_record() {
-    let all = symbols("def outer():\n    def inner(p):\n        return p\n    return inner\n");
-    assert!(all["outer"].decl.is_some());
-    assert!(all["inner"].decl.is_none());
-    assert!(all["p"].decl.is_none());
+    let all = entities("def outer():\n    def inner(p):\n        return p\n    return inner\n");
+    assert!(all["outer"].declaration.is_some());
+    assert!(all["inner"].declaration.is_none());
+    assert!(all["p"].declaration.is_none());
 }

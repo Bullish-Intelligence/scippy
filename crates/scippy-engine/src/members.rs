@@ -83,15 +83,14 @@ impl Resolver<'_> {
                         return Lookup::Found(own);
                     }
                 }
-                Ancestor::Outside(text) if !self.adds_no_members(text) => return Lookup::Poison,
-                Ancestor::Outside(_) => {}
+                Ancestor::Outside(_) => return Lookup::Poison,
             }
         }
         Lookup::Missing
     }
 
     /// A base outside the project is known to add no members that matter.
-    fn adds_no_members(&self, text: &str) -> bool {
+    pub(crate) fn adds_no_members(&self, text: &str) -> bool {
         let last = text.rsplit('.').next().unwrap_or("");
         self.pack.types.ignore_bases.iter().any(|b| b == last)
     }

@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<root>",
-    "shards": []
+    "project_root": "<root>"
   },
   "input_complete": false,
   "analysis_exact": true,
@@ -36,8 +35,7 @@
           "defined_in": "pkg/__init__.py"
         },
         "kind": "import",
-        "supports": 4,
-        "limited": 0
+        "supports": 4
       },
       {
         "path": "pkg/child.py",
@@ -50,8 +48,7 @@
           "defined_in": "pkg/café.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -64,8 +61,7 @@
           "defined_in": "pkg/café.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -78,8 +74,7 @@
           "defined_in": "pkg/café.py"
         },
         "kind": "use",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -92,8 +87,7 @@
           "defined_in": "pkg/base.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -106,8 +100,7 @@
           "defined_in": "pkg/base.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -120,8 +113,7 @@
           "defined_in": "pkg/base.py"
         },
         "kind": "use",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -134,8 +126,7 @@
           "defined_in": "pkg/left.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -148,8 +139,7 @@
           "defined_in": "pkg/left.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -162,8 +152,7 @@
           "defined_in": "pkg/right.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -176,8 +165,7 @@
           "defined_in": "pkg/right.py"
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -190,8 +178,7 @@
           "defined_in": null
         },
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -204,8 +191,7 @@
           "defined_in": null
         },
         "kind": "use",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       },
       {
         "path": "pkg/child.py",
@@ -218,8 +204,7 @@
           "defined_in": null
         },
         "kind": "use",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       }
     ],
     "total": 14,

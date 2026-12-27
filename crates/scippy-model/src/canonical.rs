@@ -17,7 +17,6 @@ use crate::kind::{DeclKind, ReferenceKind};
 use crate::loss::{InputLoss, LossReason, input_complete};
 use crate::path::ProjectRelativePath;
 use crate::records::{AmbiguityKind, AnalysisDiagnostic, AnalysisInput, Outcome, OutlineRecord};
-use crate::root::RootMode;
 
 /// A stable text supplied by a pack or by the kernel's closed vocabulary.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -94,22 +93,19 @@ impl Span {
     }
 }
 
-/// The stable origin of the entities of one unit: the pack and the unit root (or package).
+/// The stable origin of the entities of one unit: the pack and the package.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EntityOriginKey {
     /// The pack that produced the file.
     pub pack: Code,
-    /// The root or unit that holds the file, relative to the project root. Another root is a
-    /// distinct origin, even when two roots hold the same relative path.
-    pub root: String,
     /// The package manager, name and version of the symbols, when the pack supplies one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package: Option<PackageKey>,
+    pub package: Option<Package>,
 }
 
 /// The package part of a key. It is also the package part of a SCIP symbol.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct PackageKey {
+pub struct Package {
     pub manager: String,
     pub name: String,
     pub version: String,
@@ -186,26 +182,6 @@ impl Kind {
     pub fn with_label(mut self, label: impl Into<Code>) -> Self {
         self.label = Some(label.into());
         self
-    }
-
-    pub fn from_decl(kind: DeclKind) -> Self {
-        let base = match kind {
-            DeclKind::Class | DeclKind::Interface | DeclKind::Enum => BaseKind::Class,
-            DeclKind::Function => BaseKind::Function,
-            DeclKind::Variable => BaseKind::Variable,
-            DeclKind::Parameter => BaseKind::Parameter,
-            DeclKind::Field => BaseKind::Field,
-            DeclKind::TypeAlias | DeclKind::TypeParameter => BaseKind::Type,
-            DeclKind::Namespace => BaseKind::Type,
-            DeclKind::Module => BaseKind::Module,
-            DeclKind::Section => BaseKind::Section,
-            DeclKind::Anchor => BaseKind::Anchor,
-            DeclKind::Alias => BaseKind::Alias,
-        };
-        Self {
-            base,
-            label: Some(kind.code().into()),
-        }
     }
 }
 
@@ -349,7 +325,6 @@ pub struct Reference {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeKind {
-    Alias,
     Embed,
     Import,
     Inheritance,
@@ -358,8 +333,7 @@ pub enum EdgeKind {
 }
 
 impl EdgeKind {
-    pub const ALL: [Self; 6] = [
-        Self::Alias,
+    pub const ALL: [Self; 5] = [
         Self::Embed,
         Self::Import,
         Self::Inheritance,
@@ -370,7 +344,6 @@ impl EdgeKind {
     /// The stable text.
     pub fn code(self) -> &'static str {
         match self {
-            Self::Alias => "alias",
             Self::Embed => "embed",
             Self::Import => "import",
             Self::Inheritance => "inheritance",
@@ -393,15 +366,12 @@ pub struct Link {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// `resolved`, `missing`, `ambiguous`, or `skipped-target`.
+    /// `resolved`, `missing`, or `ambiguous`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
-    /// `resolved`, `missing`, or `none`.
+    /// The state of the place in the file that the link names: a state, or `none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_state: Option<String>,
-    /// The heading or the block that the link names, when it resolves.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anchor: Option<Target>,
 }
 
 /// A typed edge from a file, or from an entity in it.
@@ -458,9 +428,6 @@ pub struct FileFacts {
     /// The language of the file, when a pack set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// The path that the run read, when the file lies outside the project root.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub real_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -485,12 +452,6 @@ pub struct RunInfo {
     /// The settings of the run that change the analysis, as text with a fixed order.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub options: String,
-    /// Which roots the run read.
-    #[serde(default)]
-    pub root_mode: RootMode,
-    /// The virtual folders of the extra roots, sorted. The project root is not in the list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub shards: Vec<String>,
     /// The support files that the run read, such as `pyproject.toml`, sorted by path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<AnalysisInput>,
@@ -513,19 +474,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// False when the run lost input. A shadowed file and a stopped search do not change it.
+    /// False when the run lost input. A shadowed file does not change it.
     pub fn input_complete(&self) -> bool {
         input_complete(&self.losses)
     }
 
-    /// False when a reference search stopped at a limit, or when a reference needs the order of
-    /// a class that has none.
+    /// False when a reference needs the order of a class that has none.
     pub fn analysis_exact(&self) -> bool {
         !self
             .files
             .iter()
             .flat_map(|file| &file.references)
-            .any(|r| r.outcome.is_inexact() || r.outcome.is_unordered())
+            .any(|r| r.outcome.is_unordered())
     }
 
     /// Put the facts in their canonical order. The order depends only on the values, never on
@@ -593,9 +553,6 @@ impl Snapshot {
             edge.file = file(edge.file);
             edge.from = edge.from.map(|target| remap.target(target));
             remap.outcome(&mut edge.to);
-            if let Some(link) = &mut edge.link {
-                link.anchor = link.anchor.map(|target| remap.target(target));
-            }
         }
         self.edges.sort_by(|a, b| {
             (a.file, a.span, a.kind, a.from)
@@ -671,10 +628,9 @@ impl Remap {
 fn outcome_order(a: &Outcome<Target>, b: &Outcome<Target>) -> std::cmp::Ordering {
     fn parts(o: &Outcome<Target>) -> (&str, &[Target], Option<Target>, &str, bool, bool) {
         let (text, union) = match o {
-            Outcome::Resolved { limit, .. } => (limit.map_or("", |l| l.code()), false),
+            Outcome::Resolved { .. } => ("", false),
             Outcome::Ambiguous { kind, .. } => ("", *kind == AmbiguityKind::Union),
             Outcome::Unresolved { reason } => (reason.as_str(), false),
-            Outcome::Bounded { bound } => (bound.code(), false),
         };
         (
             o.code(),
@@ -696,7 +652,6 @@ mod tests {
         EntityKey {
             origin: EntityOriginKey {
                 pack: "python".into(),
-                root: "".into(),
                 package: None,
             },
             parents: parents.iter().map(|p| KeyPart::new("type", *p)).collect(),
@@ -839,7 +794,6 @@ mod tests {
             status,
             pack: None,
             language: None,
-            real_path: None,
             sha256: None,
             size: None,
             stale: false,
@@ -955,7 +909,7 @@ mod tests {
                 from: None,
                 to: Outcome::resolved(Target::Entity(ex(2))),
                 link: Some(Link {
-                    anchor: Some(Target::Entity(ex(3))),
+                    label: Some("l".into()),
                     ..Link::default()
                 }),
             },
@@ -1020,7 +974,6 @@ mod tests {
                 names.join(" or ")
             }
             Outcome::Unresolved { reason } => reason.clone(),
-            Outcome::Bounded { bound } => bound.code().to_owned(),
         };
         let mut out = Vec::new();
         for e in &s.entities {
@@ -1059,7 +1012,7 @@ mod tests {
                 e.span,
                 e.from.as_ref().map(target),
                 outcome(&e.to),
-                e.link.as_ref().map(|l| l.anchor.as_ref().map(target)),
+                e.link.as_ref().map(|l| &l.label),
             ));
         }
         out.sort();

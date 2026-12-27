@@ -247,7 +247,6 @@ mod tests {
                     status: FileStatus::Lost(*reason),
                     pack: None,
                     language: None,
-                    real_path: None,
                     sha256: None,
                     size: None,
                     stale: false,
@@ -362,8 +361,8 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_inside_a_lost_root_overlaps_it() {
-        let loss = [InputLoss::at_text("repo", LossReason::RootUnavailable)];
+    fn a_selection_inside_a_lost_folder_overlaps_it() {
+        let loss = [InputLoss::at_text("repo", LossReason::UnreadableDirectory)];
         for inside in ["repo", "repo/src", "repo/src/a.py"] {
             assert!(!check(inside, &loss).complete(), "{inside}");
         }

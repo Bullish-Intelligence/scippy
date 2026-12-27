@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<root>",
-    "shards": []
+    "project_root": "<root>"
   },
   "input_complete": false,
   "analysis_exact": true,
@@ -38,7 +37,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -58,7 +56,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -78,7 +75,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -98,7 +94,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -118,7 +113,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -138,7 +132,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -158,7 +151,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -178,7 +170,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -198,7 +189,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -218,7 +208,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -238,7 +227,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -258,7 +246,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,
@@ -278,7 +265,6 @@
           "file": null
         },
         "target_path": null,
-        "anchor": null,
         "link_kind": null,
         "label": null,
         "state": null,

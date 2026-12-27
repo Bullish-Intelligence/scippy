@@ -1,246 +1,93 @@
-//! The emitter: turn documents, occurrences, and symbol facts into SCIP bytes.
+//! The encoder: turn the facts of a run into SCIP bytes.
 //!
-//! The model below is the input of the emitter. A later binding stage fills it.
-//! The emitter checks the model, sorts it, and writes it in a fixed order.
-//! The same facts in any order give the same bytes.
+//! The encoder reads the [`Snapshot`] and the text of each document. It writes everything in a
+//! fixed order, so the same facts give the same bytes.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
 
 use protobuf::Message;
 use scip::types::{
-    Document as ScipDocument, Index, Metadata, MultiLineRange, Occurrence as ScipOccurrence,
-    PositionEncoding, ProtocolVersion, Relationship, SingleLineRange, SymbolInformation,
-    SymbolRole, TextEncoding, ToolInfo, occurrence::Typed_range, symbol_information::Kind,
+    Document, Index, Metadata, MultiLineRange, Occurrence, PositionEncoding, ProtocolVersion,
+    Relationship, SingleLineRange, SymbolInformation, SymbolRole, TextEncoding, ToolInfo,
+    occurrence::Typed_range, symbol_information::Kind as ScipKind,
 };
 
 use scippy_model::{
-    AnalysisSite, DeclRecord, LineIndex, ProjectRelativePath, Range, Role, SymbolId, SymbolKind,
+    AmbiguityKind, EdgeKind, EntityId, FileFacts, FileStatus, Kind, LineIndex, Outcome, OutsideId,
+    ProjectRelativePath, Range, ReferenceUse, Role, Snapshot, Span, SymbolKind, Target,
 };
 
-use crate::error::ScipError as ScippyError;
+use crate::error::ScipError;
 
-/// A symbol occurrence. The span is in bytes of the document source.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Occurrence {
-    pub start_byte: u32,
-    pub end_byte: u32,
-    pub symbol: SymbolId,
-    pub role: Role,
-}
+/// The text of each document, by path.
+pub type Texts = BTreeMap<ProjectRelativePath, Arc<str>>;
 
-/// Metadata of a symbol that the document defines.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SymbolInfo {
-    pub symbol: SymbolId,
-    pub kind: SymbolKind,
-    pub display_name: String,
-    /// The symbols that this symbol implements, sorted. An override method implements the
-    /// method of the base class that it shadows.
-    pub implements: Vec<SymbolId>,
-    /// The symbols that this symbol refers to, sorted. An alias refers to its document.
-    pub references: Vec<SymbolId>,
-    /// The identity facts. The SCIP output ignores them.
-    pub decl: Option<DeclRecord>,
-}
-
-/// One source file.
-#[derive(Clone, Debug)]
-pub struct Document {
-    pub path: ProjectRelativePath,
-    /// The SCIP language name, for example `Python`.
-    pub language: String,
-    /// The text that the occurrence spans refer to. It is not written to the index.
-    /// It may stay empty when the document has no occurrences.
-    pub source: std::sync::Arc<str>,
-    pub occurrences: Vec<Occurrence>,
-    pub symbols: Vec<SymbolInfo>,
-    /// The definition sites of the global symbols. The SCIP output ignores them.
-    pub sites: Vec<AnalysisSite>,
-}
-
-/// What the encoder reads. [`AnalysisResult::encode_scip`] builds it from the result, and it
-/// lives only for one call of the encoder.
-#[derive(Clone, Debug)]
-pub struct ScipInput {
-    /// The absolute project root. The emitter writes it as a `file://` URI.
-    pub project_root: PathBuf,
-    pub documents: Vec<Document>,
-    /// Symbols that documents reference and that no document of the project defines.
-    pub external_symbols: Vec<SymbolInfo>,
-}
-
-/// Check, sort, and serialize the index.
-pub fn encode(index: ScipInput) -> Result<Vec<u8>, ScippyError> {
-    build(index)?
+/// Encode the index of the project at `root`, which is the absolute path of the project. `texts`
+/// holds the text of each indexed file.
+///
+/// - A site is a definition. The module of a document has no name in the text, so its definition
+///   is the empty range at the start.
+/// - A resolved reference is an occurrence of its target. A union is one occurrence of each
+///   candidate, all at one range: SCIP allows this. A tie and an unresolved reference have none.
+/// - A method that overrides others has an `is_implementation` relationship to each.
+pub fn encode(root: &Path, snapshot: &Snapshot, texts: &Texts) -> Result<Vec<u8>, ScipError> {
+    index(root, snapshot, texts)?
         .write_to_bytes()
-        .map_err(|e| ScippyError::Serialize(e.to_string()))
+        .map_err(|e| ScipError::Serialize(e.to_string()))
 }
 
-/// Write SCIP bytes to `output` through a temporary file and a rename.
-/// A failure leaves no truncated file at `output`.
-pub fn write_scip(output: &Path, bytes: &[u8]) -> Result<(), ScippyError> {
-    write_atomic(output, bytes)
-}
-
-/// How many temporary names `write_atomic` tries before it gives up.
-const TEMP_ATTEMPTS: u32 = 64;
-
-/// Count the temporary names of this process, so that two writes never pick one name.
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// The name of a temporary file: `.scippy-tmp-<process id>-<count>`.
-///
-/// The name holds no part of the output name, so its length does not depend on the output name.
-/// An output name of 255 bytes, the limit of most file systems, still works.
-fn temp_name(count: u64) -> String {
-    format!(".scippy-tmp-{}-{count}", std::process::id())
-}
-
-/// Write `bytes` to `path` through a temporary file in the same folder and a rename.
-///
-/// The write goes to the temporary file first. The rename then puts the complete file at `path`,
-/// and the call syncs the folder, so the rename survives a crash. A failure leaves no truncated
-/// file at `path`. An error names the temporary file when the failure belongs to it.
-///
-/// A kill between the creation of the temporary file and the rename leaves that file in the
-/// folder. The run does not clean it up. Process ids are not reused soon, so a later run never
-/// picks the same name. Delete a file named `.scippy-tmp-*` by hand when no `scippy` process
-/// runs in that folder.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ScippyError> {
-    write_atomic_with(path, bytes, || TEMP_COUNTER.fetch_add(1, Ordering::Relaxed))
-}
-
-fn write_atomic_with(
-    path: &Path,
-    bytes: &[u8],
-    next_count: impl FnMut() -> u64,
-) -> Result<(), ScippyError> {
-    if path.file_name().is_none() {
-        return Err(ScippyError::Io {
-            path: path.to_path_buf(),
-            source: std::io::Error::other("output path has no file name"),
-        });
-    }
-    // `create_new` makes the file this call owns. Only an owned file gets removed.
-    let (file, temp) = create_temp(path, next_count)?;
-    let on_temp = |source| ScippyError::Io {
-        path: temp.clone(),
-        source,
-    };
-    let written = write_temp(file, bytes).map_err(on_temp).and_then(|()| {
-        fs::rename(&temp, path).map_err(|e| {
-            // The rename can fail because of the target. Name both paths.
-            on_temp(std::io::Error::new(
-                e.kind(),
-                format!("cannot rename it to {}: {e}", path.display()),
-            ))
-        })
-    });
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-    sync_parent(path)
-}
-
-/// Write, flush, and sync a new temporary file, and close it.
-fn write_temp(mut file: fs::File, bytes: &[u8]) -> std::io::Result<()> {
-    file.write_all(bytes)?;
-    file.flush()?;
-    file.sync_all()
-}
-
-/// Sync the folder of `path`, so that a rename in it survives a crash.
-fn sync_parent(path: &Path) -> Result<(), ScippyError> {
-    let folder = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    sync_folder(folder).map_err(|source| ScippyError::Io {
-        path: folder.to_path_buf(),
-        source,
-    })
-}
-
-#[cfg(unix)]
-fn sync_folder(folder: &Path) -> std::io::Result<()> {
-    use std::io::ErrorKind;
-    match fs::File::open(folder).and_then(|handle| handle.sync_all()) {
-        // Some file systems cannot sync a folder. The rename is done, so go on.
-        Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => Ok(()),
-        other => other,
-    }
-}
-
-/// Other systems have no portable way to sync a folder.
-#[cfg(not(unix))]
-fn sync_folder(_folder: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-/// Create a new temporary file next to `path`. Never open an existing file. An error names the
-/// temporary path that failed.
-fn create_temp(
-    path: &Path,
-    mut next_count: impl FnMut() -> u64,
-) -> Result<(fs::File, PathBuf), ScippyError> {
-    let mut last = path.to_path_buf();
-    for _ in 0..TEMP_ATTEMPTS {
-        let temp = path.with_file_name(temp_name(next_count()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
+fn index(root: &Path, snapshot: &Snapshot, texts: &Texts) -> Result<Index, ScipError> {
+    let mut implements: BTreeMap<EntityId, BTreeSet<&str>> = BTreeMap::new();
+    for edge in &snapshot.edges {
+        if let (EdgeKind::Override, Some(Target::Entity(from)), Some(to)) =
+            (edge.kind, edge.from, edge.to.target())
         {
-            Ok(file) => return Ok((file, temp)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = temp,
-            Err(source) => return Err(ScippyError::Io { path: temp, source }),
+            let bases = implements.entry(from).or_default();
+            bases.insert(symbol(snapshot, *to));
         }
     }
-    Err(ScippyError::Io {
-        path: last,
-        source: std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "no free temporary file name",
-        ),
-    })
-}
-
-fn build(mut index: ScipInput) -> Result<Index, ScippyError> {
-    index.documents.sort_by(|a, b| a.path.cmp(&b.path));
-    if let Some(pair) = index.documents.windows(2).find(|w| w[0].path == w[1].path) {
-        return Err(ScippyError::DuplicateDocument {
-            path: pair[0].path.as_str().to_string(),
+    let mut symbols: Vec<Vec<SymbolInformation>> = vec![Vec::new(); snapshot.files.len()];
+    for (id, entity) in (0..).map(EntityId).zip(&snapshot.entities) {
+        let bases = implements.get(&id).into_iter().flatten();
+        symbols[entity.file.0 as usize].push(SymbolInformation {
+            relationships: bases
+                .map(|base| Relationship {
+                    symbol: (*base).to_owned(),
+                    is_implementation: true,
+                    ..Default::default()
+                })
+                .collect(),
+            ..information(&entity.symbol, &entity.kind, &entity.name)
         });
     }
-
-    let mut check = Collisions::default();
-    let documents = index
-        .documents
-        .into_iter()
-        .map(|document| build_document(document, &mut check))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let mut external: BTreeMap<SymbolId, SymbolInfo> = BTreeMap::new();
-    for info in index.external_symbols {
-        match external.get(&info.symbol) {
-            Some(first) if *first != info => {
-                return Err(collision(
-                    &info.symbol,
-                    "two different external symbol records".to_string(),
-                ));
-            }
-            Some(_) => {}
-            None => {
-                external.insert(info.symbol.clone(), info);
-            }
-        }
+    let mut files: Vec<_> = snapshot
+        .files
+        .iter()
+        .zip(symbols)
+        .filter(|(file, _)| file.status == FileStatus::Indexed)
+        .collect();
+    files.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    let mut outside: BTreeSet<OutsideId> = BTreeSet::new();
+    let mut documents = Vec::with_capacity(files.len());
+    for (file, mut symbols) in files {
+        symbols.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        documents.push(Document {
+            language: file.language.clone().unwrap_or_default(),
+            relative_path: file.path.as_str().to_owned(),
+            occurrences: occurrences(snapshot, file, texts, &mut outside)?,
+            symbols,
+            position_encoding: PositionEncoding::UTF8CodeUnitOffsetFromLineStart.into(),
+            ..Default::default()
+        });
     }
-
+    let mut external_symbols: Vec<SymbolInformation> = outside
+        .into_iter()
+        .map(|id| &snapshot.outside[id.0 as usize])
+        .map(|o| information(&o.key, &o.kind, &o.name))
+        .collect();
+    external_symbols.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     Ok(Index {
         metadata: Some(Metadata {
             version: ProtocolVersion::UnspecifiedProtocolVersion.into(),
@@ -250,124 +97,92 @@ fn build(mut index: ScipInput) -> Result<Index, ScippyError> {
                 ..Default::default()
             })
             .into(),
-            project_root: root_uri(&index.project_root)?,
+            project_root: root_uri(root)?,
             text_document_encoding: TextEncoding::UTF8.into(),
             ..Default::default()
         })
         .into(),
         documents,
-        external_symbols: external.into_values().map(scip_symbol).collect(),
+        external_symbols,
         ..Default::default()
     })
 }
 
-/// Facts that must hold across documents.
-#[derive(Default)]
-struct Collisions {
-    /// Which document defines each global symbol.
-    definitions: BTreeMap<SymbolId, String>,
-    /// Which document holds the symbol information of each global symbol.
-    infos: BTreeMap<SymbolId, String>,
-}
-
-fn collision(symbol: &SymbolId, detail: String) -> ScippyError {
-    ScippyError::SymbolCollision {
-        symbol: symbol.as_str().to_string(),
-        detail,
+fn symbol(snapshot: &Snapshot, target: Target) -> &str {
+    match target {
+        Target::Entity(id) => &snapshot.entities[id.0 as usize].symbol,
+        Target::Outside(id) => &snapshot.outside[id.0 as usize].key,
     }
 }
 
-fn build_document(document: Document, check: &mut Collisions) -> Result<ScipDocument, ScippyError> {
-    let path = document.path.as_str();
-    let lines = LineIndex::new(&document.source);
-    if document.source.len() > i32::MAX as usize {
-        return Err(ScippyError::InvalidRange {
-            path: path.to_string(),
-            start_byte: 0,
-            end_byte: 0,
-            reason: "source text is larger than 2 GiB",
-        });
+/// The occurrences of a file, sorted by range, symbol, and role. `outside` gets the outside
+/// entities that a resolved reference names.
+fn occurrences(
+    snapshot: &Snapshot,
+    file: &FileFacts,
+    texts: &Texts,
+    outside: &mut BTreeSet<OutsideId>,
+) -> Result<Vec<Occurrence>, ScipError> {
+    let text = texts.get(&file.path).map_or("", |text| text);
+    let invalid = |span: Span, reason| ScipError::InvalidRange {
+        path: file.path.as_str().to_owned(),
+        start_byte: span.start,
+        end_byte: span.end,
+        reason,
+    };
+    if text.len() > i32::MAX as usize {
+        let none = Span::default();
+        return Err(invalid(none, "source text is larger than 2 GiB"));
     }
-
-    let mut occurrences = Vec::with_capacity(document.occurrences.len());
-    for o in document.occurrences {
-        // A definition may have an empty span, such as the module of a document.
-        let range = if o.role == Role::Definition && o.start_byte == o.end_byte {
-            lines.point(o.start_byte)
+    let lines = LineIndex::new(text);
+    let mut found: BTreeSet<(Range, &str, Role)> = BTreeSet::new();
+    for site in &file.sites {
+        // Only a definition can have an empty range, such as the one of a module.
+        let range = if site.name.is_empty() {
+            lines.point(site.name.start)
         } else {
-            lines.range(o.start_byte, o.end_byte)
-        }
-        .map_err(|reason| ScippyError::InvalidRange {
-            path: path.to_string(),
-            start_byte: o.start_byte,
-            end_byte: o.end_byte,
-            reason,
-        })?;
-        occurrences.push((range, o.symbol, o.role));
+            lines.range(site.name.start, site.name.end)
+        };
+        let range = range.map_err(|reason| invalid(site.name, reason))?;
+        let name = symbol(snapshot, Target::Entity(site.entity));
+        found.insert((range, name, Role::Definition));
     }
-    occurrences.sort();
-    occurrences.dedup();
-
-    // A document may define one symbol at several sites, for example a rebound variable.
-    // Two documents may not define one global symbol.
-    // A local symbol belongs to its document, so two documents may use the same local id.
-    for (_, symbol, role) in &occurrences {
-        if *role == Role::Definition && !symbol.is_local() {
-            let first = check
-                .definitions
-                .entry(symbol.clone())
-                .or_insert_with(|| path.to_string());
-            if first != path {
-                return Err(collision(
-                    symbol,
-                    format!("defined in {first} and in {path}"),
-                ));
-            }
+    for reference in &file.references {
+        let role = match reference.usage {
+            // The site of the declaration gives the occurrence.
+            ReferenceUse::Definition => continue,
+            ReferenceUse::Embed => Role::ReadAccess,
+            ReferenceUse::Import => Role::Import,
+            ReferenceUse::Link | ReferenceUse::Use => Role::Reference,
+        };
+        let targets = match &reference.outcome {
+            Outcome::Resolved { target } => std::slice::from_ref(target),
+            Outcome::Ambiguous {
+                candidates,
+                kind: AmbiguityKind::Union,
+                ..
+            } => candidates.as_slice(),
+            Outcome::Ambiguous { .. } | Outcome::Unresolved { .. } => continue,
+        };
+        outside.extend(targets.iter().filter_map(|target| match target {
+            Target::Outside(id) => Some(*id),
+            Target::Entity(_) => None,
+        }));
+        // A reference with an empty span has no token to mark.
+        if reference.span.is_empty() {
+            continue;
         }
-    }
-
-    let mut symbols: BTreeMap<SymbolId, SymbolInfo> = BTreeMap::new();
-    for info in document.symbols {
-        match symbols.get(&info.symbol) {
-            Some(first) if *first != info => {
-                return Err(collision(
-                    &info.symbol,
-                    format!("two different symbol records in {path}"),
-                ));
-            }
-            Some(_) => {}
-            None => {
-                if !info.symbol.is_local() {
-                    let first = check
-                        .infos
-                        .entry(info.symbol.clone())
-                        .or_insert_with(|| path.to_string());
-                    if first != path {
-                        return Err(collision(
-                            &info.symbol,
-                            format!("symbol record in {first} and in {path}"),
-                        ));
-                    }
-                }
-                symbols.insert(info.symbol.clone(), info);
-            }
+        let range = lines
+            .range(reference.span.start, reference.span.end)
+            .map_err(|reason| invalid(reference.span, reason))?;
+        for target in targets {
+            found.insert((range, symbol(snapshot, *target), role));
         }
     }
-
-    Ok(ScipDocument {
-        language: document.language,
-        relative_path: path.to_string(),
-        occurrences: occurrences
-            .into_iter()
-            .map(|(range, symbol, role)| scip_occurrence(range, symbol, role))
-            .collect(),
-        symbols: symbols.into_values().map(scip_symbol).collect(),
-        position_encoding: PositionEncoding::UTF8CodeUnitOffsetFromLineStart.into(),
-        ..Default::default()
-    })
+    Ok(found.into_iter().map(occurrence).collect())
 }
 
-fn scip_occurrence(range: Range, symbol: SymbolId, role: Role) -> ScipOccurrence {
+fn occurrence((range, symbol, role): (Range, &str, Role)) -> Occurrence {
     let typed = if range.start_line == range.end_line {
         Typed_range::SingleLineRange(SingleLineRange {
             line: range.start_line as i32,
@@ -390,63 +205,52 @@ fn scip_occurrence(range: Range, symbol: SymbolId, role: Role) -> ScipOccurrence
         Role::Import => SymbolRole::Import as i32,
         Role::ReadAccess => SymbolRole::ReadAccess as i32,
     };
-    ScipOccurrence {
-        symbol: symbol.as_str().to_string(),
+    Occurrence {
+        symbol: symbol.to_owned(),
         symbol_roles: roles,
         typed_range: Some(typed),
         ..Default::default()
     }
 }
 
-fn scip_symbol(info: SymbolInfo) -> SymbolInformation {
-    let kind = match info.kind {
-        SymbolKind::Unspecified => Kind::UnspecifiedKind,
-        SymbolKind::Module => Kind::Module,
-        SymbolKind::Class => Kind::Class,
-        SymbolKind::Function => Kind::Function,
-        SymbolKind::Method => Kind::Method,
-        SymbolKind::Variable => Kind::Variable,
-        SymbolKind::Constant => Kind::Constant,
-        SymbolKind::Field => Kind::Field,
-        SymbolKind::Parameter => Kind::Parameter,
-        SymbolKind::Interface => Kind::Interface,
-        SymbolKind::Enum => Kind::Enum,
-        SymbolKind::EnumMember => Kind::EnumMember,
-        SymbolKind::TypeAlias => Kind::TypeAlias,
-        SymbolKind::Namespace => Kind::Namespace,
-        SymbolKind::TypeParameter => Kind::TypeParameter,
-        SymbolKind::Property => Kind::Property,
-        SymbolKind::File => Kind::File,
-        SymbolKind::Key => Kind::Key,
+/// The information of a symbol. The label of the kind is the name of a [`SymbolKind`].
+fn information(symbol: &str, kind: &Kind, name: &str) -> SymbolInformation {
+    let kind = kind.label.as_ref();
+    let kind = kind.and_then(|label| SymbolKind::from_name(label.as_str()));
+    let kind = match kind.unwrap_or(SymbolKind::Unspecified) {
+        SymbolKind::Unspecified => ScipKind::UnspecifiedKind,
+        SymbolKind::Module => ScipKind::Module,
+        SymbolKind::Class => ScipKind::Class,
+        SymbolKind::Function => ScipKind::Function,
+        SymbolKind::Method => ScipKind::Method,
+        SymbolKind::Variable => ScipKind::Variable,
+        SymbolKind::Constant => ScipKind::Constant,
+        SymbolKind::Field => ScipKind::Field,
+        SymbolKind::Parameter => ScipKind::Parameter,
+        SymbolKind::Interface => ScipKind::Interface,
+        SymbolKind::Enum => ScipKind::Enum,
+        SymbolKind::EnumMember => ScipKind::EnumMember,
+        SymbolKind::TypeAlias => ScipKind::TypeAlias,
+        SymbolKind::Namespace => ScipKind::Namespace,
+        SymbolKind::TypeParameter => ScipKind::TypeParameter,
+        SymbolKind::Property => ScipKind::Property,
+        SymbolKind::File => ScipKind::File,
+        SymbolKind::Key => ScipKind::Key,
     };
     SymbolInformation {
-        symbol: info.symbol.as_str().to_string(),
+        symbol: symbol.to_owned(),
         kind: kind.into(),
-        display_name: info.display_name,
-        relationships: info
-            .implements
-            .into_iter()
-            .map(|target| Relationship {
-                symbol: target.as_str().to_string(),
-                is_implementation: true,
-                ..Default::default()
-            })
-            .chain(info.references.into_iter().map(|target| Relationship {
-                symbol: target.as_str().to_string(),
-                is_reference: true,
-                ..Default::default()
-            }))
-            .collect(),
+        display_name: name.to_owned(),
         ..Default::default()
     }
 }
 
 /// Write an absolute path as a `file://` URI. Percent-encode every byte that is not unreserved.
-fn root_uri(root: &Path) -> Result<String, ScippyError> {
+fn root_uri(root: &Path) -> Result<String, ScipError> {
     let text = match root.to_str() {
         Some(text) if root.is_absolute() => text,
         _ => {
-            return Err(ScippyError::InvalidRoot {
+            return Err(ScipError::InvalidRoot {
                 path: root.to_path_buf(),
                 reason: "the project root must be an absolute UTF-8 path".to_string(),
             });
@@ -466,87 +270,153 @@ fn root_uri(root: &Path) -> Result<String, ScippyError> {
 
 #[cfg(test)]
 mod tests {
+    use scippy_model::{
+        BaseKind, Candidates, DeclKind, Edge, Entity, EntityKey, EntityOriginKey, FileIx, KeyPart,
+        LossReason, OutsideEntity, Reference, RunInfo, Site,
+    };
+
     use super::*;
-    use crate::identity::{Descriptor, IdentityBuilder, Package};
 
-    fn sym(name: &str) -> SymbolId {
-        IdentityBuilder::new(
-            "scippy",
-            Package {
-                manager: "pip".into(),
-                name: "proj".into(),
-                version: "0.1".into(),
-            },
-        )
-        .symbol(&[
-            Descriptor::Namespace("m".into()),
-            Descriptor::Method {
-                name: name.into(),
-                disambiguator: String::new(),
-            },
-        ])
-        .unwrap()
+    /// A project under construction. An entity has the symbol that its name gives.
+    struct World {
+        snapshot: Snapshot,
+        texts: Texts,
     }
 
-    fn occ(source: &str, needle: &str, nth: usize, symbol: SymbolId, role: Role) -> Occurrence {
-        let start = source.match_indices(needle).nth(nth).unwrap().0 as u32;
-        Occurrence {
-            start_byte: start,
-            end_byte: start + needle.len() as u32,
-            symbol,
-            role,
+    fn kind(kind: SymbolKind) -> Kind {
+        Kind::new(BaseKind::Other).with_label(kind.name())
+    }
+
+    impl World {
+        fn new(files: &[(&str, &str)]) -> Self {
+            let path = |p: &str| ProjectRelativePath::new(p).unwrap();
+            let file = |(p, text): &(&str, &str)| FileFacts {
+                path: path(p),
+                status: FileStatus::Indexed,
+                pack: Some("python".into()),
+                language: Some("Python".into()),
+                sha256: None,
+                size: Some(text.len() as u64),
+                stale: false,
+                references: Vec::new(),
+                sites: Vec::new(),
+            };
+            Self {
+                snapshot: Snapshot {
+                    run: RunInfo::default(),
+                    files: files.iter().map(file).collect(),
+                    entities: Vec::new(),
+                    outside: Vec::new(),
+                    edges: Vec::new(),
+                    losses: Vec::new(),
+                    diagnostics: Vec::new(),
+                },
+                texts: files.iter().map(|(p, t)| (path(p), (*t).into())).collect(),
+            }
+        }
+
+        /// The span of the nth `needle` in the text of a file.
+        fn span(&self, file: usize, needle: &str, nth: usize) -> Span {
+            let text = &self.texts[&self.snapshot.files[file].path];
+            let start = text.match_indices(needle).nth(nth).unwrap().0 as u32;
+            Span::new(start, start + needle.len() as u32)
+        }
+
+        /// Declare an entity with one site at `name`.
+        fn define(&mut self, file: usize, symbol: &str, name: Span) -> EntityId {
+            let id = EntityId(self.snapshot.entities.len() as u32);
+            self.snapshot.entities.push(Entity {
+                key: EntityKey {
+                    origin: EntityOriginKey {
+                        pack: "python".into(),
+                        package: None,
+                    },
+                    parents: Vec::new(),
+                    own: KeyPart::new("term", symbol),
+                },
+                kind: kind(SymbolKind::Function),
+                name: symbol.to_owned(),
+                symbol: symbol.to_owned(),
+                file: FileIx(file as u32),
+                declaration: None,
+                container: None,
+                digests: None,
+                family: "code".into(),
+            });
+            self.site(file, id, name);
+            id
+        }
+
+        fn site(&mut self, file: usize, entity: EntityId, name: Span) {
+            self.snapshot.files[file].sites.push(Site {
+                entity,
+                kind: DeclKind::Function,
+                name,
+                extent: name,
+                body: None,
+                container: None,
+            });
+        }
+
+        fn refer(
+            &mut self,
+            file: usize,
+            span: Span,
+            usage: ReferenceUse,
+            outcome: Outcome<Target>,
+        ) {
+            self.snapshot.files[file].references.push(Reference {
+                span,
+                usage,
+                kind: None,
+                outcome,
+            });
+        }
+
+        fn encode(&self) -> Result<Vec<u8>, ScipError> {
+            encode(Path::new("/proj/root"), &self.snapshot, &self.texts)
+        }
+
+        fn index(&self) -> Index {
+            Index::parse_from_bytes(&self.encode().unwrap()).unwrap()
         }
     }
 
-    fn info(symbol: SymbolId) -> SymbolInfo {
-        SymbolInfo {
-            display_name: "x".into(),
-            symbol,
-            kind: SymbolKind::Function,
-            implements: Vec::new(),
-            references: Vec::new(),
-            decl: None,
+    fn to(id: EntityId) -> Outcome<Target> {
+        Outcome::resolved(Target::Entity(id))
+    }
+
+    fn several(ids: &[EntityId], kind: AmbiguityKind) -> Outcome<Target> {
+        let targets = ids.iter().map(|id| Target::Entity(*id)).collect();
+        Outcome::Ambiguous {
+            candidates: Candidates::new(targets).unwrap(),
+            kind,
+            unordered: false,
         }
     }
 
-    fn doc(
-        path: &str,
-        source: &str,
-        occurrences: Vec<Occurrence>,
-        symbols: Vec<SymbolInfo>,
-    ) -> Document {
-        Document {
-            path: ProjectRelativePath::new(path).unwrap(),
-            language: "Python".into(),
-            source: source.into(),
-            occurrences,
-            symbols,
-            sites: Vec::new(),
-        }
+    /// The occurrences of a document as (line, start, end, symbol, roles).
+    fn rows(document: &Document) -> Vec<(i32, i32, i32, &str, i32)> {
+        let row = |o: &Occurrence| match &o.typed_range {
+            Some(Typed_range::SingleLineRange(r)) => (r.line, r.start_character, r.end_character),
+            other => panic!("{other:?}"),
+        };
+        let rows = document.occurrences.iter();
+        rows.map(|o| {
+            let (line, start, end) = row(o);
+            (line, start, end, &*o.symbol, o.symbol_roles)
+        })
+        .collect()
     }
 
-    fn data(documents: Vec<Document>) -> ScipInput {
-        ScipInput {
-            project_root: "/proj/root".into(),
-            documents,
-            external_symbols: vec![],
-        }
-    }
-
-    /// Encode `index` and write it, as a publication does.
-    fn write_index(index: ScipInput, output: &Path) -> Result<(), ScippyError> {
-        write_scip(output, &encode(index)?)
-    }
-
-    fn parse(bytes: &[u8]) -> Index {
-        Index::parse_from_bytes(bytes).unwrap()
-    }
+    const DEFINITION: i32 = SymbolRole::Definition as i32;
 
     #[test]
     fn writes_metadata_first_with_explicit_encodings() {
-        let bytes = encode(data(vec![doc("a.py", "", vec![], vec![])])).unwrap();
+        let world = World::new(&[("a.py", "")]);
+        let bytes = world.encode().unwrap();
         assert_eq!(bytes[0], 0x0a, "field 1 (metadata) comes first");
-        let index = parse(&bytes);
+        let index = world.index();
         let meta = index.metadata.as_ref().unwrap();
         assert_eq!(meta.project_root, "file:///proj/root");
         assert_eq!(meta.tool_info.name, "scippy");
@@ -567,21 +437,15 @@ mod tests {
     #[test]
     fn uses_typed_ranges_and_never_the_packed_range() {
         let source = "def f(x):\n    return (x +\n            x)\n";
-        let f = sym("f");
-        let multiline = Occurrence {
-            start_byte: source.find("x +").unwrap() as u32,
-            end_byte: source.rfind("x)").unwrap() as u32 + 1,
-            symbol: f.clone(),
-            role: Role::Reference,
-        };
-        let bytes = encode(data(vec![doc(
-            "a.py",
-            source,
-            vec![occ(source, "f", 1, f.clone(), Role::Definition), multiline],
-            vec![],
-        )]))
-        .unwrap();
-        let occurrences = &parse(&bytes).documents[0].occurrences;
+        let mut world = World::new(&[("a.py", source)]);
+        let f = world.define(0, "f", world.span(0, "f(", 0));
+        let whole = Span::new(
+            world.span(0, "x +", 0).start,
+            world.span(0, "x)", 1).start + 1,
+        );
+        world.refer(0, whole, ReferenceUse::Use, to(f));
+        let index = world.index();
+        let occurrences = &index.documents[0].occurrences;
         assert!(
             occurrences
                 .iter()
@@ -589,304 +453,164 @@ mod tests {
         );
         assert!(matches!(
             occurrences[0].typed_range,
-            Some(Typed_range::SingleLineRange(SingleLineRange {
-                line: 0,
-                start_character: 4,
-                end_character: 5,
-                ..
-            }))
+            Some(Typed_range::SingleLineRange(_))
         ));
-        assert!(matches!(
-            occurrences[1].typed_range,
-            Some(Typed_range::MultiLineRange(MultiLineRange {
-                start_line: 1,
-                start_character: 12,
-                end_line: 2,
-                end_character: 13,
-                ..
-            }))
-        ));
-        assert_eq!(occurrences[0].symbol_roles, SymbolRole::Definition as i32);
-        assert_eq!(occurrences[1].symbol_roles, 0);
+        let Some(Typed_range::MultiLineRange(r)) = &occurrences[1].typed_range else {
+            panic!("{:?}", occurrences[1]);
+        };
+        assert_eq!((r.start_line, r.start_character), (1, 12));
+        assert_eq!((r.end_line, r.end_character), (2, 13));
     }
 
     #[test]
     fn ranges_use_utf8_byte_columns_on_non_ascii_lines() {
         // Each of "é", "日" and "🙂" is longer than one byte.
-        let source = "é = '日🙂'; name = 1\nname = é\n";
-        let n = sym("name");
-        let bytes = encode(data(vec![doc(
-            "a.py",
-            source,
-            vec![
-                occ(source, "name", 0, n.clone(), Role::Definition),
-                occ(source, "name", 1, n, Role::Reference),
-            ],
-            vec![],
-        )]))
-        .unwrap();
-        let columns: Vec<_> = parse(&bytes).documents[0]
-            .occurrences
-            .iter()
-            .map(|o| match &o.typed_range {
-                Some(Typed_range::SingleLineRange(r)) => {
-                    (r.line, r.start_character, r.end_character)
-                }
-                other => panic!("{other:?}"),
-            })
-            .collect();
+        let mut world = World::new(&[("a.py", "é = '日🙂'; name = 1\nname = é\n")]);
+        let n = world.define(0, "n", world.span(0, "name", 0));
+        world.refer(0, world.span(0, "name", 1), ReferenceUse::Use, to(n));
         // Bytes before the first `name`: é(2) ' = '(3) quote(1) 日(3) 🙂(4) quote(1) ';'(1) ' '(1) = 16.
-        assert_eq!(columns, [(0, 16, 20), (1, 0, 4)]);
+        assert_eq!(
+            rows(&world.index().documents[0]),
+            [(0, 16, 20, "n", DEFINITION), (1, 0, 4, "n", 0)]
+        );
     }
 
     #[test]
-    fn sorts_documents_occurrences_and_symbols() {
-        let source = "a b c\n";
-        let (a, b, c) = (sym("a"), sym("b"), sym("c"));
-        let mut scrambled = vec![
-            occ(source, "c", 0, c.clone(), Role::Reference),
-            occ(source, "a", 0, a.clone(), Role::Definition),
-            occ(source, "b", 0, b.clone(), Role::Reference),
-        ];
-        // The same span with two symbols sorts by symbol.
-        scrambled.push(occ(source, "c", 0, a.clone(), Role::Reference));
-        let documents = vec![
-            doc("z.py", "", vec![], vec![]),
-            doc(
-                "m/b.py",
-                source,
-                scrambled,
-                vec![info(c), info(a.clone()), info(b)],
-            ),
-            doc("a.py", "", vec![], vec![]),
-        ];
-        let index = parse(&encode(data(documents)).unwrap());
-        let paths: Vec<_> = index
-            .documents
-            .iter()
-            .map(|d| d.relative_path.as_str())
-            .collect();
+    fn everything_has_a_fixed_order() {
+        let mut world = World::new(&[("z.py", ""), ("m/b.py", "a b c\n"), ("a.py", "")]);
+        let c = world.define(1, "c", world.span(1, "c", 0));
+        let a = world.define(1, "a", world.span(1, "a", 0));
+        world.refer(1, world.span(1, "b", 0), ReferenceUse::Use, to(c));
+        world.refer(1, world.span(1, "b", 0), ReferenceUse::Use, to(a));
+        // The same fact twice is one occurrence.
+        world.refer(1, world.span(1, "b", 0), ReferenceUse::Use, to(a));
+        let index = world.index();
+        let paths: Vec<_> = index.documents.iter().map(|d| &*d.relative_path).collect();
         assert_eq!(paths, ["a.py", "m/b.py", "z.py"]);
         let document = &index.documents[1];
-        let columns: Vec<_> = document
-            .occurrences
-            .iter()
-            .map(|o| match &o.typed_range {
-                Some(Typed_range::SingleLineRange(r)) => {
-                    (r.start_character, o.symbol.rsplit('/').next().unwrap())
-                }
-                _ => unreachable!(),
-            })
-            .collect();
         assert_eq!(
-            columns,
-            [(0, "a()."), (2, "b()."), (4, "a()."), (4, "c().")]
+            rows(document),
+            [
+                (0, 0, 1, "a", DEFINITION),
+                (0, 2, 3, "a", 0),
+                (0, 2, 3, "c", 0),
+                (0, 4, 5, "c", DEFINITION),
+            ]
         );
-        let symbols: Vec<_> = document.symbols.iter().map(|s| s.symbol.clone()).collect();
-        let mut sorted = symbols.clone();
-        sorted.sort();
-        assert_eq!(symbols, sorted);
+        let symbols: Vec<_> = document.symbols.iter().map(|s| &*s.symbol).collect();
+        assert_eq!(symbols, ["a", "c"]);
     }
 
     #[test]
-    fn the_same_facts_in_any_order_give_the_same_bytes() {
-        let source = "a b\n";
-        let (a, b) = (sym("a"), sym("b"));
-        let forward = data(vec![
-            doc(
-                "x.py",
-                source,
-                vec![
-                    occ(source, "a", 0, a.clone(), Role::Definition),
-                    occ(source, "b", 0, b.clone(), Role::Reference),
-                ],
-                vec![info(a.clone())],
-            ),
-            doc(
-                "y.py",
-                source,
-                vec![occ(source, "a", 0, a.clone(), Role::Reference)],
-                vec![],
-            ),
-        ]);
-        let mut backward = forward.clone();
-        backward.documents.reverse();
-        for d in &mut backward.documents {
-            d.occurrences.reverse();
+    fn the_use_of_a_reference_gives_its_role() {
+        let mut world = World::new(&[("a.py", "a b c d e\n")]);
+        let a = world.define(0, "a", world.span(0, "a", 0));
+        for (name, usage) in [
+            ("a", ReferenceUse::Definition),
+            ("b", ReferenceUse::Import),
+            ("c", ReferenceUse::Embed),
+            ("d", ReferenceUse::Link),
+        ] {
+            world.refer(0, world.span(0, name, 0), usage, to(a));
         }
-        assert_eq!(encode(forward).unwrap(), encode(backward).unwrap());
-    }
-
-    #[test]
-    fn removes_duplicate_occurrences() {
-        let source = "a\n";
-        let a = sym("a");
-        let one = occ(source, "a", 0, a, Role::Reference);
-        let bytes = encode(data(vec![doc(
-            "a.py",
-            source,
-            vec![one.clone(), one],
-            vec![],
-        )]))
-        .unwrap();
-        assert_eq!(parse(&bytes).documents[0].occurrences.len(), 1);
-    }
-
-    #[test]
-    fn allows_two_definition_sites_in_one_document_but_not_in_two() {
-        let source = "a a\n";
-        let a = sym("a");
-        let same_doc = doc(
-            "a.py",
-            source,
-            vec![
-                occ(source, "a", 0, a.clone(), Role::Definition),
-                occ(source, "a", 1, a.clone(), Role::Definition),
-            ],
-            vec![],
-        );
+        // A reference with an empty span has no token.
+        world.refer(0, Span::new(8, 8), ReferenceUse::Use, to(a));
         assert_eq!(
-            parse(&encode(data(vec![same_doc])).unwrap()).documents[0]
-                .occurrences
-                .len(),
-            2
+            rows(&world.index().documents[0]),
+            [
+                (0, 0, 1, "a", DEFINITION),
+                (0, 2, 3, "a", SymbolRole::Import as i32),
+                (0, 4, 5, "a", SymbolRole::ReadAccess as i32),
+                (0, 6, 7, "a", 0),
+            ]
         );
-
-        let one = doc(
-            "a.py",
-            source,
-            vec![occ(source, "a", 0, a.clone(), Role::Definition)],
-            vec![],
-        );
-        let two = doc(
-            "b.py",
-            source,
-            vec![occ(source, "a", 0, a, Role::Definition)],
-            vec![],
-        );
-        assert!(matches!(
-            encode(data(vec![one, two])),
-            Err(ScippyError::SymbolCollision { .. })
-        ));
     }
 
     #[test]
-    fn rejects_conflicting_symbol_records() {
-        let a = sym("a");
-        let other = SymbolInfo {
-            kind: SymbolKind::Class,
-            ..info(a.clone())
-        };
-        let conflict = doc("a.py", "", vec![], vec![info(a.clone()), other]);
-        assert!(matches!(
-            encode(data(vec![conflict])),
-            Err(ScippyError::SymbolCollision { .. })
-        ));
-
-        // An identical record twice in one document is merged.
-        let twice = doc("a.py", "", vec![], vec![info(a.clone()), info(a.clone())]);
+    fn a_union_has_an_occurrence_of_each_candidate_and_a_tie_has_none() {
+        let mut world = World::new(&[("a.py", "a b c d\n")]);
+        let a = world.define(0, "a", world.span(0, "a", 0));
+        let b = world.define(0, "b", world.span(0, "b", 0));
+        let union = several(&[a, b], AmbiguityKind::Union);
+        world.refer(0, world.span(0, "c", 0), ReferenceUse::Use, union);
+        let tie = several(&[a, b], AmbiguityKind::Competing);
+        world.refer(0, world.span(0, "d", 0), ReferenceUse::Use, tie);
         assert_eq!(
-            parse(&encode(data(vec![twice])).unwrap()).documents[0]
-                .symbols
-                .len(),
-            1
+            rows(&world.index().documents[0])[2..],
+            [(0, 4, 5, "a", 0), (0, 4, 5, "b", 0)]
         );
-
-        // A record in two documents is a collision.
-        let (one, two) = (
-            doc("a.py", "", vec![], vec![info(a.clone())]),
-            doc("b.py", "", vec![], vec![info(a)]),
-        );
-        assert!(matches!(
-            encode(data(vec![one, two])),
-            Err(ScippyError::SymbolCollision { .. })
-        ));
     }
 
     #[test]
-    fn two_documents_may_use_the_same_local_id() {
-        let source = "x\n";
-        let local = |path| {
-            doc(
-                path,
-                source,
-                vec![occ(source, "x", 0, SymbolId::local(1), Role::Definition)],
-                vec![],
-            )
+    fn an_override_implements_its_bases_and_only_a_named_outside_entity_is_external() {
+        let mut world = World::new(&[("a.py", "a b c d\n"), ("lost.py", "")]);
+        let a = world.define(0, "a", world.span(0, "a", 0));
+        let b = world.define(0, "b", world.span(0, "b", 0));
+        world.snapshot.edges.push(Edge {
+            kind: EdgeKind::Override,
+            file: FileIx(0),
+            span: None,
+            from: Some(Target::Entity(b)),
+            to: to(a),
+            link: None,
+        });
+        for name in ["z", "y", "unused"] {
+            world.snapshot.outside.push(OutsideEntity {
+                key: name.to_owned(),
+                kind: kind(SymbolKind::Class),
+                name: name.to_owned(),
+            });
+        }
+        for (name, id) in [("c", 0), ("d", 1)] {
+            let target = Outcome::resolved(Target::Outside(OutsideId(id)));
+            world.refer(0, world.span(0, name, 0), ReferenceUse::Use, target);
+        }
+        world.snapshot.files[1].status = FileStatus::Lost(LossReason::InvalidUtf8);
+        let index = world.index();
+        assert_eq!(index.documents.len(), 1, "a lost file is no document");
+        let [a, b] = &index.documents[0].symbols[..] else {
+            panic!("two symbols");
         };
-        assert!(encode(data(vec![local("a.py"), local("b.py")])).is_ok());
+        assert!(a.relationships.is_empty());
+        assert_eq!(b.relationships[0].symbol, "a");
+        assert!(b.relationships[0].is_implementation);
+        let external: Vec<_> = index.external_symbols.iter().map(|s| &*s.symbol).collect();
+        assert_eq!(external, ["y", "z"]);
+        assert_eq!(index.external_symbols[0].kind, ScipKind::Class.into());
     }
 
     #[test]
-    fn rejects_duplicate_documents_and_bad_ranges() {
-        let dup = data(vec![
-            doc("a.py", "", vec![], vec![]),
-            doc("a.py", "", vec![], vec![]),
-        ]);
-        assert!(matches!(
-            encode(dup),
-            Err(ScippyError::DuplicateDocument { .. })
-        ));
-
-        let a = sym("a");
-        let bad = |start, end| {
-            let o = Occurrence {
-                start_byte: start,
-                end_byte: end,
-                symbol: a.clone(),
-                role: Role::Reference,
-            };
-            encode(data(vec![doc("a.py", "é\n", vec![o], vec![])]))
+    fn a_range_outside_the_text_is_an_error() {
+        let refer = |start, end| {
+            let mut world = World::new(&[("a.py", "é\n")]);
+            let a = world.define(0, "a", Span::new(0, 0));
+            world.refer(0, Span::new(start, end), ReferenceUse::Use, to(a));
+            world.encode()
         };
         assert!(
-            matches!(bad(0, 9), Err(ScippyError::InvalidRange { .. })),
+            matches!(refer(0, 9), Err(ScipError::InvalidRange { .. })),
             "past the end"
         );
         assert!(
-            matches!(bad(1, 2), Err(ScippyError::InvalidRange { .. })),
+            matches!(refer(1, 2), Err(ScipError::InvalidRange { .. })),
             "inside é"
         );
-        assert!(
-            matches!(bad(2, 2), Err(ScippyError::InvalidRange { .. })),
-            "empty"
-        );
-        assert!(bad(0, 2).is_ok());
+        assert!(refer(0, 2).is_ok());
     }
 
     #[test]
-    fn only_a_definition_may_have_an_empty_range() {
-        let a = sym("a");
-        let at = |start, role| {
-            let o = Occurrence {
-                start_byte: start,
-                end_byte: start,
-                symbol: a.clone(),
-                role,
-            };
-            encode(data(vec![doc("a.py", "é\n", vec![o], vec![])]))
-        };
-        // A module has no name token. Its definition is an empty range.
-        let bytes = at(0, Role::Definition).unwrap();
-        let index = parse(&bytes);
-        let occurrence = &index.documents[0].occurrences[0];
-        assert_eq!(occurrence.symbol_roles, SymbolRole::Definition as i32);
+    fn a_module_is_defined_by_an_empty_range() {
+        let mut world = World::new(&[("a.py", "é\n")]);
+        let a = world.define(0, "a", Span::new(0, 0));
+        assert_eq!(
+            rows(&world.index().documents[0]),
+            [(0, 0, 0, "a", DEFINITION)]
+        );
+        // The range must sit on a character boundary of the text.
+        world.site(0, a, Span::new(1, 1));
         assert!(matches!(
-            occurrence.typed_range,
-            Some(Typed_range::SingleLineRange(ref r))
-                if r.line == 0 && r.start_character == 0 && r.end_character == 0
-        ));
-        // An empty range must sit on a character boundary of the source text.
-        assert!(matches!(
-            at(1, Role::Definition),
-            Err(ScippyError::InvalidRange { .. })
-        ));
-        assert!(matches!(
-            at(0, Role::Reference),
-            Err(ScippyError::InvalidRange { .. })
-        ));
-        assert!(matches!(
-            at(0, Role::Import),
-            Err(ScippyError::InvalidRange { .. })
+            world.encode(),
+            Err(ScipError::InvalidRange { .. })
         ));
     }
 
@@ -897,239 +621,5 @@ mod tests {
             "file:///tmp/a%20b/%C3%BC"
         );
         assert!(root_uri(Path::new("relative/dir")).is_err());
-    }
-
-    #[test]
-    fn atomic_write_replaces_the_file_and_leaves_no_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("index.scip");
-        fs::write(&out, b"old").unwrap();
-        write_index(data(vec![doc("a.py", "", vec![], vec![])]), &out).unwrap();
-        assert_eq!(parse(&fs::read(&out).unwrap()).documents.len(), 1);
-        let names: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["index.scip"]);
-    }
-
-    fn dir_names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// A counter that gives each of `counts` once.
-    fn counts(counts: &[u64]) -> impl FnMut() -> u64 + '_ {
-        let mut counts = counts.iter();
-        move || *counts.next().expect("a free temporary name")
-    }
-
-    #[test]
-    fn atomic_write_keeps_a_precreated_temporary_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("index.scip");
-        fs::write(&out, b"old").unwrap();
-        // The current naming, so that the write must skip this file.
-        let taken = dir.path().join(temp_name(0));
-        fs::write(&taken, b"sentinel").unwrap();
-        write_atomic_with(&out, b"new", counts(&[0, 1])).unwrap();
-        assert_eq!(fs::read(&out).unwrap(), b"new");
-        assert_eq!(fs::read(&taken).unwrap(), b"sentinel");
-        assert_eq!(
-            dir_names(dir.path()),
-            [temp_name(0), "index.scip".to_owned()]
-        );
-    }
-
-    #[test]
-    fn atomic_write_skips_a_taken_counter_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("index.scip");
-        // The counter gives the taken names first, so the collision happens on every run.
-        let taken: Vec<_> = (7..10)
-            .map(|n| {
-                let p = dir.path().join(temp_name(n));
-                fs::write(&p, b"sentinel").unwrap();
-                p
-            })
-            .collect();
-        let (_, temp) = create_temp(&out, counts(&[7, 8, 9, 10])).unwrap();
-        assert_eq!(temp, dir.path().join(temp_name(10)));
-        for p in taken {
-            assert_eq!(fs::read(&p).unwrap(), b"sentinel");
-        }
-    }
-
-    #[test]
-    fn atomic_write_gives_up_when_every_name_is_taken() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("index.scip");
-        fs::write(dir.path().join(temp_name(0)), b"sentinel").unwrap();
-        let Err(ScippyError::Io { path, source }) = write_atomic_with(&out, b"new", || 0) else {
-            panic!("a write with no free name must fail");
-        };
-        assert_eq!(path, dir.path().join(temp_name(0)));
-        assert_eq!(source.kind(), std::io::ErrorKind::AlreadyExists);
-        assert!(!out.exists());
-    }
-
-    #[test]
-    fn an_output_name_of_the_longest_length_is_written() {
-        let dir = tempfile::tempdir().unwrap();
-        // 255 bytes is the longest name that a file system takes. A temporary name that held it
-        // would be longer, and the create would fail.
-        for length in [235, 236, 245, 255] {
-            let name = format!("{}.scip", "a".repeat(length - ".scip".len()));
-            assert_eq!(name.len(), length);
-            let out = dir.path().join(&name);
-            write_scip(&out, b"one").unwrap();
-            write_scip(&out, b"two").unwrap();
-            assert_eq!(fs::read(&out).unwrap(), b"two");
-        }
-        assert_eq!(dir_names(dir.path()).len(), 4);
-    }
-
-    #[test]
-    fn an_error_names_the_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        // The folder does not exist, so the create of the temporary file fails.
-        let missing = dir.path().join("none").join("index.scip");
-        let Err(ScippyError::Io { path, .. }) = write_scip(&missing, b"x") else {
-            panic!("a missing folder must fail");
-        };
-        assert_eq!(path.parent(), missing.parent());
-        let name = path.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with(".scippy-tmp-"), "{name}");
-        // The rename fails: a folder holds the output name. The message names both paths.
-        let out = dir.path().join("index.scip");
-        fs::create_dir(&out).unwrap();
-        let Err(error) = write_scip(&out, b"x") else {
-            panic!("a folder cannot be replaced by a file");
-        };
-        let text = error.to_string();
-        assert!(text.contains(".scippy-tmp-"), "{text}");
-        assert!(text.contains(&out.display().to_string()), "{text}");
-    }
-
-    #[test]
-    fn the_folder_sync_reports_a_failure_and_accepts_a_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        sync_parent(&dir.path().join("index.scip")).unwrap();
-        let Err(ScippyError::Io { path, .. }) = sync_parent(&dir.path().join("none/index.scip"))
-        else {
-            panic!("a missing folder cannot be synced");
-        };
-        assert_eq!(path, dir.path().join("none"));
-        // A bare file name means the current folder.
-        sync_parent(Path::new("index.scip")).unwrap();
-    }
-
-    #[test]
-    fn a_failed_rename_keeps_the_destination_and_removes_the_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        // A directory cannot be replaced by a file, so the rename fails.
-        let out = dir.path().join("index.scip");
-        fs::create_dir(&out).unwrap();
-        fs::write(out.join("keep"), b"old").unwrap();
-        assert!(matches!(
-            write_scip(&out, b"new"),
-            Err(ScippyError::Io { .. })
-        ));
-        assert_eq!(fs::read(out.join("keep")).unwrap(), b"old");
-        assert_eq!(dir_names(dir.path()), ["index.scip"]);
-    }
-
-    #[test]
-    fn concurrent_writes_each_give_one_complete_payload() {
-        let dir = tempfile::tempdir().unwrap();
-        let handles: Vec<_> = (0..16u8)
-            .map(|i| {
-                let out = dir.path().join(format!("out-{}.scip", i % 4));
-                std::thread::spawn(move || {
-                    let payload = vec![i; 64 * 1024];
-                    write_scip(&out, &payload).unwrap();
-                })
-            })
-            .collect();
-        for h in handles {
-            h.join().unwrap();
-        }
-        for k in 0..4u8 {
-            let got = fs::read(dir.path().join(format!("out-{k}.scip"))).unwrap();
-            assert_eq!(got.len(), 64 * 1024);
-            assert!(got.iter().all(|b| *b == got[0]));
-            assert_eq!(got[0] % 4, k);
-        }
-        assert_eq!(dir_names(dir.path()).len(), 4);
-    }
-
-    #[test]
-    fn a_failed_open_removes_no_file_and_leaves_no_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("none").join("index.scip");
-        assert!(write_scip(&missing, b"x").is_err());
-        assert!(dir_names(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn a_failed_write_leaves_the_old_output_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("index.scip");
-        fs::write(&out, b"old").unwrap();
-        // A collision stops the run before any file operation.
-        let source = "a\n";
-        let (a, b) = (sym("a"), sym("a"));
-        let (one, two) = (
-            doc(
-                "a.py",
-                source,
-                vec![occ(source, "a", 0, a, Role::Definition)],
-                vec![],
-            ),
-            doc(
-                "b.py",
-                source,
-                vec![occ(source, "a", 0, b, Role::Definition)],
-                vec![],
-            ),
-        );
-        assert!(write_index(data(vec![one, two]), &out).is_err());
-        assert_eq!(fs::read(&out).unwrap(), b"old");
-        // A missing directory fails without a temporary file.
-        let missing = dir.path().join("none").join("index.scip");
-        assert!(matches!(
-            write_index(data(vec![]), &missing),
-            Err(ScippyError::Io { .. })
-        ));
-    }
-
-    #[test]
-    fn writes_each_external_symbol_once_in_symbol_order() {
-        let mut one = data(vec![doc("a.py", "", vec![], vec![])]);
-        one.external_symbols = vec![info(sym("b")), info(sym("a")), info(sym("b"))];
-        let index = parse(&encode(one).unwrap());
-        let names: Vec<&str> = index
-            .external_symbols
-            .iter()
-            .map(|s| s.symbol.as_str())
-            .collect();
-        assert_eq!(names, [sym("a").as_str(), sym("b").as_str()]);
-        assert!(index.documents[0].symbols.is_empty());
-    }
-
-    #[test]
-    fn rejects_conflicting_external_symbol_records() {
-        let mut one = data(vec![doc("a.py", "", vec![], vec![])]);
-        let mut other = info(sym("a"));
-        other.display_name = "other".into();
-        one.external_symbols = vec![info(sym("a")), other];
-        assert!(matches!(
-            encode(one),
-            Err(ScippyError::SymbolCollision { .. })
-        ));
     }
 }

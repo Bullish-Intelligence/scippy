@@ -46,16 +46,8 @@ pub enum LossReason {
     ManifestError,
     /// A name that is not UTF-8.
     NonUtf8Path,
-    /// An extra root whose files cannot be listed.
-    RootListFailed,
-    /// Two projects of one pack have the same root name.
-    RootNameCollision,
-    /// An extra root that does not exist or cannot be opened.
-    RootUnavailable,
     /// Another file shadows the file, so no import reaches it. This is not lost input.
     ShadowedFile,
-    /// A support file that cannot be read or parsed.
-    SupportFileError,
     /// A symbolic link, which the run does not follow.
     SymlinkSkipped,
     /// A file with a syntax error.
@@ -72,7 +64,7 @@ pub enum LossReason {
 
 impl LossReason {
     /// Every reason, in the order of its code.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 15] = [
         Self::AmbiguousLanguage,
         Self::BindError,
         Self::FileTooLarge,
@@ -81,11 +73,7 @@ impl LossReason {
         Self::InvalidUtf8,
         Self::ManifestError,
         Self::NonUtf8Path,
-        Self::RootListFailed,
-        Self::RootNameCollision,
-        Self::RootUnavailable,
         Self::ShadowedFile,
-        Self::SupportFileError,
         Self::SymlinkSkipped,
         Self::SyntaxError,
         Self::UnclassifiedError,
@@ -105,11 +93,7 @@ impl LossReason {
             Self::InvalidUtf8 => "invalid-utf8",
             Self::ManifestError => "manifest-error",
             Self::NonUtf8Path => "non-utf8-path",
-            Self::RootListFailed => "root-list-failed",
-            Self::RootNameCollision => "root-name-collision",
-            Self::RootUnavailable => "root-unavailable",
             Self::ShadowedFile => "shadowed-file",
-            Self::SupportFileError => "support-file-error",
             Self::SymlinkSkipped => "symlink-skipped",
             Self::SyntaxError => "syntax-error",
             Self::UnclassifiedError => "unclassified-error",

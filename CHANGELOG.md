@@ -10,15 +10,19 @@ This release reads no database of an older version. The next `scippy index` rebu
 ### Changed
 
 - The crate `scippy-metalayer` is gone. `scippy::index_and_publish` is the run of the command line, and `scippy::store` holds `FactsStore`, `Facts` with the queries, and `IdentityStore`. `ScippyError` has no variants for a store: they are in `StoreError`, and `scippy::Error` holds both.
-- The facts storage format version is 18. The database holds the canonical `Snapshot`, one JSON text for each value. The `metalayer` commands print the same fields as before. `revision.input_digest` is a digest of all facts, and there is no incremental publish.
+- The facts storage format version is 19. The database holds the canonical `Snapshot`, one JSON text for each value. `revision.input_digest` is a digest of all facts, and there is no incremental publish.
 - The identity store keeps an annotation for review (`ambiguous`, with the new place as a candidate) where it guessed before: an equal name in another file, or an equal heading under another parent, with other content.
 - A renamed heading, and two equal headings that change places, keep their annotations. They get the state `moved`. A section of less than 10 words does not.
 - An annotation waits for review when its text has a new place and other text has the old name.
 - `metalayer check` and `explain` report a source file as `missing` when a folder of its path is a file now. Before, they failed.
 - `scippy index --json` has no `graph_cache` and no `root_reuse`: no cache of that kind exists any more.
 - `SCIPPY_IDENTITY_MIN_BODY_TOKENS` is gone.
-- The shared types moved to the new crate `scippy-model`, which depends on no other crate of the workspace. `scippy-core` re-exports them, so each path `scippy_core::X` stays. Output does not change. Two details of the API change: `ProjectRelativePath::new` returns `PathError` (it returned `ScippyError`), and `ScippyError::InvalidPath` holds that `PathError` with the same message. `Bound` is no longer `#[non_exhaustive]`.
-- The analysis result keeps typed records from the pipeline to the SCIP encoder. Before, it turned them into text and parsed the text again to encode the index, and that step could fail with an error for an unknown role or kind. Now the encoder reads the typed values and cannot fail on them. The SCIP bytes do not change. Field types of the records change: `AnalysisDocument::path` is a `ProjectRelativePath`; `AnalysisOccurrence` has `symbol: SymbolId` and `role: Role`; `AnalysisSymbol` has `symbol: SymbolId`, `kind: SymbolKind`, and lists of `SymbolId`; `AnalysisSite` has `symbol: SymbolId` and `kind: DeclKind`; `AnalysisDiagnostic` has `severity: Severity` and `stage: Stage`. The text of each value stays: `Role::code`, `SymbolKind::name`, `DeclKind::code`, `Severity::code`, `Stage::code`, and the serde form give the same text as before. `SymbolId` and `Role` are new exports of `scippy-core`. `SymbolId::parse` checks the SCIP symbol grammar once. `Role::from_code` and `SymbolKind::from_name` are gone.
+- The shared types moved to the new crate `scippy-model`, which depends on no other crate of the workspace. `scippy-core` re-exports the ones that a pack and a caller of `analyze` need. `ProjectRelativePath::new` returns `PathError`.
+- `AnalysisResult` holds one fact set: `snapshot()`, `report()`, `scip_bytes()` and `write_trace()`. The records with `documents()`, `references()`, `lost_files()` and the rest are gone, and so is `encode_scip`. The SCIP encoder reads the `Snapshot`.
+- A language pack has one contract, `LanguagePack` with `PreparedPack`. A pack names the target of a reference by its document and declaration, not by a position in a text. `Engine`, `NativeAnalysis` and the `Native*` types are gone: the types are `PackInput`, `PackOutput`, `PackDocument`, `PackDeclaration`, `PackReference` and `PackLink`. A pack without analysis is not possible any more.
+- A class whose base has two declarations no longer gets the warning `hierarchy-inconsistent` for the fault of one of them.
+- A trace line has three columns: the place, the outcome, and the targets or the reason.
+- `SCIPPY_SHARD_LOG` is `SCIPPY_STAGE_LOG`. The stage of the warning `hierarchy-inconsistent` is `Resolve`.
 - The tests build with the `dev` profile. The `gate` profile is gone. The new profile `fast` is an incremental optimized build for the edit loop.
 - `--max-total-bytes` limits each language pack on its own. Before, many notes could use up the total and push out source files. The default for notes is 256 MiB.
 - The limits that a pack suggests apply to the files of that pack only. `Config::limits` of the crate `scippy` is a `LimitOverrides`.
@@ -30,11 +34,13 @@ This release reads no database of an older version. The next `scippy index` rebu
 - The path of a source file in the text of a note is a reference to the file, the line or the declaration: `src/app.py`, `src/app.py:12` or `src/app.py::Class.method`.
 - A Rust pack. It follows modules, `use`, paths, patterns and generic parameters, links the crates of a workspace through `Cargo.toml`, and links the parts of a type that code reaches through the type or `self`. It does no type inference. `packs/rust/RESOLUTION.md` lists what it resolves and how it compares with `rust-analyzer`.
 - A Notes pack (every `.md` file). It is early. `docs/plan.md` lists its known defects.
-- For packs: a `[modules]` table turns on lookup in a tree of modules, and `(#adjacent? @a @b)` in a query keeps a match only when nothing but whitespace stands between two captures. `NativeDeclaration::local` and `NativeDocument::named_scopes` are new fields of the native contract.
+- For packs: a `[modules]` table turns on lookup in a tree of modules, and `(#adjacent? @a @b)` in a query keeps a match only when nothing but whitespace stands between two captures.
 - The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. The store keeps an annotation on its code or note through edits, moves and renames, and leaves it for review when it is not sure. `Indexed::publish` binds and writes a run.
 
 ### Fixed
 
+- A base class that adds no members, such as `Generic[T]`, no longer breaks the order of the class. Before, the members of many generic classes had no target: in `mypy` 6,021 references more resolve now.
+- A file that a pack cannot analyze has a row with the reason in the facts. Before, it had none.
 - The crates of the library, which no release has yet: `Indexed::scip_bytes` gives the bytes of the command line, `Snapshot::canonicalize` keeps the relations on their files, and a Rust project can be published.
 - The SCIP index holds the links of notes to notes and to code. An embed has the read-access role.
 - A link that leaves the project has the reason `outside-project`. Before, it could reach a file of the same name in the project. A Markdown link is a path and no longer searches by name.
@@ -58,6 +64,7 @@ This release reads no database of an older version. The next `scippy index` rebu
 
 ### Removed
 
+- Options and output fields that did nothing: `--jobs`, `--project-root-only` and `--roots-links-only`; `project_root_only`, `roots_links_only`, `bounded`, `bounded_by_kind`, `unjoined_end_kinds`, `multi_target` and `search_work` of `scippy index --json`; `limited` of references, relations and supports; `root` and `real_path` of files; `root_set.shards`; `anchor` of edges; and the edge kind `alias`. A script that passes one of the options fails with a usage error.
 - Remove the hidden flag `scippy index --reuse-unchanged-roots`. A script that passes it now fails with a usage error. Delete the flag from the script.
 - Remove the Stack Graphs Python path and the four fork dependencies. The Scippy Python pack is now the only Python engine. Delete the `--engine` flag, the Python/TypeScript/Loci registry choices, the graph cache, root reuse, the resolve memo and `Session`, the resolver limits and their flags and environment switches, and the Stack Graphs binding engine, cache, scheduler and tests. The Python pack now owns its builtins and stub data under `packs/python/data`, its project model and symbol naming, and embeds the whole `packs/python` folder once.
 - Remove the TypeScript and Loci packs with their tests, fixtures and golden files, the `scippy notes` command, `docs/notes-protocol.md` and `scripts/loci-oracle.sh`. The note identity family and its unit tests remain.

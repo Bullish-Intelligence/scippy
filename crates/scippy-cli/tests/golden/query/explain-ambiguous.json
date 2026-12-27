@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<root>",
-    "shards": []
+    "project_root": "<root>"
   },
   "input_complete": false,
   "analysis_exact": true,
@@ -46,8 +45,7 @@
     "relations": [
       {
         "kind": "import",
-        "supports": 1,
-        "limited": 0
+        "supports": 1
       }
     ],
     "supports": [
@@ -57,14 +55,12 @@
           107,
           111
         ],
-        "limited": null,
         "line": 7,
         "column": 26,
         "reference": {
           "kind": "plain",
           "outcome": "resolved",
           "reason": null,
-          "limited": null,
           "ambiguity": null,
           "unordered": null,
           "candidates": []
@@ -83,7 +79,6 @@
           "kind": "plain",
           "outcome": "ambiguous",
           "reason": null,
-          "limited": null,
           "ambiguity": "competing",
           "unordered": false,
           "candidates": [

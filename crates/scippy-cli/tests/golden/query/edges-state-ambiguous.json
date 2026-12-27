@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<root>",
-    "shards": []
+    "project_root": "<root>"
   },
   "input_complete": false,
   "analysis_exact": true,
@@ -35,7 +34,6 @@
         "source": null,
         "target": null,
         "target_path": null,
-        "anchor": null,
         "link_kind": "wikilink",
         "label": "[[dup]]",
         "state": "ambiguous",

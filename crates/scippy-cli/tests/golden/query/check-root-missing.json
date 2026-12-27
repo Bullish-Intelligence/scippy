@@ -16,8 +16,7 @@
   },
   "root_set": {
     "key": "<root_key>",
-    "project_root": "<tmp>/scratch/check-root-project/project",
-    "shards": []
+    "project_root": "<tmp>/scratch/check-root-project/project"
   },
   "input_complete": false,
   "analysis_exact": true,
