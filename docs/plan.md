@@ -386,6 +386,10 @@ measurement it prevented.
 ## Open decisions
 
 - Decided by the owner on 2026-12-27: Scippy has no licence file.
+- Open: the copying terms of third-party files. `packs/python/data` holds the typeshed-derived
+  `builtins.py` and stub files, with their existing headers; the owner still needs to confirm the
+  terms. Verify source and copying terms before more third-party query files or builtins data
+  come into the tree.
 - Decided by the owner on 2026-12-25: to use notes and code together is a goal of the library. The
   Python, Rust and Notes packs all stay on by default, and no flag turns them on. The defects of the
   Notes pack in [step 6 of the review](#step-6) come first in the work that follows.
