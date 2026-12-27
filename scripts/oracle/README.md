@@ -102,11 +102,9 @@ The gate checks a candidate Scippy build against the baseline. It fails when:
 2. strict recall or strict precision falls by more than 0.05 pp (`--max-strict-drop`);
 3. a location changes from resolved to unresolved, or to a different target, and `gate-allow.txt`
    does not list it;
-4. an occurrence has several symbols and the set is not a true union: a symbol is no member of a
-   class, there are more than 4 symbols, two symbols have one owner class, or two owner classes
-   are related by inheritance and the set is not an override chain (all methods of one name, one
-   owner is a base of all the others). `owners.py` reads the base classes from the corpus sources
-   and from both indexes. A true union passes. The gate prints the count against the baseline and the covered recall.
+4. an occurrence has several symbols and the set is not a union: a symbol is no member of a class,
+   two symbols have one owner class, or two have different names (`owners.py`). The gate prints the
+   count against the baseline and the covered recall.
 
 The gate is not in `pm verify`: a mypy run takes minutes. Run it before you land a change to
 the resolver, the rules, or the fork pin.

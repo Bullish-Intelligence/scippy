@@ -148,6 +148,10 @@ self_names = ["Self"]
 super_names = ["super"]
 ignore_bases = ["object", "Generic", "Protocol", "ABC"]
 class_wrappers = ["Type", "type"]
+# A call of one of these does not give an instance to take members from: `type(x)` is the class of
+# `x`, `super` under another name stands for a class that the engine does not follow, and the
+# others wrap a function that is then called as itself.
+wrapping_builtins = ["type", "super", "staticmethod", "classmethod", "property"]
 enter = ["__enter__", "__aenter__"]
 iter_methods = ["__iter__", "__aiter__"]
 # A star import skips names that start with this text.

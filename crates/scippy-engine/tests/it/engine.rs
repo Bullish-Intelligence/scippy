@@ -3213,6 +3213,34 @@ mod builtin_classes {
     use super::*;
 
     #[test]
+    fn a_builtin_that_wraps_a_function_gives_no_value_of_its_own() {
+        let code = "\
+class V:
+    major = 1
+
+def make():
+    return V()
+
+class C:
+    parser = staticmethod(make)
+
+    @classmethod
+    def parse(cls):
+        return cls.parser().major
+
+next_in_order = super
+
+class D(C):
+    def __init__(self):
+        next_in_order(D, self).__init__()
+";
+        // What the wrapped function returns is not followed. It is not a `staticmethod` either.
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "major", 1), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "__init__", 1), "unresolved receiver-unknown");
+    }
+
+    #[test]
     fn a_member_of_a_builtin_class_is_the_one_of_the_first_class_in_its_order() {
         let code = "\
 def f(a: str, b: bool, e: ExceptionGroup, t: type):

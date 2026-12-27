@@ -182,9 +182,8 @@ impl Resolver<'_> {
             let result = match (&atom, calling) {
                 (Atom::Class(class), Calling::Direct) => vec![Atom::Inst(*class, Vec::new())],
                 (Atom::Func(func, bound), _) => self.returned(*func, bound.as_deref(), calling),
-                // The class of classes gives the class of its argument.
                 (Atom::Builtin(class, _), Calling::Direct)
-                    if !self.pack.types.class_wrappers.contains(class) =>
+                    if !self.pack.types.wrapping_builtins.contains(class) =>
                 {
                     builtin_value(class)
                 }

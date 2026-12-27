@@ -84,6 +84,8 @@ pub(crate) struct RawTypes {
     #[serde(default)]
     class_wrappers: Vec<String>,
     #[serde(default)]
+    wrapping_builtins: Vec<String>,
+    #[serde(default)]
     enter: Vec<String>,
     #[serde(default)]
     iter_methods: Vec<String>,
@@ -164,6 +166,9 @@ pub(crate) struct TypeTable {
     pub ignore_bases: Vec<String>,
     /// Written wrappers that pass their argument through, such as an optional type.
     pub wrappers: BTreeMap<String, Pick>,
+    /// Built-in classes whose call gives what their argument is or does, not one of their
+    /// instances.
+    pub wrapping_builtins: Vec<String>,
     /// Written wrappers that name the class itself, not its instances.
     pub class_wrappers: Vec<String>,
     /// Containers: the arguments that a loop yields.
@@ -193,6 +198,7 @@ impl TryFrom<RawTypes> for TypeTable {
             ignore_bases: raw.ignore_bases,
             wrappers: picks(raw.wrappers).map_err(|e| bad(format!("types.wrappers {e}")))?,
             class_wrappers: raw.class_wrappers,
+            wrapping_builtins: raw.wrapping_builtins,
             iterate: picks(raw.iterate).map_err(|e| bad(format!("types.iterate {e}")))?,
             index: picks(raw.index).map_err(|e| bad(format!("types.index {e}")))?,
             tuples: raw.tuples,
