@@ -363,6 +363,11 @@ impl<'a> Resolver<'a> {
         for &id in bindings {
             if matches!(self.def(id).binding, Binding::Imported(_)) {
                 route = Route::Import;
+            } else if !self.limit_hit() {
+                // It leads to itself. A name with many bindings has one list of sites, not an
+                // entity for each.
+                reached.sites.push(id);
+                continue;
             }
             reached.add(self.follow_ns(id, namespace));
         }
@@ -489,7 +494,7 @@ impl Evaluator<QueryKey, QueryValue> for Resolver<'_> {
 /// What the bindings of a name reached.
 #[derive(Default)]
 pub(crate) struct Reached {
-    sites: Vec<DefId>,
+    pub(crate) sites: Vec<DefId>,
     modules: Vec<FileId>,
     /// Every outside target is also a failure, as the reason that it counts as.
     outside: Vec<Outside>,

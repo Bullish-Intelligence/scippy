@@ -465,6 +465,9 @@ pub struct Index {
     pub by_name: HashMap<String, Vec<LocalDef>>,
     /// The lexical declarations of each name, by the code that can see them.
     visible: HashMap<String, Cover<LocalDef>>,
+    /// The declarations of each scope by name, without the imports. A member lookup reads one
+    /// scope, and many scopes can declare a name.
+    pub in_scope: HashMap<ScopeId, HashMap<String, Vec<LocalDef>>>,
     pub def_at: HashMap<Span, LocalDef>,
     /// The lexical declarations that are not imports, by the extent of the declaration.
     pub by_extent: HashMap<Span, LocalDef>,
@@ -509,7 +512,8 @@ impl FileFacts {
         self.refs.len()
     }
 
-    /// Give the binding another name: the one that the target of its import gives it.
+    /// Give the binding another name: the one that the target of its import gives it. Only an
+    /// import gets one, so the names of the declarations of each scope do not change.
     pub(crate) fn rename(&mut self, id: LocalDef, name: String) {
         let old = std::mem::replace(&mut self.defs[id.0 as usize].name, name.clone());
         if let Some(named) = self.index.by_name.get_mut(&old) {
@@ -558,6 +562,12 @@ impl FileFacts {
     pub(crate) fn defs_visible(&self, name: &str, at: u32) -> Vec<LocalDef> {
         let cover = self.index.visible.get(name);
         cover.map_or_else(Vec::new, |c| c.holding(at))
+    }
+
+    /// The declarations of `name` in `scope`. Imports are not among them.
+    pub fn declared_in(&self, scope: ScopeId, name: &str) -> &[LocalDef] {
+        let names = self.index.in_scope.get(&scope);
+        names.and_then(|n| n.get(name)).map_or(&[], Vec::as_slice)
     }
 
     pub fn ref_at(&self, span: Span) -> Option<RefIndex> {

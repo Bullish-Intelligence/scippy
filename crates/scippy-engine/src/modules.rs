@@ -423,6 +423,13 @@ impl Resolver<'_> {
                 file,
                 local: *local,
             };
+            // A declaration leads to itself. A name with many bindings has one list of sites, not
+            // an entity for each.
+            if matches!(self.def(id).binding, Binding::Declared(_)) {
+                (any, declared) = (true, true);
+                reached.sites.push(id);
+                continue;
+            }
             let outcome = self.follow_item(id, namespace);
             if let Outcome::Unresolved(Reason::NameNotInModule | Reason::Cyclic) = outcome {
                 let elsewhere = namespace != ANY
@@ -435,7 +442,6 @@ impl Resolver<'_> {
                 }
             }
             any = true;
-            declared |= self.def(id).decl().is_some();
             match outcome {
                 Outcome::Resolved(Target::Outside(_)) => outside.push(outcome),
                 found => reached.add(found),
@@ -670,13 +676,11 @@ impl Resolver<'_> {
     ) -> Vec<DefId> {
         let facts = self.facts(file);
         facts
-            .defs_named(name)
+            .declared_in(scope, name)
             .iter()
             .filter(|id| {
                 let def = facts.def(**id);
-                def.scope == scope
-                    && matches!(def.reach, Reach::Member)
-                    && joins(namespace, def.namespace)
+                matches!(def.reach, Reach::Member) && joins(namespace, def.namespace)
             })
             .map(|local| DefId {
                 file,

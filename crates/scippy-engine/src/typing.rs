@@ -5,6 +5,8 @@
 //! function, never follows control flow, and never solves a type variable. A name with no
 //! written type has the type `Unknown`, and every answer that depends on it stays unresolved.
 
+use std::collections::HashSet;
+
 use scippy_model::DeclKind;
 
 use crate::capture::{Packing, Receiver};
@@ -16,7 +18,7 @@ use crate::span::Span;
 use crate::tables::Pick;
 
 /// What an expression can be.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Atom {
     /// An instance of a class of the project, with the type arguments that the code wrote.
     Inst(DefId, Vec<Ty>),
@@ -49,6 +51,38 @@ pub(crate) fn extend_unique(into: &mut Ty, atoms: impl IntoIterator<Item = Atom>
         if !into.contains(&atom) {
             into.push(atom);
         }
+    }
+}
+
+/// The length from which a union keeps a set of its atoms.
+const SHORT_UNION: usize = 16;
+
+/// A union that many types add to, such as the types of all declarations of a name. A long one
+/// keeps a set of its atoms, so adding to it does not take longer as it grows.
+#[derive(Default)]
+pub(crate) struct Union {
+    atoms: Ty,
+    held: HashSet<Atom>,
+}
+
+impl Union {
+    pub fn extend(&mut self, atoms: impl IntoIterator<Item = Atom>) {
+        for atom in atoms {
+            if self.atoms.len() < SHORT_UNION {
+                extend_unique(&mut self.atoms, [atom]);
+                continue;
+            }
+            if self.held.is_empty() {
+                self.held.extend(self.atoms.iter().cloned());
+            }
+            if self.held.insert(atom.clone()) {
+                self.atoms.push(atom);
+            }
+        }
+    }
+
+    pub fn into_ty(self) -> Ty {
+        self.atoms
     }
 }
 
@@ -129,11 +163,11 @@ impl Resolver<'_> {
             .collect();
         let classes_only = written.iter().all(|id| self.member_scope(*id).is_some());
         let used = if classes_only { ids } else { &written };
-        let mut out = Ty::new();
+        let mut out = Union::default();
         for id in used {
-            extend_unique(&mut out, self.def_ty(*id));
+            out.extend(self.def_ty(*id));
         }
-        out
+        out.into_ty()
     }
 
     /// The type of a declaration. A name that depends on its own type has the least type that

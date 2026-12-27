@@ -279,10 +279,9 @@ impl Resolver<'_> {
             let Some(scope) = self.member_scope(body) else {
                 continue;
             };
-            let declared = facts.defs_named(name).iter().filter(|l| {
+            let declared = facts.declared_in(scope, name).iter().filter(|l| {
                 let def = facts.def(**l);
-                def.scope == scope
-                    && !def.replaced
+                !def.replaced
                     && def.kind() != Some(DeclKind::TypeParameter)
                     && matches!(def.binding, Binding::Declared(_))
             });

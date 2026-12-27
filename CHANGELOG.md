@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A file in which many scopes bind one name, such as 16,000 functions with a local `x`, no longer takes quadratic time.
+- A scope with thousands of bindings of one name, such as many classes or assignments of that name, is indexed much faster. The output does not change.
 
 ## [0.8.0] - 2026-12-27
 

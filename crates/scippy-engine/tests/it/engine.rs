@@ -1461,6 +1461,32 @@ mod limits {
         assert_eq!(r.at("m.py", "m", 1), "unresolved too-deep");
     }
 
+    /// A name with thousands of declarations. Each use before them can mean all of them, so the
+    /// time grows with uses times declarations, and no faster. It took minutes when each
+    /// declaration was compared with each other one. The limit is far above the time that a debug
+    /// build takes. The answers are read without [`run`], which writes each of them as text.
+    #[test]
+    fn a_name_of_thousands_of_classes_resolves_in_time() {
+        let class = "class A:\n    def m(self): ...\n";
+        let code = [class, &"A().m\n".repeat(100), &class.repeat(3000)].concat();
+        let start = std::time::Instant::now();
+        let inventory = Inventory::new(pack(), raw(&[("m.py", &code)])).expect("one path");
+        let linked = LinkedFacts::link(inventory.parse().expect("the file parses"));
+        let time = start.elapsed();
+        assert!(time < std::time::Duration::from_secs(60), "{time:?}");
+        let file = inventory.ids().next().expect("one file");
+        let members: Vec<usize> = linked
+            .references(file)
+            .iter()
+            .filter(|one| linked.site(file, one).text == "m")
+            .map(|one| match one.outcome() {
+                Outcome::Ambiguous(candidates) => candidates.iter().count(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(members, [3001; 100]);
+    }
+
     #[test]
     fn a_hierarchy_within_the_budget_resolves_and_one_over_reports_the_limit() {
         let mut code = String::from("class C0:\n    def m(self): ...\n");

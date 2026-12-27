@@ -74,6 +74,10 @@ impl Entity {
 
     /// The entities of these sites: one for each scope and name.
     pub(crate) fn group(sites: &[Site<'_>]) -> Vec<Self> {
+        // Most lists are of one scope and name, and need no map.
+        if let Ok(one) = Self::new(sites) {
+            return vec![one];
+        }
         let mut parts: BTreeMap<_, Vec<Site<'_>>> = BTreeMap::new();
         for site in sites {
             parts

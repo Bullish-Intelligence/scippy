@@ -13,7 +13,7 @@ use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{Resolver, in_own_value};
 use crate::span::{Span, containing};
 use crate::typing::{
-    Atom, Ty, builtin_value, extend_unique, pick, too_deep, unknown, unknown_after,
+    Atom, Ty, Union, builtin_value, extend_unique, pick, too_deep, unknown, unknown_after,
 };
 
 /// How many instances the search for the element of a loop follows. The evaluation frames do not
@@ -215,7 +215,7 @@ impl Resolver<'_> {
         if let Some(Expr::Container { .. }) = self.facts(file).exprs.get(&callee) {
             return self.ty_of_annotation(file, callee, None);
         }
-        let mut out = Ty::new();
+        let mut out = Union::default();
         for atom in self.ty_of_callee(file, callee) {
             // A value of a class that names another type, such as a name for a function type, is
             // called as a value of that type.
@@ -240,9 +240,9 @@ impl Resolver<'_> {
                 }
                 _ => unknown(),
             };
-            extend_unique(&mut out, result);
+            out.extend(result);
         }
-        out
+        out.into_ty()
     }
 
     /// What the call that names the base classes gives: the classes after the class of the code in
@@ -495,7 +495,7 @@ impl Resolver<'_> {
 
     /// The type of the member `name` of every atom of `object`.
     pub fn member_ty(&self, file: FileId, object: &Ty, name: &str) -> Ty {
-        let mut out = Ty::new();
+        let mut out = Union::default();
         for atom in object {
             let member = match atom {
                 Atom::Module(unit) => self.module_member_ty(*unit, name),
@@ -518,9 +518,9 @@ impl Resolver<'_> {
                 Atom::Func(..) | Atom::Unknown => unknown(),
                 Atom::TooDeep => too_deep(),
             };
-            extend_unique(&mut out, member);
+            out.extend(member);
         }
-        out
+        out.into_ty()
     }
 
     /// The module path `module.name` when the code of the file imports it as a module path.
@@ -555,16 +555,16 @@ impl Resolver<'_> {
             Lookup::Missing => return Ty::new(),
             Lookup::Poison | Lookup::NoOrder(_) => return unknown(),
         };
-        let mut out = Ty::new();
+        let mut out = Union::default();
         for member in found {
             let ty = if self.is_callable(member) {
                 self.method_ty(owner, member)
             } else {
                 self.def_ty(member)
             };
-            extend_unique(&mut out, ty);
+            out.extend(ty);
         }
-        out
+        out.into_ty()
     }
 
     /// A method is a function bound to its owner. Reading a property calls it.

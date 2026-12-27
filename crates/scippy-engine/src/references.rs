@@ -137,6 +137,9 @@ impl Resolver<'_> {
         let mut unordered = false;
         let mut builtins: Vec<Target> = Vec::new();
         let mut outside_type = false;
+        // The classes of one name can share the members that stand outside their bodies. A list
+        // that the class before gave adds nothing.
+        let mut previous = Vec::new();
         for atom in object {
             match atom {
                 Atom::Inst(class, _) | Atom::Class(class) | Atom::Super(class) => {
@@ -146,7 +149,12 @@ impl Resolver<'_> {
                         Search::OwnAndBases
                     };
                     match self.class_members(*class, name, search) {
-                        Lookup::Found(sites) => groups.extend(self.entities(&sites)),
+                        Lookup::Found(sites) => {
+                            if sites != previous {
+                                groups.extend(self.entities(&sites));
+                                previous = sites;
+                            }
+                        }
                         Lookup::Poison => {
                             return Answer::unresolved(Reason::MemberMayBeInExternalBase);
                         }
