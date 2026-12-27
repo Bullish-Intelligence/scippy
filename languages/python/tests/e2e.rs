@@ -2588,6 +2588,53 @@ fourth = 0
     assert_eq!(at("[fourth for", "fourth"), [global("use/fourth.")]);
 }
 
+#[test]
+fn a_project_module_named_typing_wins_over_the_stub() {
+    let scratch = tempfile::tempdir().unwrap();
+    fs::write(scratch.path().join("typing.py"), "class Any:\n    pass\n").unwrap();
+    fs::write(
+        scratch.path().join("use.py"),
+        "from typing import Any\n\nvalue: Any\n",
+    )
+    .unwrap();
+    let indexed = index_at(scratch.path());
+    assert_eq!(
+        indexed.symbols_of("use.py", "value: Any", "Any"),
+        [global("typing/Any#")]
+    );
+    assert!(indexed.index.external_symbols.is_empty());
+}
+
+/// The module of the library keeps its name against a folder with no package file, and against a
+/// module under a root that does not lie above the importing file.
+#[test]
+fn a_folder_or_a_distant_module_does_not_win_over_the_standard_library() {
+    let scratch = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        ("logging/notes.py", ""),
+        ("tool/pyproject.toml", "[project]\nname = \"tool\"\n"),
+        ("tool/json.py", "def dumps():\n    pass\n"),
+        ("tool/inside.py", "import json\n\njson.dumps()\n"),
+        (
+            "use.py",
+            "import json\nimport logging\n\njson.dumps()\nlogging.info()\n",
+        ),
+    ] {
+        let file = scratch.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let indexed = index_at(scratch.path());
+    assert_eq!(
+        indexed.symbols_of("tool/inside.py", "json.dumps()", "dumps"),
+        [global("tool/json/dumps().")]
+    );
+    for word in ["dumps", "info"] {
+        let found = indexed.symbols_of("use.py", &format!(".{word}()"), word);
+        assert!(found.iter().all(|s| !s.starts_with(PREFIX)), "{found:?}");
+    }
+}
+
 /// What the engine does not do yet, or does wrong. Each test states the wanted answer and fails
 /// today, so no task runs this module. `docs/plan.md` lists the gaps ("Review", step 6).
 /// To see them, run `cargo nextest run -p scippy-python --run-ignored only -E 'test(/^open::/)'`.
@@ -2615,24 +2662,6 @@ mod open {
         assert_eq!(at("level=1", "level"), [global("lib/MoreOpts#level.")]);
         // A class that derives from a class that is no model class takes no field.
         assert!(at("NotModel(own", "own").is_empty());
-    }
-
-    #[test]
-    #[ignore = "open: the stub wins over a module of the project"]
-    fn a_project_module_named_typing_wins_over_the_stub() {
-        let scratch = tempfile::tempdir().unwrap();
-        fs::write(scratch.path().join("typing.py"), "class Any:\n    pass\n").unwrap();
-        fs::write(
-            scratch.path().join("use.py"),
-            "from typing import Any\n\nvalue: Any\n",
-        )
-        .unwrap();
-        let indexed = index_at(scratch.path());
-        assert_eq!(
-            indexed.symbols_of("use.py", "value: Any", "Any"),
-            [global("typing/Any#")]
-        );
-        assert!(indexed.index.external_symbols.is_empty());
     }
 
     #[test]

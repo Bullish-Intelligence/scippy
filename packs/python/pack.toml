@@ -59,13 +59,16 @@ leaf = "identifier"
 # Module paths, `import a.b` and `from .a import b`.
 #
 # A module path is looked up by the steps below, in order. The first step that decides wins.
-#   external       the first segment is a standard library module: it lies outside the project.
+#   external       the first segment is a standard library module: it lies outside the project,
+#                  unless a root above the file holds a module with that name. Python finds the
+#                  module of the project there before the one of the library.
 #   roots          the search roots, as `roots.rs` orders them: the roots above the file first
 #                  (the nearest first), then the others.
 #   package-parent the nearest directory above the file that has no `__init__.py`, as for a
 #                  script. A name that a manifest lists as a dependency never matches here.
 # A directory of a sibling file is not a root. A script that imports a neighbor finds it through
-# `package-parent`, after the standard library and after the declared roots.
+# `package-parent`, after the standard library and after the declared roots. So the library wins
+# over a neighbor that has the name of one of its modules, unless the folder is a root.
 [paths]
 separator = "."
 climb = "."

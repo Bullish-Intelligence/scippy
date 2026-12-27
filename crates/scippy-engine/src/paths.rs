@@ -60,7 +60,10 @@ impl<'a> Paths<'a> {
         let mut folder = None;
         for step in &self.table.steps {
             let (file, found_folder) = match step {
-                Step::External if self.table.external.contains(first.as_str()) => {
+                Step::External
+                    if self.table.external.contains(first.as_str())
+                        && !self.above(from, &segments[..1]) =>
+                {
                     return Located::Outside(Listing::Listed);
                 }
                 Step::External => (None, None),
@@ -125,6 +128,16 @@ impl<'a> Paths<'a> {
         roots
             .iter()
             .find_map(|root| self.file_in(&root.dir, segments))
+    }
+
+    /// A root above the file holds a file for the segments.
+    fn above(&self, from: FileId, segments: &[String]) -> bool {
+        let path = self.inventory.file(from).path().as_str();
+        let roots = self.inventory.roots().for_file(path);
+        roots
+            .iter()
+            .filter(|root| root.holds(path))
+            .any(|root| self.file_in(&root.dir, segments).is_some())
     }
 
     fn folder_in_roots(&self, from: FileId, segments: &[String]) -> Option<String> {
