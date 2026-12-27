@@ -551,6 +551,9 @@ format of each database and no code for an older one.
   bindings. With 4,000 classes of one name, each with a use of a method, this is about 25 s. The most
   bindings of one name in one scope found in five real projects (rich, scrapy, celery, mypy,
   pydantic-ai) is 21, so it is left as it is.
+- Open: a read of an attribute builds the list of all places that assign it, for each read. The time of a
+  class with many methods that each assign and read one attribute then grows with the square of their
+  number. With 16,000 such methods this is about 100 s, and 300 s with 0.8.0.
 - Open: a union is that of the declared type. It does not follow every `isinstance` or `match`, so it can
   name a class that cannot occur at the place.
 - Open: the parameters of `__new__`, an alias written `X: TypeAlias = …`, a call of an alias of a generic
