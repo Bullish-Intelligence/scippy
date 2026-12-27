@@ -196,8 +196,8 @@ impl Resolver<'_> {
     }
 
     /// What the call that names the base classes gives: the classes after the class of the code in
-    /// its order. A call that names no class and no object, in a function with no receiver, has no
-    /// object to take the order from. It gives each base of the class.
+    /// its order. A call that names no class and no object, in a function with no parameter, has
+    /// no object to take the order from. It gives each base of the class.
     fn super_ty(&self, file: FileId, call: Span, callee: Span) -> Ty {
         let Some(class) = self.class_at(file, callee.start) else {
             return unknown();
@@ -205,7 +205,7 @@ impl Resolver<'_> {
         let refs = &self.facts(file).refs;
         let after = refs.partition_point(|r| r.span.start < callee.end);
         let has_arguments = refs.get(after).is_some_and(|r| r.span.start < call.end);
-        if has_arguments || self.in_function_with_receiver(file, callee.start) {
+        if has_arguments || self.in_function_with_parameters(file, callee.start) {
             return vec![Atom::Super(class)];
         }
         let Ok(bases) = self.bases_of(class) else {
@@ -224,8 +224,8 @@ impl Resolver<'_> {
         out
     }
 
-    /// The innermost declared function around `pos` has a parameter that is the receiver.
-    fn in_function_with_receiver(&self, file: FileId, pos: u32) -> bool {
+    /// The innermost declared function around `pos` has a parameter.
+    fn in_function_with_parameters(&self, file: FileId, pos: u32) -> bool {
         let facts = self.facts(file);
         let function = facts
             .defs
@@ -234,15 +234,7 @@ impl Resolver<'_> {
             .min_by_key(|d| d.extent.len());
         function
             .and_then(|f| facts.scope_of_extent(f.extent))
-            .and_then(|scope| facts.index.parameters.get(&scope))
-            .is_some_and(|params| {
-                params.iter().any(|p| {
-                    facts
-                        .def(*p)
-                        .written()
-                        .is_some_and(|w| w.receiver.is_some())
-                })
-            })
+            .is_some_and(|scope| facts.index.parameters.contains_key(&scope))
     }
 
     /// The type of the called expression. A class with type arguments, `Box[int]()`, calls the

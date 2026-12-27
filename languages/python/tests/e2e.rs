@@ -736,7 +736,7 @@ Collects(other=1)
 fn super_in_a_static_method_is_not_the_receiver() {
     let indexed = index("receivers");
     let found = indexed.symbols_of("a.py", "def no_super():\n        return super().x", "x");
-    // The member has no receiver, so the order of the class does not choose `Right#x`. The two
+    // The function has no parameter that `super()` can take as the object, so the order of the class does not choose `Right#x`. The two
     // unrelated owners stay a union.
     assert_eq!(found, [global("a/Left#x."), global("a/Right#x.")]);
 }
@@ -767,6 +767,10 @@ class Both(Right, Left):
     def nested(self):
         return lambda: super().x
 
+    if DEBUG:
+        def traced(self):
+            return super().x
+
 
 class One(Left):
     @staticmethod
@@ -780,6 +784,8 @@ class One(Left):
     assert_eq!(at("def klass(cls):\n        return super().x"), right);
     assert_eq!(at("super(Both, Both).x"), right);
     assert_eq!(at("lambda: super().x"), right);
+    // A method under `if` has no declared receiver, but it has an object all the same.
+    assert_eq!(at("def traced(self):\n            return super().x"), right);
     assert_eq!(
         at("def alone():\n        return super().x"),
         [global("a/Left#x.")]
@@ -857,7 +863,10 @@ def use(names: list[str], **rest: int):
     // A part of a list is a list, not one of its elements.
     assert_eq!(at("[1:].count", "count"), [builtin("list#count().")]);
     // What typeshed declares only on a class of `typing` is in the data too.
-    assert_eq!(at("{}.setdefault", "setdefault"), [builtin("dict#setdefault().")]);
+    assert_eq!(
+        at("{}.setdefault", "setdefault"),
+        [builtin("dict#setdefault().")]
+    );
 }
 
 #[test]
