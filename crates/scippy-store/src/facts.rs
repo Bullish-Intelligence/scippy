@@ -17,7 +17,7 @@ use crate::query::Facts;
 use crate::schema::{Format, OtherVersion, storage};
 
 /// The format version of the facts database.
-pub const FACTS_VERSION: i32 = 19;
+pub const FACTS_VERSION: i32 = 20;
 
 const FORMAT: Format = Format {
     // The bytes spell "SCPY".

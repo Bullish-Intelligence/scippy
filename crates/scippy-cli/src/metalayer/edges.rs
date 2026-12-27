@@ -28,7 +28,7 @@ pub struct Args {
     /// The file of a local target. A local symbol needs it.
     #[arg(long, value_name = "PATH", requires = "to")]
     to_file: Option<String>,
-    /// Keep the edges with this state: resolved, missing, ambiguous, or none.
+    /// Keep the edges with this state: resolved, missing, ambiguous, unindexed, or none.
     #[arg(long, value_name = "S")]
     state: Option<String>,
 }

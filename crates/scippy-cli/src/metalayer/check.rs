@@ -1,7 +1,8 @@
 //! `scippy metalayer check`: is the index fresh.
 //!
 //! The command compares each manifest file that has a stored hash with the disk. It does the
-//! same for the support files, such as `pyproject.toml`. It can also
+//! same for the support files, such as `pyproject.toml`, and it looks again for the paths that
+//! links name and no pack indexes. It can also
 //! compare the SCIP file (`--scip`) and look for new files (`--discover`). It exits 3 when the
 //! index is stale. It ignores `--limit`: a list of this value is never cut.
 //!
@@ -14,7 +15,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
-use scippy::store::{FileState, compare_file, file_state, input_state};
+use scippy::store::{FileState, compare_file, file_state, input_state, probe_state};
 use scippy::{Scippy, Scope};
 use scippy_core::{IndexRequest, LanguagePack, ScippyError, discover_files};
 use serde_json::json;
@@ -95,8 +96,19 @@ pub fn run(args: Args) -> ExitCode {
                 _ => {}
             }
         }
+        // A link can name a path that no pack indexes. Its appearance or removal changes the
+        // facts.
+        for probe in &snapshot.run.probes {
+            match probe_state(&root, probe) {
+                FileState::Changed => changed.push(probe.path.clone()),
+                FileState::Missing => missing.push(probe.path.clone()),
+                _ => {}
+            }
+        }
         changed.sort();
+        changed.dedup();
         missing.sort();
+        missing.dedup();
 
         let mut new = Vec::new();
         if args.discover {

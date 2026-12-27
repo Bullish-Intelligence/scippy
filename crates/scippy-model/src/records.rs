@@ -1,5 +1,8 @@
 //! The records that a snapshot holds: outcomes, outlines, inputs, and diagnostics.
 
+use std::fs::Metadata;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::candidates::Candidates;
@@ -175,6 +178,34 @@ pub struct AnalysisInput {
     pub path: String,
     /// The SHA-256 of the bytes at the start of the run. `None` when the file did not exist.
     pub sha256: Option<String>,
+}
+
+/// A path whose existence shapes the facts, such as an image that a link names. No document
+/// holds it, and the run does not read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathProbe {
+    /// The path below the project root.
+    pub path: String,
+    /// A file or a folder stood there during the run.
+    pub exists: bool,
+}
+
+impl PathProbe {
+    /// The entry at `path` below `root`. It follows no symbolic link, so it never leaves the
+    /// root: a path with a link in it has no entry. `path` has no `.` and no `..`.
+    pub fn entry(root: &Path, path: &str) -> Option<Metadata> {
+        let mut at = root.to_path_buf();
+        let mut found = None;
+        for part in path.split('/').filter(|part| !part.is_empty()) {
+            at.push(part);
+            let entry = std::fs::symlink_metadata(&at).ok()?;
+            if entry.is_symlink() {
+                return None;
+            }
+            found = Some(entry);
+        }
+        found
+    }
 }
 
 /// The kind of identity that the entities of a pack have.

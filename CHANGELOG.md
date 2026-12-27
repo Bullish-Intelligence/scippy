@@ -10,7 +10,7 @@ This release reads no database of an older version. The next `scippy index` rebu
 ### Changed
 
 - The crate `scippy-metalayer` is gone. `scippy::index_and_publish` is the run of the command line, and `scippy::store` holds `FactsStore`, `Facts` with the queries, and `IdentityStore`. `ScippyError` has no variants for a store: they are in `StoreError`, and `scippy::Error` holds both.
-- The facts storage format version is 19. The database holds the canonical `Snapshot`, one JSON text for each value. `revision.input_digest` is a digest of all facts, and there is no incremental publish.
+- The facts storage format version is 20. The database holds the canonical `Snapshot`, one JSON text for each value. `revision.input_digest` is a digest of all facts, and there is no incremental publish.
 - The identity store keeps an annotation for review (`ambiguous`, with the new place as a candidate) where it guessed before: an equal name in another file, or an equal heading under another parent, with other content.
 - A renamed heading, and two equal headings that change places, keep their annotations. They get the state `moved`. A section of less than 10 words does not.
 - An annotation waits for review when its text has a new place and other text has the old name.
@@ -36,6 +36,10 @@ This release reads no database of an older version. The next `scippy index` rebu
 - The path of a source file in the text of a note is a reference to the file, the line or the declaration: `src/app.py`, `src/app.py:12` or `src/app.py::Class.method`.
 - A Rust pack. It follows modules, `use`, paths, patterns and generic parameters, links the crates of a workspace through `Cargo.toml`, and links the parts of a type that code reaches through the type or `self`. It does no type inference. `packs/rust/RESOLUTION.md` lists what it resolves and how it compares with `rust-analyzer`.
 - A Notes pack (every `.md` file). It is early. `docs/plan.md` lists its known defects.
+- Notes: a `#tag` or `#area/sub` in the text of a note is the same tag as in the front matter.
+- Notes: the reference links `[text][label]`, `[label][]` and `[label]` lead where the inline link leads.
+- Notes: percent encoded bytes in the path and the place of a Markdown link are decoded.
+- A link to a file or a folder that no pack indexes, such as an image, has the state `unindexed` and the reason `not-indexed`, not `missing`. `metalayer check` reports such a path when it goes away, and a path of a link that appears.
 - For packs: a `[modules]` table turns on lookup in a tree of modules, and `(#adjacent? @a @b)` in a query keeps a match only when nothing but whitespace stands between two captures.
 - The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. The store keeps an annotation on its code or note through edits, moves and renames, and leaves it for review when it is not sure. `Indexed::publish` binds and writes a run.
 

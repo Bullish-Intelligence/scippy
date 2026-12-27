@@ -35,7 +35,9 @@ The path of a `.py` or `.rs` file in the text or in inline code is a reference t
 the folder of the note, and then from each folder above it up to the project root. A path that names no
 file or no declaration of the project is only text, and the result does not list it.
 
-Not read yet: tags in the text, reference links and `%20` in a path.
+A tag in the text, such as `#area/sub`, is the same tag as one in the front matter. Reference links
+(`[text][label]`) work, and `%20` and the like are decoded in a path. A link to a file or a folder that
+exists and that no pack indexes, such as an image, has the state `unindexed`, not `missing`.
 
 ## Check packs
 

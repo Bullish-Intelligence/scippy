@@ -16,7 +16,9 @@ use crate::candidates::Candidates;
 use crate::kind::{DeclKind, ReferenceKind};
 use crate::loss::{InputLoss, LossReason, input_complete};
 use crate::path::ProjectRelativePath;
-use crate::records::{AmbiguityKind, AnalysisDiagnostic, AnalysisInput, Outcome, OutlineRecord};
+use crate::records::{
+    AmbiguityKind, AnalysisDiagnostic, AnalysisInput, Outcome, OutlineRecord, PathProbe,
+};
 
 /// A stable text supplied by a pack or by the kernel's closed vocabulary.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -455,6 +457,9 @@ pub struct RunInfo {
     /// The support files that the run read, such as `pyproject.toml`, sorted by path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<AnalysisInput>,
+    /// The paths that the run only looked for, sorted by path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<PathProbe>,
 }
 
 /// The one canonical result of a run.

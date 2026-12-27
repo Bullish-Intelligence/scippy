@@ -289,7 +289,7 @@ pub fn analyze(workspace: &PreparedWorkspace<'_>) -> Result<AnalysisResult, Scip
         ..
     } = run;
     let mark = stages.start();
-    facts.resolve(&found.root);
+    facts.resolve(&found.root, &found.all_files);
     report.diagnostics.append(&mut facts.diagnostics);
     stages.add("resolve", mark);
     let mark = stages.start();
@@ -305,6 +305,7 @@ pub fn analyze(workspace: &PreparedWorkspace<'_>) -> Result<AnalysisResult, Scip
             project_root: found.root.to_string_lossy().into_owned(),
             options: workspace.options(),
             inputs: manifests.inputs(),
+            probes: facts.probes,
         },
         files: facts.files,
         entities: facts.entities,

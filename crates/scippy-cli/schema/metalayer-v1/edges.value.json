@@ -50,11 +50,11 @@
           "label": {"type": ["string", "null"]},
           "state": {
             "type": ["string", "null"],
-            "examples": ["resolved", "missing", "ambiguous", "none"]
+            "examples": ["resolved", "missing", "ambiguous", "unindexed", "none"]
           },
           "anchor_state": {
             "type": ["string", "null"],
-            "examples": ["resolved", "missing", "ambiguous", "none"]
+            "examples": ["resolved", "missing", "ambiguous", "unindexed", "none"]
           },
           "candidates": {
             "type": "array",

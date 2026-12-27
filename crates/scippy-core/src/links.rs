@@ -9,15 +9,24 @@
 //! wikilink also searches by name. A path that leaves the project has the reason
 //! [`OUTSIDE_PROJECT`]. It never falls back to a file of the same name in the project.
 //!
+//! In a Markdown link, percent encoded bytes are decoded. The path as written still counts when
+//! only it names something.
+//!
+//! A path can name a file or a folder that no pack indexes, such as an image. Such a target is
+//! not missing: it is [`LinkTarget::Unindexed`]. No symbolic link is followed to find it, and
+//! nothing outside the root is looked at. The answer depends on the disk, so each path that was
+//! looked for is kept as a [`PathProbe`].
+//!
 //! A path in plain text counts from the folder of the note, and then from each folder above it.
 //! No name search: notes often name files of other projects.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path};
 
-use scippy_model::{DeclKind, Entity, EntityId, LineIndex, OutlineRecord, Site};
+use scippy_model::{DeclKind, Entity, EntityId, LineIndex, OutlineRecord, PathProbe, Site};
 
 use crate::language::{LinkPlace, LinkStyle, PackLink};
+use crate::project::ProjectFile;
 
 /// No file or no place in it matches the link.
 const MISSING: &str = "missing-target";
@@ -239,6 +248,37 @@ fn section_target(
     }
 }
 
+/// The text with its percent encoded UTF-8 bytes decoded. What is no UTF-8 stays as written.
+fn percent_decoded(text: &str) -> String {
+    let byte = |at: usize| -> Option<u8> {
+        let hex = text.get(at..at + 3)?.strip_prefix('%')?;
+        let digits = hex.bytes().all(|b| b.is_ascii_hexdigit());
+        digits.then(|| u8::from_str_radix(hex, 16).ok())?
+    };
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(found) = text[at..].find('%') {
+        out.push_str(&text[at..at + found]);
+        at += found;
+        // The bytes of one run of codes.
+        let bytes: Vec<u8> = (at..).step_by(3).map_while(byte).collect();
+        if bytes.is_empty() {
+            out.push('%');
+            at += 1;
+            continue;
+        }
+        for chunk in bytes.utf8_chunks() {
+            out.push_str(chunk.valid());
+            at += 3 * chunk.valid().len();
+            let invalid = 3 * chunk.invalid().len();
+            out.push_str(&text[at..at + invalid]);
+            at += invalid;
+        }
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 /// Where a link leads.
 #[derive(Debug, PartialEq, Eq)]
 enum Found {
@@ -313,6 +353,21 @@ impl Directory {
             .ancestors()
             .skip(1)
             .find_map(|folder| self.by_path.get(&normalize(&folder.join(path))).copied())
+    }
+
+    /// The paths below the root that a path of a link can mean, without the added `.md`.
+    fn candidates(&self, from: &str, target: &str) -> BTreeSet<String> {
+        let beside = self.inside(from, target);
+        let explicit = matches!(target.split('/').next(), Some("." | ".."));
+        let from_root = normalize(Path::new(target.trim_start_matches('/')));
+        let from_root = Some(from_root).filter(|path| path.split('/').next() != Some(".."));
+        let (first, second) = match beside {
+            Some(beside) if target.starts_with('/') || explicit => (Some(beside), None),
+            Some(beside) => (Some(beside), from_root),
+            None if target.starts_with('/') => (None, from_root),
+            None => (None, None),
+        };
+        first.into_iter().chain(second).collect()
     }
 
     fn find(&self, from: &str, style: LinkStyle, path: &str) -> Found {
@@ -392,6 +447,16 @@ impl Directory {
 pub(crate) enum LinkTarget {
     /// One target or more. Several are a tie.
     Entities(BTreeSet<EntityId>),
+    /// A file or a folder that exists and that no pack indexes.
+    Unindexed,
+    Missing(&'static str),
+}
+
+/// The file that the path of a link names.
+enum Named {
+    /// Documents, several for a tie.
+    Documents(Vec<usize>),
+    Unindexed,
     Missing(&'static str),
 }
 
@@ -399,6 +464,11 @@ pub(crate) enum LinkTarget {
 pub(crate) struct Links<'a> {
     documents: Vec<Document<'a>>,
     directory: Directory,
+    root: &'a Path,
+    /// The files that no document holds, by their name.
+    others: HashMap<&'a str, BTreeSet<&'a str>>,
+    /// The paths that were looked for, and whether an entry stood there.
+    probes: BTreeMap<String, bool>,
 }
 
 /// What a document gives to the links.
@@ -411,10 +481,28 @@ pub(crate) struct LinkedDocument<'a> {
 }
 
 impl<'a> Links<'a> {
-    pub fn new(root: &Path, entities: &'a [Entity], documents: &[LinkedDocument<'a>]) -> Self {
+    /// `files` lists every file of the project.
+    pub fn new(
+        root: &'a Path,
+        files: &'a [ProjectFile],
+        entities: &'a [Entity],
+        documents: &[LinkedDocument<'a>],
+    ) -> Self {
         let named = documents.iter().map(|d| (d.path, d.names));
+        let directory = Directory::new(root, named);
+        let mut others: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        for file in files {
+            let path = file.path.as_str();
+            if !directory.by_path.contains_key(path) {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                others.entry(name).or_default().insert(path);
+            }
+        }
         Self {
-            directory: Directory::new(root, named),
+            directory,
+            root,
+            others,
+            probes: BTreeMap::new(),
             documents: documents
                 .iter()
                 .map(|d| Document {
@@ -431,19 +519,96 @@ impl<'a> Links<'a> {
         }
     }
 
+    /// The paths that the links only looked for, sorted by path.
+    pub fn probes(self) -> Vec<PathProbe> {
+        let probes = self.probes.into_iter();
+        probes
+            .map(|(path, exists)| PathProbe { path, exists })
+            .collect()
+    }
+
+    /// Say whether a path of a link names a file or a folder that no document holds.
+    ///
+    /// A wikilink names a note, so only a path with an extension can mean another file, and it
+    /// finds that file also by its name, anywhere in the project.
+    fn unindexed(&mut self, from: &str, style: LinkStyle, target: &str) -> bool {
+        let wiki = style == LinkStyle::Wiki;
+        if target.is_empty() || (wiki && Path::new(target).extension().is_none()) {
+            return false;
+        }
+        let folder_only = target.ends_with('/');
+        let mut found = false;
+        for path in self.directory.candidates(from, target) {
+            let entry = PathProbe::entry(self.root, &path);
+            // The root itself always exists.
+            let exists = path.is_empty() || entry.is_some();
+            found |= !self.directory.by_path.contains_key(&path)
+                && (path.is_empty()
+                    || entry
+                        .is_some_and(|e| (e.is_dir() && !wiki) || (e.is_file() && !folder_only)));
+            if !path.is_empty() {
+                self.probes.insert(path, exists);
+            }
+        }
+        if found || !wiki {
+            return found;
+        }
+        let name = target.rsplit('/').next().unwrap_or(target);
+        let below = format!("/{target}");
+        let named = self.others.get(name).into_iter().flatten();
+        let first = named
+            .copied()
+            .find(|path| *path == target || path.ends_with(&below));
+        if let Some(path) = first {
+            self.probes.insert(path.to_owned(), true);
+        }
+        first.is_some()
+    }
+
+    /// The file that a path of a link names.
+    fn file(&mut self, from: &str, style: LinkStyle, path: &str) -> Named {
+        let target = path.replace('\\', "/");
+        let found = self.directory.find(from, style, path);
+        // `docs/` names a folder, never the note `docs.md`.
+        let folder = style == LinkStyle::Markdown && target.ends_with('/');
+        match found {
+            Found::Documents(found) if !found.is_empty() && !folder => Named::Documents(found),
+            _ if self.unindexed(from, style, &target) => Named::Unindexed,
+            Found::Outside => Named::Missing(OUTSIDE_PROJECT),
+            Found::Documents(_) => Named::Missing(MISSING),
+        }
+    }
+
     /// The target of a link in the document at `from`. `None`: the link is a mention that names
     /// nothing, so it is text.
-    pub fn target(&self, from: &str, link: &PackLink) -> Option<LinkTarget> {
+    pub fn target(&mut self, from: &str, link: &PackLink) -> Option<LinkTarget> {
         let one = |entity| LinkTarget::Entities(BTreeSet::from([entity]));
         if link.style == LinkStyle::Mention {
             let found = self.directory.mentioned(from, &link.path)?;
             return self.documents[found].at(&link.place, link.style).map(one);
         }
-        let entities: BTreeSet<EntityId> = match self.directory.find(from, link.style, &link.path) {
-            Found::Outside => return Some(LinkTarget::Missing(OUTSIDE_PROJECT)),
-            Found::Documents(found) => match found.as_slice() {
+        let mut place = link.place.clone();
+        let mut path = link.path.clone();
+        if link.style == LinkStyle::Markdown {
+            path = percent_decoded(&path);
+            if let LinkPlace::Anchor(anchor) = &mut place {
+                *anchor = percent_decoded(anchor);
+            }
+        }
+        let mut named = self.file(from, link.style, &path);
+        if path != link.path && matches!(named, Named::Missing(_)) {
+            // A file can hold the text of the code in its name.
+            let written = self.file(from, link.style, &link.path);
+            if !matches!(written, Named::Missing(_)) {
+                named = written;
+            }
+        }
+        let entities: BTreeSet<EntityId> = match named {
+            Named::Missing(reason) => return Some(LinkTarget::Missing(reason)),
+            Named::Unindexed => return Some(LinkTarget::Unindexed),
+            Named::Documents(found) => match found.as_slice() {
                 [only] => {
-                    let target = self.documents[*only].at(&link.place, link.style);
+                    let target = self.documents[*only].at(&place, link.style);
                     target.into_iter().collect()
                 }
                 many => {
@@ -559,5 +724,20 @@ mod tests {
         assert_eq!(find("x.md", "/src/app.py"), None);
         // A name alone reaches no file of another folder.
         assert_eq!(find("sub/docs/x.md", "tool.py"), None);
+    }
+
+    #[test]
+    fn percent_codes_of_utf8_are_decoded_and_others_stay() {
+        for (written, path) in [
+            ("a%20b.md", "a b.md"),
+            ("%C3%a9%2e", "é."),
+            ("100% %zz %2 %", "100% %zz %2 %"),
+            ("%+1 %é0", "%+1 %é0"),
+            // No UTF-8: one byte of two, and a byte that no text holds.
+            ("%C3x %ff%20%C3", "%C3x %ff %C3"),
+            ("%%41", "%A"),
+        ] {
+            assert_eq!(percent_decoded(written), path, "{written}");
+        }
     }
 }

@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use scippy_model::{
     AmbiguityKind, Candidates, Diagnostic, Edge, EdgeKind, Entity, EntityId, FileFacts, FileIx,
-    IdentityFamily, Link, Outcome, OutsideEntity, OutsideId, Package, ProjectRelativePath,
-    Reference, ReferenceKind, ReferenceUse, Severity, Span, Stage, Target,
+    IdentityFamily, Link, Outcome, OutsideEntity, OutsideId, Package, PathProbe,
+    ProjectRelativePath, Reference, ReferenceKind, ReferenceUse, Severity, Span, Stage, Target,
 };
 use scippy_scip::global_symbol;
 
@@ -22,7 +22,10 @@ use crate::language::{
     LanguagePack, LinkPlace, PackDocument, PackOutput, PackTarget, ProjectModel,
 };
 use crate::links::{LinkTarget, LinkedDocument, Links};
+use crate::project::ProjectFile;
 
+/// The link names a file or a folder that exists, and no pack indexes it.
+const NOT_INDEXED: &str = "not-indexed";
 /// The targets of the reference exist, but another document declares them for itself only.
 const NOT_ADDRESSABLE: &str = "not-addressable";
 /// The reference names a module that has no name.
@@ -52,6 +55,8 @@ pub(crate) struct Facts {
     pub outside: Vec<OutsideEntity>,
     pub edges: Vec<Edge>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The paths that the links only looked for.
+    pub probes: Vec<PathProbe>,
     texts: HashMap<FileIx, Arc<str>>,
     /// The entity of each global symbol.
     symbols: HashMap<String, EntityId>,
@@ -194,7 +199,8 @@ impl Facts {
     }
 
     /// Resolve the references and the links of every pack. Call it once, after the last pack.
-    pub fn resolve(&mut self, root: &Path) {
+    /// `files` lists every file of the project.
+    pub fn resolve(&mut self, root: &Path, files: &[ProjectFile]) {
         let units = std::mem::take(&mut self.units);
         for unit in &units {
             for at in 0..unit.documents.len() {
@@ -211,7 +217,7 @@ impl Facts {
                 link: None,
             }));
         }
-        self.resolve_links(root, &units);
+        self.resolve_links(root, files, &units);
     }
 
     fn push_reference(
@@ -380,7 +386,7 @@ impl Facts {
         });
     }
 
-    fn resolve_links(&mut self, root: &Path, units: &[Unit]) {
+    fn resolve_links(&mut self, root: &Path, files: &[ProjectFile], units: &[Unit]) {
         let mut placed: Vec<&Placed> = units.iter().flat_map(|u| &u.documents).collect();
         if placed.iter().all(|p| p.document.links.is_empty()) {
             return;
@@ -397,7 +403,7 @@ impl Facts {
                     names: &p.document.names,
                 })
                 .collect();
-            let links = Links::new(root, &self.entities, &documents);
+            let mut links = Links::new(root, files, &self.entities, &documents);
             for p in &placed {
                 for link in &p.document.links {
                     if let Some(target) = links.target(p.document.path.as_str(), link) {
@@ -405,11 +411,15 @@ impl Facts {
                     }
                 }
             }
+            self.probes = links.probes();
         }
         for (file, link, target) in found {
             let outcome = match target {
                 LinkTarget::Missing(reason) => Outcome::Unresolved {
                     reason: reason.to_owned(),
+                },
+                LinkTarget::Unindexed => Outcome::Unresolved {
+                    reason: NOT_INDEXED.to_owned(),
                 },
                 LinkTarget::Entities(entities) => {
                     let targets = entities.into_iter().map(Target::Entity).collect();
@@ -419,6 +429,7 @@ impl Facts {
             let state = match outcome {
                 Outcome::Resolved { .. } => "resolved",
                 Outcome::Ambiguous { .. } => "ambiguous",
+                Outcome::Unresolved { ref reason } if reason == NOT_INDEXED => "unindexed",
                 Outcome::Unresolved { .. } => "missing",
             };
             let anchor_state = if link.place == LinkPlace::File {

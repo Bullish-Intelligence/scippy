@@ -526,11 +526,11 @@ format of each database and no code for an older one.
   parameter, and links and headings in code blocks counted.
 - Fixed: Markdown files used up the input limit of the code, and one that was not UTF-8 changed the exit
   code of a Python project from 0 to 3. `input_complete` stays false for it.
-- **Missing in Notes**: inline tags, a configurable id key, reference links and
-  `%20`. Nested ignore files and `!` lines are not read. A link to a file that no pack indexes, such as
-  an image or a folder, counts as missing. A link with the state `missing` and the reason
-  `outside-project` leaves the project: the edge has no state of its own for that, because the schema of
-  the facts database fixes the states.
+- **Missing in Notes**: a configurable id key. Nested ignore files and `!` lines are not read. A link to
+  a file or a folder that no pack indexes has the state `unindexed` and the reason `not-indexed`. A link
+  with the state `missing` and the reason `outside-project` leaves the project: it has no state of its own.
+- Open: `check` does not see a `.md` file that appears for a link written without the extension, or for a
+  wikilink by name, unless `--discover` is given. Tags differ by case, unlike in Obsidian.
 - Fixed: a Markdown file that is a symbolic link gave the exit code 3. Projects often link `CLAUDE.md` to
   `AGENTS.md`. `input_complete` stays false for it.
 - The stage `identities` of the Notes pack takes 16 s for 4,622 notes, more than any other stage of the

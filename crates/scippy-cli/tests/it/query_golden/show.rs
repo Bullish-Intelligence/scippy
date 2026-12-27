@@ -15,7 +15,7 @@ fn schema_version_is_current() {
     let out = run(&["show", "--db", db, "--json"]);
     assert_eq!(out.status, 0, "stderr: {}", out.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(envelope["schema_version"], 19);
+    assert_eq!(envelope["schema_version"], 20);
 }
 
 #[test]

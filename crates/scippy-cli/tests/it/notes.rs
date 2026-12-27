@@ -61,7 +61,9 @@ fn links(text: &str) -> BTreeMap<i32, (String, i32)> {
         .iter()
         .filter(|o| o.symbol_roles & SymbolRole::Definition as i32 == 0)
         .map(|o| {
-            assert!(defined.contains(&o.symbol.as_str()), "{}", o.symbol);
+            // A tag has no definition: no document declares it.
+            let tag = o.symbol.starts_with("scippy notes workspace . tags/");
+            assert!(tag || defined.contains(&o.symbol.as_str()), "{}", o.symbol);
             let line = match o.typed_range.as_ref().unwrap() {
                 scip::types::occurrence::Typed_range::SingleLineRange(r) => r.line,
                 other => panic!("a link lies on one line: {other:?}"),
@@ -237,4 +239,165 @@ fn the_summary_counts_the_links_by_their_result() {
     assert_eq!(references["unresolved"], 2);
     let reasons = serde_json::json!({"missing-target": 1, "outside-project": 1});
     assert_eq!(references["unresolved_reasons"], reasons);
+}
+
+/// The answer of a `metalayer` command on `database`: the exit code and the value.
+fn metalayer(database: &Path, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+    let run = Command::new(env!("CARGO_BIN_EXE_scippy"))
+        .arg("metalayer")
+        .args(args)
+        .arg("--json")
+        .arg("--db")
+        .arg(database)
+        .output()
+        .unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&run.stdout).unwrap_or_else(|e| panic!("{e}: {run:?}"));
+    (run.status.code(), json["value"].clone())
+}
+
+/// The label, the state and the target file of each link of `notes/Links.md`, in the order of
+/// the text.
+fn states(database: &Path) -> Vec<(String, String, Option<String>)> {
+    let (code, value) = metalayer(database, &["edges", "--from", "notes/Links.md"]);
+    assert_eq!(code, Some(0), "{value}");
+    let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+    value["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                text(&item["label"]).unwrap(),
+                text(&item["state"]).unwrap(),
+                text(&item["target_path"]),
+            )
+        })
+        .collect()
+}
+
+/// A link to a file or a folder that no pack indexes is not missing. Nothing outside the project
+/// counts, and no symbolic link is followed. `check` looks for these paths again.
+#[test]
+fn a_link_to_what_no_pack_indexes_is_not_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    write(dir.path(), "outside.png", "x");
+    write(dir.path(), "away/in.png", "x");
+    for path in [
+        "img/a b.png",
+        "img/doc.pdf",
+        "img/deep/photo.jpg",
+        "node_modules/pkg/logo.svg",
+        "notes/Gone/.keep",
+        "notes/docs/.keep",
+        "notes/both.png",
+    ] {
+        write(&root, path, "x");
+    }
+    write(&root, "notes/docs.md", "# Docs\n");
+    std::os::unix::fs::symlink("../../away", root.join("notes/away")).unwrap();
+    std::os::unix::fs::symlink("../img/doc.pdf", root.join("notes/alias.pdf")).unwrap();
+    let cases = [
+        ("[a](../img/a%20b.png)", "unindexed"),
+        ("[b](/img/doc.pdf#page=2)", "unindexed"),
+        ("![[photo.jpg]]", "unindexed"),
+        ("![[deep/photo.jpg]]", "unindexed"),
+        ("[c](../img)", "unindexed"),
+        ("[d](docs/)", "unindexed"),
+        ("[e](../node_modules/pkg/logo.svg)", "unindexed"),
+        ("![[both.png]]", "unindexed"),
+        ("![[other/photo.jpg]]", "missing"),
+        ("[f](../img/gone.png)", "missing"),
+        ("[g](../img/doc.pdf/)", "missing"),
+        // A wikilink names a note, also when a folder has the name.
+        ("[[Gone]]", "missing"),
+        ("[h](../../outside.png)", "missing"),
+        ("[i](away/in.png)", "missing"),
+        ("[j](alias.pdf)", "missing"),
+    ];
+    let text: String = cases.iter().map(|(link, _)| format!("{link}\n")).collect();
+    write(&root, "notes/Links.md", text);
+    let database = dir.path().join("layer.sqlite");
+    let output = dir.path().join("index.scip");
+    let publish = || {
+        let args = ["--json", "--metalayer", database.to_str().unwrap()];
+        let run = index(&root, &output, &args);
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        json["value"]["references"]["unresolved_reasons"].clone()
+    };
+    let reasons = publish();
+    let want = serde_json::json!({"not-indexed": 8, "missing-target": 6, "outside-project": 1});
+    assert_eq!(reasons, want);
+    let found = states(&database);
+    let found: Vec<(&str, &str)> = found.iter().map(|f| (f.0.as_str(), f.1.as_str())).collect();
+    assert_eq!(found, cases);
+
+    assert_eq!(metalayer(&database, &["check"]).0, Some(0));
+    // A target that goes away, and one that appears.
+    fs::remove_file(root.join("img/deep/photo.jpg")).unwrap();
+    write(&root, "img/gone.png", "x");
+    let (code, check) = metalayer(&database, &["check"]);
+    assert_eq!(code, Some(3), "{check}");
+    assert_eq!(check["missing"], serde_json::json!(["img/deep/photo.jpg"]));
+    assert_eq!(check["changed"], serde_json::json!(["img/gone.png"]));
+    publish();
+    assert_eq!(metalayer(&database, &["check"]).0, Some(0));
+}
+
+/// Reference links and percent codes lead where the inline link leads.
+#[test]
+fn reference_links_and_percent_codes_reach_their_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    write(&root, "notes/My Note.md", "# A part\n");
+    write(&root, "notes/Plain.md", "text\n");
+    write(&root, "notes/a%20b.md", "text\n");
+    write(&root, "notes/c%20d.md", "text\n");
+    write(&root, "notes/c d.md", "text\n");
+    write(&root, "notes/é.md", "text\n");
+    write(&root, "img/x%20y.png", "x");
+    let cases = [
+        ("[one][n]", "resolved", Some("notes/My Note.md")),
+        ("[N][]", "resolved", Some("notes/My Note.md")),
+        ("[n]", "resolved", Some("notes/My Note.md")),
+        (
+            "[a](My%20Note.md#A%20part)",
+            "resolved",
+            Some("notes/My Note.md"),
+        ),
+        ("[b](<My Note.md>)", "resolved", Some("notes/My Note.md")),
+        ("[c](%C3%A9.md)", "resolved", Some("notes/é.md")),
+        // Only the name as written exists.
+        ("[d](a%20b.md)", "resolved", Some("notes/a%20b.md")),
+        // Both exist: the decoded one wins.
+        ("[e](c%20d.md)", "resolved", Some("notes/c d.md")),
+        ("[f](c%2520d.md)", "resolved", Some("notes/c%20d.md")),
+        ("[g](../img/x%20y.png)", "unindexed", None),
+        ("[h](My%20Note.md#gone)", "missing", None),
+        ("[i](Plain%FF.md)", "missing", None),
+    ];
+    let mut text: String = cases.iter().map(|(link, ..)| format!("{link}\n")).collect();
+    text.push_str("[undefined] [x][undefined]\n\n[n]: My%20Note.md#a-part \"title\"\n");
+    write(&root, "notes/Links.md", text);
+    let database = dir.path().join("layer.sqlite");
+    let args = ["--metalayer", database.to_str().unwrap()];
+    let run = index(&root, &dir.path().join("index.scip"), &args);
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let found = states(&database);
+    let found: Vec<(&str, &str, Option<&str>)> = found
+        .iter()
+        .map(|f| (f.0.as_str(), f.1.as_str(), f.2.as_deref()))
+        .collect();
+    assert_eq!(found, cases);
+}
+
+/// A tag in the text and a tag in the front matter are one symbol.
+#[test]
+fn an_inline_tag_is_the_tag_of_the_front_matter() {
+    let found = links("---\ntags: [area/sub]\n---\n# T #area/sub\ntext #area/sub `#no`\n");
+    let tag = "scippy notes workspace . tags/`area/sub`.";
+    let lines: Vec<(i32, &str)> = found.iter().map(|(l, f)| (*l, f.0.as_str())).collect();
+    assert_eq!(lines, [(1, tag), (3, tag), (4, tag)]);
 }

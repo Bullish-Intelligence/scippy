@@ -29,7 +29,7 @@ pub use loss::{InputLoss, InputProblem, LossReason, LossScope, input_complete, l
 pub use path::{PathError, ProjectRelativePath};
 pub use records::{
     AmbiguityKind, AnalysisDiagnostic, AnalysisInput, IdentityFamily, Outcome, OutlineKind,
-    OutlineRecord,
+    OutlineRecord, PathProbe,
 };
 pub use span::{LineIndex, Range};
 pub use symbol::{SymbolError, SymbolId, SymbolKind};

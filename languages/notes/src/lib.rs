@@ -1,6 +1,9 @@
-//! The Notes pack, tier 1: Markdown files, headings and blocks, front-matter aliases/tags and
+//! The Notes pack, tier 1: Markdown files, headings and blocks, front-matter aliases, tags and
 //! links to notes or code. The data folder is `packs/notes`; a hand-written producer extracts
 //! file facts because Markdown link spans are simpler to read reliably than grammar nodes.
+
+mod reference;
+mod tags;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -13,6 +16,8 @@ use scippy_core::{
     SymbolKind,
 };
 use scippy_model::sha256_hex;
+
+use reference::{Definitions, parse_reference};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NotesPack;
@@ -322,19 +327,20 @@ struct Code {
 
 impl Code {
     fn in_block(&self, at: usize) -> bool {
-        Self::end_at(&self.blocks, at).is_some()
+        end_at(&self.blocks, at).is_some()
     }
 
     /// The end of the code that holds `at`.
     fn end(&self, at: usize) -> Option<usize> {
-        Self::end_at(&self.blocks, at).or_else(|| Self::end_at(&self.spans, at))
+        end_at(&self.blocks, at).or_else(|| end_at(&self.spans, at))
     }
+}
 
-    fn end_at(ranges: &[(usize, usize)], at: usize) -> Option<usize> {
-        let next = ranges.partition_point(|r| r.0 <= at);
-        let (_, end) = ranges.get(next.checked_sub(1)?)?;
-        (at < *end).then_some(*end)
-    }
+/// The end of the range that holds `at`. The ranges are in order and do not overlap.
+fn end_at(ranges: &[(usize, usize)], at: usize) -> Option<usize> {
+    let next = ranges.partition_point(|r| r.0 <= at);
+    let (_, end) = ranges.get(next.checked_sub(1)?)?;
+    (at < *end).then_some(*end)
 }
 
 /// The text of a line below its quote marks (`>`).
@@ -468,18 +474,46 @@ fn inline_code(text: &str, (start, end): (usize, usize), out: &mut Vec<(usize, u
     }
 }
 
-fn find_links(text: &str, code: &Code) -> Vec<PackLink> {
+/// What the reference links of a note need: where its text starts, its HTML, and its
+/// definitions.
+struct Markup {
+    body: usize,
+    html: Vec<(usize, usize)>,
+    definitions: Definitions,
+}
+
+impl Markup {
+    fn new(text: &str, body: usize, code: &Code) -> Self {
+        let html = tags::html_ranges(text, body, code);
+        let definitions = Definitions::new(text, body, code, &html);
+        Self {
+            body,
+            html,
+            definitions,
+        }
+    }
+}
+
+fn find_links(text: &str, code: &Code, markup: &Markup) -> Vec<PackLink> {
     let bytes = text.as_bytes();
     let mut out: Vec<PackLink> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if let Some(end) = code.end(i) {
+        // A definition is no link of its own. It names the target of the links that use it.
+        if let Some(end) = code.end(i).or_else(|| end_at(&markup.definitions.spans, i)) {
             i = end;
             continue;
         }
-        let embed = bytes[i] == b'!';
+        let embed = bytes[i] == b'!' && !escaped(text, i);
         let start = i + usize::from(embed);
-        let found = parse_wiki(text, start).or_else(|| parse_md_link(text, start));
+        let found = parse_wiki(text, start)
+            .or_else(|| parse_md_link(text, start))
+            .or_else(|| {
+                let prose = start >= markup.body && end_at(&markup.html, start).is_none();
+                prose
+                    .then(|| parse_reference(text, start, &markup.definitions))
+                    .flatten()
+            });
         i = match found {
             Some(link) => {
                 let end = link.end;
@@ -530,20 +564,40 @@ fn parse_wiki(text: &str, start: usize) -> Option<LinkText> {
 }
 
 /// The Markdown link at `start`: `[label](path#anchor "title")`. A URL is no link to a file.
+/// A path between `<` and `>` can hold spaces and brackets.
 fn parse_md_link(text: &str, start: usize) -> Option<LinkText> {
     let rest = text.get(start..)?.strip_prefix('[')?;
     let label = rest.split_once(']')?.0;
-    let inner = rest[label.len() + 1..].strip_prefix('(')?;
-    let inner = inner.split_once(')')?.0;
-    let mut target = inner.trim();
-    if let Some((quoted, _)) = target.strip_prefix('<').and_then(|t| t.split_once('>')) {
-        target = quoted;
+    let after = rest[label.len() + 1..].strip_prefix('(')?;
+    let angle = after
+        .trim_start()
+        .strip_prefix('<')
+        .and_then(|t| t.split_once('>'))
+        .filter(|(path, _)| !path.contains('\n'));
+    // The `)` that ends the link comes after the path in angle brackets.
+    let skip = angle.map_or(0, |(_, rest)| after.len() - rest.len());
+    let length = skip + after[skip..].find(')')?;
+    let mut target = after[..length].trim();
+    if let Some((path, _)) = angle {
+        target = path;
     } else if let Some((path, rest)) = target.split_once(char::is_whitespace)
         && rest.trim_start().starts_with(['"', '\'', '('])
     {
         // A title follows the path.
         target = path;
     }
+    let (path, place) = destination(target)?;
+    Some(LinkText {
+        end: start + label.len() + length + 4,
+        style: LinkStyle::Markdown,
+        path,
+        place,
+    })
+}
+
+/// The path and the place of the target of a Markdown link. `None`: the target is a URL.
+/// Percent encoding stays: the core decodes it, since it knows which files exist.
+fn destination(target: &str) -> Option<(String, LinkPlace)> {
     if ["http://", "https://", "mailto:"]
         .iter()
         .any(|scheme| target.starts_with(scheme))
@@ -561,12 +615,13 @@ fn parse_md_link(text: &str, start: usize) -> Option<LinkText> {
     } else {
         (target, LinkPlace::File)
     };
-    Some(LinkText {
-        end: start + label.len() + inner.len() + 4,
-        style: LinkStyle::Markdown,
-        path: path.to_owned(),
-        place,
-    })
+    Some((path.to_owned(), place))
+}
+
+/// Say whether a backslash escapes the character at `at`.
+fn escaped(text: &str, at: usize) -> bool {
+    let before = text.as_bytes()[..at].iter().rev();
+    before.take_while(|b| **b == b'\\').count() % 2 == 1
 }
 
 /// The first line of `12`, `12-20`, `12-L20`, or `12:5` (a line and a column).
@@ -604,9 +659,9 @@ const SOURCE_FILES: [&str; 2] = [".py", ".rs"];
 
 /// The paths of source files in the text, with the place that follows: `a.py:12`, `a.py:12-20`,
 /// `a.py#L12` or `a.py::Class.method`. A path in inline code counts, since that is the usual way
-/// to write one. A path in a code block or in a link does not. The core keeps the ones that
+/// to write one. A path in a code block, in a link or in a definition does not. The core keeps the ones that
 /// exist.
-fn code_mentions(text: &str, body: usize, code: &Code, links: &[PackLink]) -> Vec<PackLink> {
+fn code_mentions(text: &str, body: usize, code: &Code, links: &[(usize, usize)]) -> Vec<PackLink> {
     let in_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '@');
     let mut out = Vec::new();
     let mut at = body;
@@ -643,8 +698,8 @@ fn code_mentions(text: &str, body: usize, code: &Code, links: &[PackLink]) -> Ve
             } else {
                 0
             };
-        let next = links.partition_point(|l| l.span.1 as usize <= start);
-        if links.get(next).is_some_and(|l| (l.span.0 as usize) < end) {
+        let next = links.partition_point(|l| l.1 <= start);
+        if links.get(next).is_some_and(|l| l.0 < end) {
             continue;
         }
         at = at.max(end);
@@ -827,14 +882,23 @@ fn analyze_notes(input: &PackInput) -> PackOutput {
             let alias = |name| PackDeclaration::new(DeclKind::Alias, name, at);
             declarations.extend(front.aliases.iter().map(alias));
         }
-        // A front-matter tag is an outside entity: every note with the tag names the same one.
+        let markup = Markup::new(text, body, &code);
+        let mut links = find_links(text, &code, &markup);
+        // A tag is an outside entity: every note with the tag names the same one. A tag stands in
+        // the front matter or in the text.
+        let front_tags = front.tags.iter().map(|tag| {
+            let at = text[..body].find(tag.as_str());
+            (tag.as_str(), at)
+        });
+        let inline = tags::inline_tags(text, &code, &markup, &links);
+        let inline = inline.iter().map(|(tag, at)| (*tag, Some(*at)));
         let mut references = Vec::new();
-        for tag in &front.tags {
-            let entity = *tags.entry(tag.clone()).or_insert_with(|| {
+        for (tag, at) in front_tags.chain(inline) {
+            let entity = *tags.entry(tag.to_owned()).or_insert_with(|| {
                 output.outside.push(tag_identity(tag));
                 output.outside.len() - 1
             });
-            if let Some(at) = text[..body].find(tag.as_str()) {
+            if let Some(at) = at {
                 let span = (at as u32, (at + tag.len()) as u32);
                 references.push(PackReference {
                     kind: Some(ReferenceKind::Plain),
@@ -842,9 +906,13 @@ fn analyze_notes(input: &PackInput) -> PackOutput {
                 });
             }
         }
-        let mut links = find_links(text, &code);
-        let mentions = code_mentions(text, body, &code, &links);
-        links.extend(mentions);
+        let mut taken: Vec<(usize, usize)> = links
+            .iter()
+            .map(|l| (l.span.0 as usize, l.span.1 as usize))
+            .chain(markup.definitions.spans.iter().copied())
+            .collect();
+        taken.sort_unstable();
+        links.extend(code_mentions(text, body, &code, &taken));
         output.documents.push(PackDocument {
             outline: Some(OutlineRecord {
                 kind: OutlineKind::Document,
@@ -877,9 +945,14 @@ fn tag_identity(tag: &str) -> OutsideIdentity {
 mod tests {
     use super::*;
 
+    fn links_of(text: &str) -> Vec<PackLink> {
+        let code = code_ranges(text, 0);
+        find_links(text, &code, &Markup::new(text, 0, &code))
+    }
+
     /// The text of the links that a note has.
     fn links(text: &str) -> Vec<&str> {
-        find_links(text, &code_ranges(text, 0))
+        links_of(text)
             .iter()
             .map(|l| &text[l.span.0 as usize..l.span.1 as usize])
             .collect()
@@ -934,7 +1007,12 @@ mod tests {
 
     fn mentions(text: &str) -> Vec<&str> {
         let code = code_ranges(text, 0);
-        code_mentions(text, 0, &code, &find_links(text, &code))
+        let links = links_of(text);
+        let taken: Vec<_> = links
+            .iter()
+            .map(|l| (l.span.0 as usize, l.span.1 as usize))
+            .collect();
+        code_mentions(text, 0, &code, &taken)
             .iter()
             .map(|l| &text[l.span.0 as usize..l.span.1 as usize])
             .collect()
@@ -942,7 +1020,7 @@ mod tests {
 
     /// The path and the place of the one link of a text.
     fn parsed(text: &str) -> (String, LinkPlace) {
-        let mut links = find_links(text, &Code::default());
+        let mut links = links_of(text);
         let link = links.pop().expect("a link");
         assert!(links.is_empty(), "{text}");
         (link.path, link.place)
@@ -962,6 +1040,10 @@ mod tests {
         is("[l](x.md#setup-1)", "x.md", anchor("setup-1"));
         is("[l](b.py#L3-L9)", "b.py", LinkPlace::Line(3));
         is("![l](b.py:12)", "b.py", LinkPlace::Line(12));
+        is("[l](<a (1) b.md>)", "a (1) b.md", LinkPlace::File);
+        is("[l](<a b.md> \"t\")", "a b.md", LinkPlace::File);
+        // The core decodes, since it knows which files exist.
+        is("[l](a%20b.md#c%20d)", "a%20b.md", anchor("c%20d"));
         for text in ["[l](https://x.org)", "[l](<https://x.org>)", "[[@key]]"] {
             assert_eq!(links(text), [""; 0], "{text}");
         }

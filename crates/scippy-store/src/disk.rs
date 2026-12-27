@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 
-use scippy_model::{AnalysisInput, FileFacts, sha256_hex};
+use scippy_model::{AnalysisInput, FileFacts, PathProbe, sha256_hex};
 use sha2::{Digest, Sha256};
 
 use crate::error::StoreError;
@@ -107,6 +107,16 @@ pub fn input_state(root: &Path, input: &AnalysisInput) -> Result<FileState, Stor
         Some(sha256) => compare_file(&path, None, sha256),
         None if path.is_file() => Ok(FileState::Changed),
         None => Ok(FileState::Ok),
+    }
+}
+
+/// Compare a path that the run only looked for. It is `Missing` when the entry is gone, and
+/// `Changed` when it appeared.
+pub fn probe_state(root: &Path, probe: &PathProbe) -> FileState {
+    match (probe.exists, PathProbe::entry(root, &probe.path).is_some()) {
+        (true, false) => FileState::Missing,
+        (false, true) => FileState::Changed,
+        _ => FileState::Ok,
     }
 }
 

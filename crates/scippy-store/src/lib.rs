@@ -14,7 +14,7 @@ pub mod identity;
 mod query;
 mod schema;
 
-pub use disk::{FileState, Source, compare_file, file_state, input_state, source};
+pub use disk::{FileState, Source, compare_file, file_state, input_state, probe_state, source};
 pub use error::StoreError;
 pub use facts::{
     FACTS_VERSION, FactsStore, PublishOptions, PublishedFacts, Revision, snapshot_digest,
