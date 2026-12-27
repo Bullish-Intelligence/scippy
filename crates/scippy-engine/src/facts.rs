@@ -378,6 +378,7 @@ pub struct FileFacts {
     pub(crate) refs: Vec<Ref>,
     pub(crate) globs: Vec<Glob>,
     pub(crate) exprs: BTreeMap<Span, Expr>,
+    pub(crate) literals: BTreeMap<Span, String>,
     pub(crate) narrows: Vec<Narrow>,
     pub(crate) type_params: Vec<TypeParam>,
     /// The loops, outermost only: their code can run again.

@@ -40,8 +40,9 @@ pub trait EngineLanguage: Send + Sync {
         let _ = source;
         None
     }
-    /// The identity of a name that the pack lists as built in, with what it is.
-    fn builtin_identity(&self, name: &str, kind: DeclKind) -> OutsideIdentity;
+    /// The identity of a name that the pack lists as built in, with what it is, or of a member of
+    /// the built-in class `class`.
+    fn builtin_identity(&self, class: Option<&str>, name: &str, kind: DeclKind) -> OutsideIdentity;
     /// The identity of a module that lies outside the project, or of a name in it. The code names
     /// it in an import, and the language does not know what the name is.
     fn outside_identity(&self, outside: &Outside) -> OutsideIdentity;
@@ -109,14 +110,22 @@ fn span(span: Span) -> (u32, u32) {
 #[derive(Default)]
 struct OutsideList {
     list: Vec<OutsideIdentity>,
-    builtins: HashMap<String, usize>,
+    /// By the built-in class, for a member of one, and the name.
+    builtins: HashMap<(Option<String>, String), usize>,
     outside: HashMap<Outside, usize>,
 }
 
 impl OutsideList {
-    fn builtin(&mut self, language: &dyn EngineLanguage, name: &str, kind: DeclKind) -> PackTarget {
-        let at = *self.builtins.entry(name.to_owned()).or_insert_with(|| {
-            self.list.push(language.builtin_identity(name, kind));
+    fn builtin(
+        &mut self,
+        language: &dyn EngineLanguage,
+        class: Option<&str>,
+        name: &str,
+        kind: DeclKind,
+    ) -> PackTarget {
+        let key = (class.map(str::to_owned), name.to_owned());
+        let at = *self.builtins.entry(key).or_insert_with(|| {
+            self.list.push(language.builtin_identity(class, name, kind));
             self.list.len() - 1
         });
         PackTarget::Outside(at)
@@ -203,7 +212,10 @@ fn translate(
                     targets.push(PackTarget::Module(documents[file]));
                 }
                 Outcome::Resolved(Target::Builtin(kind)) => {
-                    targets.push(outside.builtin(language, site.text, *kind));
+                    targets.push(outside.builtin(language, None, site.text, *kind));
+                }
+                Outcome::Resolved(Target::BuiltinMember { class, kind }) => {
+                    targets.push(outside.builtin(language, Some(class), site.text, *kind));
                 }
                 Outcome::Resolved(Target::Outside(what)) => {
                     targets.push(outside.outside(language, what));

@@ -12,8 +12,11 @@ use std::path::Path;
 use scippy_model::{DeclKind, ProjectRelativePath};
 use serde::Deserialize;
 
+use crate::assemble::assemble;
+use crate::builtins::BuiltinClasses;
 use crate::capture::{Rule, rules_of};
-use crate::syntax::{Grammar, Query};
+use crate::extract::extract;
+use crate::syntax::{Grammar, Query, Tree};
 use crate::tables::{ImportTree, ModuleTable, PathTable, TableError, Targets, TypeTable};
 
 /// The grammars that a caller offers to the packs, by name.
@@ -37,10 +40,12 @@ pub struct PackSource {
     pub table: String,
     /// File name and text of each query file.
     pub queries: Vec<(String, String)>,
+    /// A source file of the language that declares its built-in classes with their members.
+    pub builtin_classes: Option<String>,
 }
 
 impl PackSource {
-    /// Read `pack.toml` and every `.scm` file of a folder.
+    /// Read `pack.toml`, every `.scm` file of a folder, and `data/builtins.py` when it is there.
     pub fn read_dir(dir: &Path) -> std::io::Result<Self> {
         let table = std::fs::read_to_string(dir.join("pack.toml"))?;
         let mut queries = Vec::new();
@@ -53,7 +58,16 @@ impl PackSource {
             }
         }
         queries.sort();
-        Ok(Self { table, queries })
+        let builtins = dir.join("data/builtins.py");
+        let builtin_classes = builtins
+            .try_exists()?
+            .then(|| std::fs::read_to_string(&builtins))
+            .transpose()?;
+        Ok(Self {
+            table,
+            queries,
+            builtin_classes,
+        })
     }
 }
 
@@ -172,6 +186,8 @@ type RawSymbols = SymbolRules;
 struct RawNames {
     #[serde(default)]
     builtins: RawBuiltins,
+    /// The built-in class that a class with no written base derives from.
+    root_class: Option<String>,
 }
 
 /// The names that need no declaration, by what they are.
@@ -229,6 +245,7 @@ pub struct Pack {
     skip_dirs: HashSet<String>,
     pub(crate) queries: Vec<QueryFile>,
     pub(crate) builtins: HashMap<String, DeclKind>,
+    pub(crate) builtin_classes: BuiltinClasses,
     pub(crate) types: TypeTable,
     pub(crate) symbols: SymbolRules,
     pub(crate) split_types: bool,
@@ -269,13 +286,15 @@ impl Pack {
             .map(Targets::try_from)
             .transpose()
             .map_err(PackError::Value)?;
-        let pack = Self {
+        let root_class = raw.names.root_class;
+        let mut pack = Self {
             id: raw.pack.id,
             grammar,
             extensions: raw.pack.extensions,
             skip_dirs: raw.pack.skip_dirs.into_iter().collect(),
             queries,
             builtins: raw.names.builtins.by_name()?,
+            builtin_classes: BuiltinClasses::default(),
             types,
             symbols: raw.symbols,
             split_types: raw.namespaces.split_types,
@@ -285,6 +304,15 @@ impl Pack {
             modules: raw.modules,
         };
         pack.check_fit()?;
+        if let Some(text) = &source.builtin_classes {
+            let tree = Tree::parse(&pack.grammar, text)
+                .filter(|tree| !tree.has_error())
+                .ok_or(PackError::Mismatch(
+                    "the file of the built-in classes does not parse",
+                ))?;
+            let facts = assemble(text, extract(&pack, &tree, text), &tree, pack.split_types);
+            pack.builtin_classes = BuiltinClasses::of(&facts, root_class);
+        }
         Ok(pack)
     }
 

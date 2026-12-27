@@ -28,7 +28,9 @@ fn pack_embed(manifest: &Path, out: &Path) {
         ));
         println!("cargo:rerun-if-changed={rel}");
     }
-    source.push_str("        ],\n    }\n}\n");
+    source.push_str(
+        "        ],\n        builtin_classes: Some(include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../packs/python/data/builtins.py\")).to_owned()),\n    }\n}\n",
+    );
     let target = out.join("pack_embedded.rs");
     std::fs::write(&target, source)
         .unwrap_or_else(|e| panic!("cannot write {}: {e}", target.display()));

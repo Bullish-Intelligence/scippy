@@ -195,7 +195,8 @@ impl PreparedPack for Prepared {
 }
 
 impl EngineLanguage for Prepared {
-    fn builtin_identity(&self, name: &str, kind: DeclKind) -> OutsideIdentity {
+    // The pack declares no built-in classes, so no builtin has a class.
+    fn builtin_identity(&self, _: Option<&str>, name: &str, kind: DeclKind) -> OutsideIdentity {
         OutsideIdentity {
             package: cargo_package("std"),
             descriptors: vec![Descriptor::Term(name.to_owned())],

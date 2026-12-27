@@ -26,6 +26,8 @@ pub(crate) enum Atom {
     Module(FileId),
     /// A name outside the project, with the arguments that the code wrote.
     Ext(String, Vec<Ty>),
+    /// A built-in class, or a value of it, with the arguments that the code wrote.
+    Builtin(String, Vec<Ty>),
     None,
     /// The base classes of the class that holds the code.
     Super(DefId),
@@ -79,6 +81,11 @@ pub(crate) fn pick(args: &[Ty], pick: Pick) -> Ty {
     out
 }
 
+/// A value of a built-in class that the code writes or builds: what it holds is unknown.
+pub(crate) fn builtin_value(class: &str) -> Ty {
+    vec![Atom::Builtin(class.to_owned(), vec![unknown(), unknown()])]
+}
+
 /// A class that stands for its instances when a type names it.
 fn instance(atom: Atom) -> Ty {
     match atom {
@@ -104,9 +111,10 @@ impl Resolver<'_> {
             Outcome::Resolved(Target::Outside(o)) if o.name().is_none() => {
                 vec![Atom::OutsideModule(o.clone())]
             }
-            Outcome::Resolved(Target::Builtin(_) | Target::Outside(_)) | Outcome::Unresolved(_) => {
-                unknown()
-            }
+            Outcome::Resolved(
+                Target::Builtin(_) | Target::BuiltinMember { .. } | Target::Outside(_),
+            )
+            | Outcome::Unresolved(_) => unknown(),
         }
     }
 
@@ -199,11 +207,20 @@ impl Resolver<'_> {
             return element;
         };
         match packing {
-            Packing::Positional => vec![Atom::Ext(names.positional.clone(), vec![element])],
+            Packing::Positional => vec![self.named_ty(&names.positional, vec![element])],
             Packing::Keyword => {
-                let keys = vec![Atom::Ext(names.keys.clone(), Vec::new())];
-                vec![Atom::Ext(names.keyword.clone(), vec![keys, element])]
+                let keys = vec![self.named_ty(&names.keys, Vec::new())];
+                vec![self.named_ty(&names.keyword, vec![keys, element])]
             }
+        }
+    }
+
+    /// A name that the pack writes for a type: a built-in class, or a name outside the project.
+    fn named_ty(&self, name: &str, args: Vec<Ty>) -> Atom {
+        if self.pack.builtins.get(name) == Some(&DeclKind::Class) {
+            Atom::Builtin(name.to_owned(), args)
+        } else {
+            Atom::Ext(name.to_owned(), args)
         }
     }
 
@@ -301,9 +318,13 @@ impl Resolver<'_> {
             .map_or(0, |r| self.facts(file).reference(r).namespace);
         let answer = self.plain_ns(file, name_text, span.start, namespace);
         match &answer.outcome {
-            Outcome::Unresolved(_) | Outcome::Resolved(Target::Builtin(_) | Target::Outside(_)) => {
-                vec![Atom::Ext(name, Vec::new())]
+            Outcome::Resolved(Target::Builtin(DeclKind::Class)) => {
+                vec![Atom::Builtin(name, Vec::new())]
             }
+            Outcome::Unresolved(_)
+            | Outcome::Resolved(
+                Target::Builtin(_) | Target::BuiltinMember { .. } | Target::Outside(_),
+            ) => vec![Atom::Ext(name, Vec::new())],
             Outcome::Resolved(Target::Entity(entity)) if entity.sites().len() == 1 => {
                 self.alias_or_type(entity.sites()[0], &answer.outcome)
             }
@@ -461,7 +482,8 @@ impl Resolver<'_> {
         } else {
             vec![unknown(); args.len()]
         };
-        if let [Atom::Class(class)] = self.ty_of_expr(file, head).as_slice() {
+        let head_ty = self.ty_of_expr(file, head);
+        if let [Atom::Class(class)] = head_ty.as_slice() {
             return vec![Atom::Inst(*class, args)];
         }
         let name = self.last_name(file, head);
@@ -475,11 +497,15 @@ impl Resolver<'_> {
                 .into_iter()
                 .map(|a| match a {
                     Atom::Inst(class, _) => Atom::Class(class),
+                    builtin @ Atom::Builtin(..) => builtin,
                     _ => Atom::Unknown,
                 })
                 .collect();
         }
-        vec![Atom::Ext(name, args)]
+        match head_ty.as_slice() {
+            [Atom::Builtin(class, _)] => vec![Atom::Builtin(class.clone(), args)],
+            _ => vec![Atom::Ext(name, args)],
+        }
     }
 
     /// The last name in a written expression, from the facts and never from the source text.
@@ -520,7 +546,9 @@ fn atom_fits(atom: &Atom, room: &mut usize) -> bool {
     }
     *room -= 1;
     match atom {
-        Atom::Inst(_, args) | Atom::Ext(_, args) => args.iter().all(|arg| fits(arg, room)),
+        Atom::Inst(_, args) | Atom::Ext(_, args) | Atom::Builtin(_, args) => {
+            args.iter().all(|arg| fits(arg, room))
+        }
         Atom::Func(_, Some(owner)) => atom_fits(owner, room),
         _ => true,
     }
@@ -562,6 +590,7 @@ fn flat(atom: Atom, levels: usize) -> Atom {
     match atom {
         Atom::Inst(class, args) => Atom::Inst(class, all(args)),
         Atom::Ext(name, args) => Atom::Ext(name, all(args)),
+        Atom::Builtin(name, args) => Atom::Builtin(name, all(args)),
         Atom::Func(func, Some(owner)) => Atom::Func(func, Some(Box::new(flat(*owner, levels)))),
         other => other,
     }

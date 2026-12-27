@@ -112,6 +112,7 @@ fn render(linked: &LinkedFacts<'_>, outcome: &Outcome) -> String {
             format!("module {}", linked.inventory().file(*f).path())
         }
         Outcome::Resolved(Target::Builtin(_)) => "builtin".to_owned(),
+        Outcome::Resolved(Target::BuiltinMember { class, .. }) => format!("builtin of {class}"),
         Outcome::Resolved(Target::Outside(o)) => {
             let listing = match o.listing() {
                 Listing::Listed => "listed",
@@ -208,6 +209,7 @@ mod packs {
                 .iter()
                 .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
                 .collect(),
+            builtin_classes: None,
         };
         Pack::load(&source, &grammars())
     }
@@ -3203,5 +3205,80 @@ mod no_language_in_the_engine {
             assert!(!dependencies.contains(forbidden), "{forbidden}");
         }
         assert!(dependencies.contains("tree-sitter.workspace"));
+    }
+}
+
+/// The members of the built-in classes come from the file that the pack declares them in.
+mod builtin_classes {
+    use super::*;
+
+    #[test]
+    fn a_member_of_a_builtin_class_is_the_one_of_the_first_class_in_its_order() {
+        let code = "\
+def f(a: str, b: bool, e: ExceptionGroup, t: type):
+    a.join
+    b.numerator
+    a.__init_subclass__
+    e.message
+    e.__cause__
+    a.missing
+    b\"\".decode
+    f\"\".upper
+    t\"\".upper
+    1j.imag
+    [].append
+    {}.get
+    str().lower
+    type(a).lower
+";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "join", 1), "builtin of str");
+        // `bool` derives from `int`, and every class from `object`.
+        assert_eq!(r.at("m.py", "numerator", 1), "builtin of int");
+        assert_eq!(r.at("m.py", "__init_subclass__", 1), "builtin of object");
+        assert_eq!(r.at("m.py", "message", 1), "builtin of BaseExceptionGroup");
+        assert_eq!(r.at("m.py", "__cause__", 1), "builtin of BaseException");
+        assert_eq!(r.at("m.py", "missing", 1), "unresolved member-not-found");
+        assert_eq!(r.at("m.py", "decode", 1), "builtin of bytes");
+        assert_eq!(r.at("m.py", "upper", 1), "builtin of str");
+        assert_eq!(r.at("m.py", "upper", 2), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "imag", 1), "unresolved receiver-unknown");
+        assert_eq!(r.at("m.py", "append", 1), "builtin of list");
+        assert_eq!(r.at("m.py", "get", 1), "builtin of dict");
+        assert_eq!(r.at("m.py", "lower", 1), "builtin of str");
+        // `type(a)` is the class of `a`, which the engine does not follow.
+        assert_eq!(r.at("m.py", "lower", 2), "unresolved receiver-unknown");
+    }
+
+    #[test]
+    fn a_builtin_member_is_no_candidate_beside_others() {
+        let code = "\
+from ext import Path
+
+class Name:
+    def upper(self): ...
+
+def f(a: str | None, b: str | bytes, c: str | Name, d: str | Path):
+    a.upper
+    b.upper
+    c.upper
+    c.lower
+    d.upper
+";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "upper", 1), "builtin of str");
+        assert_eq!(r.at("m.py", "upper", 2), "unresolved conflicting-bindings");
+        assert_eq!(r.at("m.py", "upper", 3), "unresolved partly-outside");
+        assert_eq!(r.at("m.py", "lower", 1), "builtin of str");
+        // `Path` can have a member of that name.
+        assert_eq!(r.at("m.py", "upper", 4), "unresolved member-not-found");
+    }
+
+    #[test]
+    fn a_class_of_the_project_shadows_the_builtin_of_its_name() {
+        let code = "class str:\n    def join(self): ...\nstr.join\nstr.upper\n";
+        let r = run(&[("m.py", code)]);
+        assert_eq!(r.at("m.py", "join", 1), "m.py:join@2");
+        assert_eq!(r.at("m.py", "upper", 1), "unresolved member-not-found");
     }
 }

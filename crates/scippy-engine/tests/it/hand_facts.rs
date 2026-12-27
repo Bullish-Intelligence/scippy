@@ -27,6 +27,7 @@ fn pack() -> Arc<Pack> {
             &PackSource {
                 table: table.to_owned(),
                 queries: Vec::new(),
+                builtin_classes: None,
             },
             &grammars,
         )

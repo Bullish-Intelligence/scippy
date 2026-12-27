@@ -189,3 +189,28 @@
 ((decorated_definition (decorator (_) @_decor)
     definition: (function_definition parameters: (parameters . (comment)+ . (typed_parameter . (identifier) @no-receiver))))
   (#eq? @_decor "staticmethod"))
+
+; A literal writes a value of a built-in class. The prefix of a string tells `str` from `bytes`,
+; and a template string is neither.
+((string (string_start) @_start) @literal
+  (#match? @_start "^[rRuUfF]*[\"']")
+  (#set! literal.class "str"))
+((string (string_start) @_start) @literal
+  (#match? @_start "^[rR]?[bB]")
+  (#set! literal.class "bytes"))
+((concatenated_string . (string (string_start) @_start)) @literal
+  (#match? @_start "^[rRuUfF]*[\"']")
+  (#set! literal.class "str"))
+((concatenated_string . (string (string_start) @_start)) @literal
+  (#match? @_start "^[rR]?[bB]")
+  (#set! literal.class "bytes"))
+((integer) @literal
+  (#not-match? @literal "[jJ]$")
+  (#set! literal.class "int"))
+((float) @literal
+  (#not-match? @literal "[jJ]$")
+  (#set! literal.class "float"))
+([(true) (false)] @literal (#set! literal.class "bool"))
+([(list) (list_comprehension)] @literal (#set! literal.class "list"))
+([(dictionary) (dictionary_comprehension)] @literal (#set! literal.class "dict"))
+([(set) (set_comprehension)] @literal (#set! literal.class "set"))

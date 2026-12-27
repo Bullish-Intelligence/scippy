@@ -456,7 +456,9 @@ impl Reached {
                 self.sites
                     .extend(candidates.iter().flat_map(|e| e.sites().iter().copied()));
             }
-            Outcome::Resolved(Target::Builtin(_)) => self.failures.push(Reason::NoBinding),
+            Outcome::Resolved(Target::Builtin(_) | Target::BuiltinMember { .. }) => {
+                self.failures.push(Reason::NoBinding);
+            }
             Outcome::Resolved(Target::Outside(outside)) => {
                 self.failures.push(outside.reason());
                 self.outside.push(outside);

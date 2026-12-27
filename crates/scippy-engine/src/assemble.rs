@@ -34,6 +34,8 @@ pub struct Drafts {
     /// Parameters at these spans are no receiver.
     pub not_receivers: Vec<Span>,
     pub exprs: BTreeMap<Span, Expr>,
+    /// The built-in class of each expression that writes a value of one.
+    pub literals: BTreeMap<Span, String>,
     pub narrows: Vec<Narrow>,
     pub type_params: Vec<TypeParam>,
     pub globs: Vec<Glob>,
@@ -196,6 +198,7 @@ fn assemble_parts(
         refs,
         globs: drafts.globs,
         exprs: drafts.exprs,
+        literals: drafts.literals,
         narrows: drafts.narrows,
         type_params: drafts.type_params,
         loops: disjoint(&drafts.loops),

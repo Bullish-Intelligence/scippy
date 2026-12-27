@@ -92,6 +92,11 @@ pub enum Target {
     Module(FileId),
     /// A name that the pack lists as built in, with what it is.
     Builtin(DeclKind),
+    /// A member of a built-in class: the class that declares it, and what the member is.
+    BuiltinMember {
+        class: String,
+        kind: DeclKind,
+    },
     /// A module, or a name in a module, that lies outside the project. The code names it in an
     /// import.
     Outside(Outside),
@@ -158,7 +163,8 @@ pub enum Reason {
     /// Some bindings of the name reach the project, and others lie outside it or fail. The
     /// engine does not present the project binding as the certain answer.
     PartlyOutside,
-    /// The bindings of the name reach modules, or a module and a declaration, that differ.
+    /// The bindings of the name reach modules, or a module and a declaration, that differ, or
+    /// built-in members that differ.
     ConflictingBindings,
     /// The base classes have no consistent order.
     NoClassOrder,

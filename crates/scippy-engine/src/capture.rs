@@ -106,6 +106,7 @@ enum Capture {
     ChoiceBranch,
     Maybe,
     Deferred,
+    Literal,
     Binds,
     NoReceiver,
     Embedded,
@@ -163,7 +164,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 72] = [
+const FIXED: [(&str, Capture); 73] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -200,6 +201,7 @@ const FIXED: [(&str, Capture); 72] = [
     ("choice.branch", Capture::ChoiceBranch),
     ("maybe", Capture::Maybe),
     ("deferred", Capture::Deferred),
+    ("literal", Capture::Literal),
     ("binds", Capture::Binds),
     ("no-receiver", Capture::NoReceiver),
     ("embedded", Capture::Embedded),
@@ -343,6 +345,8 @@ pub(crate) enum Rule {
     Export(ExportRule),
     /// An expression node for the type layer.
     Expr(ExprRule),
+    /// An expression that writes a value of a built-in class.
+    Literal { whole: Slot, class: String },
     /// A test that shows the type of a name: inside `range`, the name has the type `ty`. When the
     /// test has an `after` node, the type holds only from the end of that node.
     Narrow {
@@ -787,6 +791,13 @@ impl<'q> Shape<'q> {
                 branch: self.required(C::ChoiceBranch)?,
             },
             Anchor::Maybe => Rule::Maybe(self.required(C::Maybe)?),
+            Anchor::Literal => Rule::Literal {
+                whole: self.required(C::Literal)?,
+                class: self
+                    .setting("literal.class")
+                    .ok_or_else(|| RuleError::new("the rule needs literal.class"))??
+                    .to_owned(),
+            },
             Anchor::Deferred => Rule::Deferred(self.required(C::Deferred)?),
             Anchor::Binds => Rule::Binds(BindsRule {
                 target: self.required(C::Binds)?,
@@ -977,6 +988,7 @@ enum Anchor {
     Choice,
     Maybe,
     Deferred,
+    Literal,
     Binds,
     NoReceiver,
     Embedded,
@@ -1012,6 +1024,7 @@ impl Anchor {
             Capture::ChoiceBranch => Self::Choice,
             Capture::Maybe => Self::Maybe,
             Capture::Deferred => Self::Deferred,
+            Capture::Literal => Self::Literal,
             Capture::Binds => Self::Binds,
             Capture::NoReceiver => Self::NoReceiver,
             Capture::Embedded => Self::Embedded,

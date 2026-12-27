@@ -28,7 +28,7 @@ fn main() {
         ));
         println!("cargo:rerun-if-changed=../../packs/rust/{name}");
     }
-    text.push_str("        ],\n    }\n}\n");
+    text.push_str("        ],\n        builtin_classes: None,\n    }\n}\n");
     std::fs::write(out.join("pack_embedded.rs"), text).unwrap();
     println!("cargo:rerun-if-changed=../../packs/rust");
 }

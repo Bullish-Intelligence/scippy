@@ -12,7 +12,9 @@ use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{Resolver, in_own_value};
 use crate::span::{Span, containing};
-use crate::typing::{Atom, Ty, extend_unique, pick, too_deep, unknown, unknown_after};
+use crate::typing::{
+    Atom, Ty, builtin_value, extend_unique, pick, too_deep, unknown, unknown_after,
+};
 
 /// How many instances the search for the element of a loop follows. The evaluation frames do not
 /// count these steps, and a method that returns its class with new arguments gives a new instance
@@ -41,6 +43,9 @@ impl Resolver<'_> {
 
     fn ty_of_expr_inner(&self, file: FileId, span: Span) -> Ty {
         let facts = self.facts(file);
+        if let Some(class) = facts.literals.get(&span) {
+            return builtin_value(class);
+        }
         if let Some(expr) = facts.exprs.get(&span) {
             return self.ty_of_node(file, span, expr);
         }
@@ -106,6 +111,9 @@ impl Resolver<'_> {
             .ref_at(span)
             .map_or(0, |r| facts.reference(r).namespace);
         match self.plain_ns(file, name, span.start, namespace).outcome {
+            Outcome::Resolved(Target::Builtin(DeclKind::Class)) => {
+                vec![Atom::Builtin(name.to_owned(), Vec::new())]
+            }
             Outcome::Resolved(Target::Builtin(_)) => vec![Atom::Ext(name.to_owned(), Vec::new())],
             other => self.ty_of_outcome(&other),
         }
@@ -173,6 +181,12 @@ impl Resolver<'_> {
             let result = match (&atom, calling) {
                 (Atom::Class(class), Calling::Direct) => vec![Atom::Inst(*class, Vec::new())],
                 (Atom::Func(func, bound), _) => self.returned(*func, bound.as_deref(), calling),
+                // The class of classes gives the class of its argument.
+                (Atom::Builtin(class, _), Calling::Direct)
+                    if !self.pack.types.class_wrappers.contains(class) =>
+                {
+                    builtin_value(class)
+                }
                 _ => unknown(),
             };
             extend_unique(&mut out, result);
@@ -271,7 +285,7 @@ impl Resolver<'_> {
         let mut out = Ty::new();
         for atom in ty {
             let element = match atom {
-                Atom::Ext(name, args)
+                Atom::Ext(name, args) | Atom::Builtin(name, args)
                     if self.pack.types.tuples.contains(name) && n < args.len() =>
                 {
                     args[n].clone()
@@ -294,7 +308,7 @@ impl Resolver<'_> {
         let mut out = Ty::new();
         for atom in ty {
             let element = match atom {
-                Atom::Ext(name, args) => self
+                Atom::Ext(name, args) | Atom::Builtin(name, args) => self
                     .pack
                     .types
                     .iterate
@@ -368,7 +382,7 @@ impl Resolver<'_> {
         let mut out = Ty::new();
         for atom in ty {
             let element = match atom {
-                Atom::Ext(name, args) => self
+                Atom::Ext(name, args) | Atom::Builtin(name, args) => self
                     .pack
                     .types
                     .index
@@ -416,6 +430,8 @@ impl Resolver<'_> {
                     self.class_member_ty(atom, *class, name, search)
                 }
                 Atom::Ext(..) | Atom::None => vec![Atom::Ext(name.to_owned(), Vec::new())],
+                // The file of the built-in classes writes no types.
+                Atom::Builtin(..) => unknown(),
                 Atom::Func(..) | Atom::Unknown => unknown(),
                 Atom::TooDeep => too_deep(),
             };

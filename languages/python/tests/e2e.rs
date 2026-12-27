@@ -823,6 +823,38 @@ fn a_reference_that_needs_a_failed_order_is_competing_and_makes_the_analysis_ine
 }
 
 #[test]
+fn a_member_of_a_builtin_class_has_a_symbol() {
+    let indexed = index("builtins");
+    assert_eq!(
+        indexed.symbols_of("use.py", "str.join(", "join"),
+        [builtin("str#join().")]
+    );
+}
+
+#[test]
+fn literals_annotations_and_calls_give_values_of_builtin_classes() {
+    let text = "\
+def use(names: list[str], **rest: int):
+    for name in names:
+        name.strip()
+    rest.items()
+    joined = \",\".join(names)
+    empty = []
+    empty.append(joined)
+    set(names).add(joined)
+    (1).real
+";
+    let (_scratch, indexed) = index_files(&[("m.py", text)]);
+    let at = |context, word| indexed.symbols_of("m.py", context, word);
+    assert_eq!(at("name.strip", "strip"), [builtin("str#strip().")]);
+    assert_eq!(at("rest.items", "items"), [builtin("dict#items().")]);
+    assert_eq!(at(".join(names)", "join"), [builtin("str#join().")]);
+    assert_eq!(at("empty.append", "append"), [builtin("list#append().")]);
+    assert_eq!(at(".add(", "add"), [builtin("set#add().")]);
+    assert_eq!(at("(1).real", "real"), [builtin("int#real().")]);
+}
+
+#[test]
 fn a_global_name_resolves_to_the_module_binding() {
     let indexed = shared("synth");
     let at = |context, word| indexed.symbols_of("use.py", context, word);
@@ -1328,9 +1360,8 @@ fn builtins_resolve_to_external_symbols() {
     for o in indexed.find("use.py", "n = len(items)", "len") {
         assert_eq!(o.symbol_roles, 0);
     }
-    assert_eq!(indexed.report.references_external, 6);
-    // `join` of `str.join`: see `open`.
-    assert_eq!(indexed.report.references_unresolved, 1);
+    assert_eq!(indexed.report.references_external, 7);
+    assert_eq!(indexed.report.references_unresolved, 0);
 
     // The index lists each referenced external symbol once, with kind and display name.
     let externals = &indexed.index.external_symbols;
@@ -1355,7 +1386,7 @@ fn builtins_resolve_to_external_symbols() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), count);
-    assert_eq!(count, 5);
+    assert_eq!(count, 6);
     // No document holds the symbols of the standard library.
     assert!(
         indexed
@@ -2048,8 +2079,7 @@ fn each_member_of_an_annotated_factory_chain_resolves() {
     // A chain of six factories with `-> T`: the annotation gives the type at each step.
     let indexed = index("annotated_chain");
     assert_eq!(indexed.report.files_skipped, 0);
-    // `super().__new__`, twice: a member of the builtin class `object`.
-    assert_eq!(indexed.report.references_unresolved, 2);
+    assert_eq!(indexed.report.references_unresolved, 0);
 
     let probe = "tests/probe.py";
     for use_ in 0..CHAIN_USES {
@@ -2929,20 +2959,3 @@ class Doc(Doc):
     assert_eq!(at("super().close()", "close"), [global("use/Doc#close().")]);
 }
 
-/// What the engine does not do yet, or does wrong. Each test states the wanted answer and fails
-/// today, so no task runs this module. `docs/plan.md` lists the gaps ("Review", step 6).
-/// To see them, run `cargo nextest run -p scippy-python --run-ignored only -E 'test(/^open::/)'`.
-/// Take a test out of the module when it passes.
-mod open {
-    use super::*;
-
-    #[test]
-    #[ignore = "open: a member of a builtin class has no target"]
-    fn a_builtin_method_through_its_class_has_a_symbol() {
-        let indexed = index("builtins");
-        assert_eq!(
-            indexed.symbols_of("use.py", "str.join(", "join"),
-            [builtin("str#join().")]
-        );
-    }
-}

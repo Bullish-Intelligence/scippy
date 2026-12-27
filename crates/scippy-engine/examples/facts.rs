@@ -145,6 +145,9 @@ fn write_tables(linked: &LinkedFacts<'_>, prefix: &Path) -> std::io::Result<()> 
                     )
                 }
                 Outcome::Resolved(Target::Builtin(_)) => ("builtin", String::new(), String::new()),
+                Outcome::Resolved(Target::BuiltinMember { class, .. }) => {
+                    ("builtin", class.clone(), String::new())
+                }
                 Outcome::Ambiguous(c) => {
                     let all: Vec<_> = c.iter().flat_map(|e| e.sites().iter().copied()).collect();
                     ("ambiguous", sites(linked, &all, &site), String::new())

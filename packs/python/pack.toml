@@ -11,6 +11,11 @@ extensions = [".py"]
 skip_dirs = [".git", ".venv", "__pycache__", "node_modules", ".devenv", "target"]
 queries = ["declarations.scm", "match.scm", "scopes.scm", "types.scm"]
 
+# `data/builtins.py` declares the members of the built-in classes. A class there with no written
+# base derives from `object`.
+[names]
+root_class = "object"
+
 # Names that need no declaration, by what they are. The kinds are those of the builtins stub of
 # the Stack Graphs Python crate, with every name of the stub. `True`, `False`, and `None` are
 # constants that the stub lacks.

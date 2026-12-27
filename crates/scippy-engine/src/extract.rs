@@ -153,6 +153,9 @@ impl<'a> Collector<'a> {
                     .push(m.one(*segment));
             }
             Rule::Deferred(slot) => self.drafts.deferred.push(m.one(*slot)),
+            Rule::Literal { whole, class } => {
+                self.drafts.literals.insert(m.one(*whole), class.clone());
+            }
             Rule::Decorated { whole, definition } => self
                 .drafts
                 .decorated

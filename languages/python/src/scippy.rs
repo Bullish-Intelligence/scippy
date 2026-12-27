@@ -119,13 +119,17 @@ impl EngineLanguage for Prepared {
         repair::repair(source)
     }
 
-    fn builtin_identity(&self, name: &str, kind: DeclKind) -> OutsideIdentity {
+    fn builtin_identity(&self, class: Option<&str>, name: &str, kind: DeclKind) -> OutsideIdentity {
         let module = vec![Descriptor::Namespace(BUILTINS_MODULE.to_owned())];
         let declaration = Scope {
             kind,
             name: name.to_owned(),
         };
-        let identity = describe(module, &[], &declaration, &[]);
+        let owner = class.map(|class| Scope {
+            kind: DeclKind::Class,
+            name: class.to_owned(),
+        });
+        let identity = describe(module, owner.as_slice(), &declaration, &[]);
         OutsideIdentity {
             package: self.stdlib.clone(),
             descriptors: identity.descriptors,

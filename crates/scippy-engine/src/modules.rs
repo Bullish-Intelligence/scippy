@@ -906,9 +906,8 @@ impl Resolver<'_> {
                 path.extend(outside.name().map(str::to_owned));
                 Place::Outside(path, outside.listing())
             }
-            Outcome::Resolved(Target::Builtin(_)) | Outcome::Ambiguous(_) => {
-                Place::No(Reason::ReceiverUnknown)
-            }
+            Outcome::Resolved(Target::Builtin(_) | Target::BuiltinMember { .. })
+            | Outcome::Ambiguous(_) => Place::No(Reason::ReceiverUnknown),
             Outcome::Unresolved(reason) => Place::No(*reason),
         }
     }

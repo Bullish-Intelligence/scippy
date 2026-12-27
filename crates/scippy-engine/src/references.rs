@@ -102,6 +102,8 @@ impl Resolver<'_> {
         }
         let mut groups: Vec<Entity> = Vec::new();
         let mut unordered = false;
+        let mut builtins: Vec<Target> = Vec::new();
+        let mut outside_type = false;
         for atom in object {
             match atom {
                 Atom::Inst(class, _) | Atom::Class(class) | Atom::Super(class) => {
@@ -127,13 +129,33 @@ impl Resolver<'_> {
                     }
                 }
                 Atom::Module(_) => return Answer::unresolved(Reason::ModuleInUnion),
+                Atom::Builtin(class, _) => {
+                    if let Some((owner, kind)) = self.pack.builtin_classes.member(class, name) {
+                        let target = Target::BuiltinMember {
+                            class: owner.to_owned(),
+                            kind,
+                        };
+                        if !builtins.contains(&target) {
+                            builtins.push(target);
+                        }
+                    }
+                }
+                Atom::Ext(..) => outside_type = true,
                 Atom::Func(..)
-                | Atom::Ext(..)
                 | Atom::None
                 | Atom::Unknown
                 | Atom::TooDeep
                 | Atom::OutsideModule(_) => {}
             }
+        }
+        // A built-in member is no candidate beside others: the answer names it alone, or it names
+        // nothing. A type outside the project can have a member of its own.
+        if !builtins.is_empty() && !outside_type {
+            return match builtins.as_slice() {
+                [one] if groups.is_empty() => Answer::target(one.clone(), Route::Builtin),
+                _ if groups.is_empty() => Answer::unresolved(Reason::ConflictingBindings),
+                _ => Answer::unresolved(Reason::PartlyOutside),
+            };
         }
         // Each class with an order gives one entity at most, so several come from several classes.
         let mut answer = self.answer_of(groups, Reason::MemberNotFound, Route::Typed);
