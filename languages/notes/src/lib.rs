@@ -270,6 +270,8 @@ fn front_matter(text: &str) -> Front {
         if let Some((k, v)) = trimmed.split_once(':') {
             let k = k.trim();
             let v = v.trim();
+            // A key at the start of a line ends the block of the key before it.
+            in_loci &= line.starts_with([' ', '\t']);
             if k == "loci" {
                 in_loci = true;
                 key.clear();
@@ -283,10 +285,9 @@ fn front_matter(text: &str) -> Front {
                 continue;
             }
             match k {
-                "id" => {
-                    if !v.is_empty() {
-                        front.id = Some(unquote(v));
-                    }
+                // The id of the `loci` block wins, wherever it stands.
+                "id" if !v.is_empty() => {
+                    front.id.get_or_insert_with(|| unquote(v));
                 }
                 "loci.id" => front.id = Some(unquote(v)),
                 "aliases" | "alias" => front.aliases.extend(parse_list(v)),
@@ -885,6 +886,16 @@ mod tests {
             .iter()
             .map(|l| &text[l.span.0 as usize..l.span.1 as usize])
             .collect()
+    }
+
+    #[test]
+    fn a_key_below_the_loci_block_counts() {
+        let front = front_matter(
+            "---\nloci:\n  id: a\n  tags: [x]\nid: b\naliases: [Foo, \"Bar\"]\ntags: [t]\n---\n",
+        );
+        assert_eq!(front.id.as_deref(), Some("a"));
+        assert_eq!(front.aliases, ["Foo", "Bar"]);
+        assert_eq!(front.tags, ["t"]);
     }
 
     #[test]
