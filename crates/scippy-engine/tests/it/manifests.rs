@@ -281,7 +281,8 @@ fn a_manifest_that_does_not_parse_is_one_loss() {
         ("pkg/p.py", ""),
     ];
     let (rows, losses) = answers(load("[]"), &files, "main.py");
-    assert_eq!(rows, ["m0: outside ex.com/a/pkg"]);
+    // The prefix is lost with the manifest, so the path is not known to lie outside.
+    assert_eq!(rows, ["m0: module-not-found"]);
     let manifest = ProjectRelativePath::new("go.mod").expect("a project path");
     assert_eq!(losses, [InputLoss::at(manifest, LossReason::ManifestError)]);
 }
@@ -322,4 +323,18 @@ fn a_reader_of_a_manifest_that_the_engine_cannot_use_fails_the_load() {
     let deep = "(require_spec (module_path) @a.b.c)";
     let error = refused(GOMOD, deep);
     assert!(error.to_string().contains("two dots"), "{error}");
+}
+
+/// A repository of several modules requires a module that it holds itself.
+#[test]
+fn a_prefix_of_the_project_wins_over_a_requirement() {
+    let main = uses(&["far.com/dep"]);
+    let files = [
+        ("go.mod", "module ex.com/a\nrequire far.com/dep v1.0.0\n"),
+        ("main.py", main.as_str()),
+        ("dep/go.mod", "module far.com/dep\n"),
+        ("dep/x.py", ""),
+    ];
+    let (rows, _) = answers(load("[]"), &files, "main.py");
+    assert_eq!(rows, ["m0: module dep/x.py"]);
 }

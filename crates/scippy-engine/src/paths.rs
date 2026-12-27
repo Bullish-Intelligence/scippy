@@ -98,6 +98,10 @@ impl<'a> Paths<'a> {
         if let Some(dir) = folder {
             return Located::Folder(dir);
         }
+        // The path can be one of a prefix that was lost with its manifest.
+        if self.inventory.roots().lost_above(path) {
+            return Located::Missing;
+        }
         let package = self.inventory.packages().required(path, &segments);
         if package.is_none() && self.inventory.holds_name(first) {
             return Located::Missing;

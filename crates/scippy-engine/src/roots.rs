@@ -140,6 +140,8 @@ impl Prefixes {
 #[derive(Debug, Default)]
 pub(crate) struct Roots {
     pub prefixes: Prefixes,
+    /// The folders of the manifests with a prefix that were not read.
+    lost: Vec<String>,
     roots: Vec<Root>,
     /// The names that manifests list as dependencies, in the form of an import name.
     dependencies: HashSet<String>,
@@ -151,6 +153,7 @@ impl Roots {
     pub fn read(
         table: &PathTable,
         documents: &[Document<'_>],
+        lost: Vec<String>,
         is_dir: impl Fn(&str) -> bool,
     ) -> Self {
         let mut roots = Vec::new();
@@ -182,6 +185,7 @@ impl Roots {
         roots.retain(|r| (r.dir.is_empty() || is_dir(&r.dir)) && seen.insert(r.dir.clone()));
         Self {
             prefixes: Prefixes(prefixes),
+            lost,
             roots,
             dependencies,
         }
@@ -194,6 +198,11 @@ impl Roots {
         let mut roots: Vec<&Root> = self.roots.iter().collect();
         roots.sort_by_key(|r| (!r.holds(path), std::cmp::Reverse(r.depth()), !r.declared));
         roots
+    }
+
+    /// A manifest above the file has a prefix that the run does not know.
+    pub fn lost_above(&self, path: &str) -> bool {
+        self.lost.iter().any(|home| strip_dir(path, home).is_some())
     }
 
     /// A manifest lists the first segment of a module path as a dependency.

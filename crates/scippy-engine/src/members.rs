@@ -1,21 +1,24 @@
 //! The members of classes: declarations in the body of a class, fields that a method sets, and the bases
 //! that the class writes. A declaration can also stand outside the body of its class and name it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
 use crate::facts::{Binding, ScopeId};
 use crate::inventory::FileId;
 use crate::order::{Ancestor, Failure};
-use crate::outcome::{DefId, Outcome, Target};
+use crate::outcome::DefId;
 use crate::resolver::Resolver;
+use crate::span::Span;
 use crate::tables::ClassOrder;
+use crate::typing::Atom;
 
 /// The members of a class by name.
 pub(crate) enum Lookup {
     Found(Vec<DefId>),
-    /// A base outside the project can hold the member.
+    /// A base outside the project, or a declaration whose type is not certain, can hold the
+    /// member.
     Poison,
     Missing,
     /// The bases of the class have no consistent order, and the answer needs it. These are the
@@ -26,8 +29,22 @@ pub(crate) enum Lookup {
     TooDeep,
 }
 
-/// The declarations that stand outside the body of their type, by type and name.
-pub(crate) type Outer = HashMap<DefId, HashMap<String, Vec<DefId>>>;
+/// The declarations that stand outside the body of their type.
+#[derive(Default)]
+pub(crate) struct Outer {
+    /// Those of each type, by name.
+    pub members: HashMap<DefId, HashMap<String, Vec<DefId>>>,
+    /// The names of those whose type is not certain, by the unit that declares them. Each can be
+    /// a member of any type of its unit.
+    unowned: HashSet<(FileId, String)>,
+}
+
+impl Outer {
+    /// No declaration of the project stands outside the body of its type.
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty() && self.unowned.is_empty()
+    }
+}
 
 /// Where a member search starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,9 +57,9 @@ pub(crate) enum Search {
 
 impl Resolver<'_> {
     /// Find the type that each declaration outside a body names, once, before the first
-    /// reference. The name is looked up as any other name is.
+    /// reference. The name is read as a written type, so an alias names its type.
     pub(crate) fn collect_outer_members(&self) -> Outer {
-        let mut outer = Outer::new();
+        let mut outer = Outer::default();
         for file in self.inventory().ids() {
             let facts = self.facts(file);
             for local in facts.def_ids() {
@@ -50,23 +67,51 @@ impl Resolver<'_> {
                 let Some(at) = def.member_of else {
                     continue;
                 };
-                self.begin_reference();
-                let name = self.file(file).slice(at);
-                let namespace = facts.ref_at(at).map_or(2, |r| facts.reference(r).namespace);
-                let found = self.plain_ns(file, name, at.start, namespace).outcome;
-                let Outcome::Resolved(Target::Entity(entity)) = found else {
-                    continue;
-                };
-                for class in entity.sites() {
-                    if self.member_scope(*class).is_some() {
-                        let members = outer.entry(*class).or_default();
-                        let named = members.entry(def.name.clone()).or_default();
-                        named.push(Self::id(file, local));
-                    }
+                let classes = self.written_classes(file, at);
+                if classes.is_empty() {
+                    let unit = self.unit_of(file);
+                    outer.unowned.insert((unit, def.name.clone()));
+                }
+                for class in classes {
+                    let members = outer.members.entry(class).or_default();
+                    let named = members.entry(def.name.clone()).or_default();
+                    named.push(Self::id(file, local));
                 }
             }
         }
         outer
+    }
+
+    /// The declarations of the one type with a body that the written type at `at` names, or none
+    /// when that is not certain.
+    fn written_classes(&self, file: FileId, at: Span) -> Vec<DefId> {
+        self.begin_reference();
+        let ty = self.ty_of_annotation(file, at, None);
+        let classes: Option<Vec<DefId>> = ty
+            .iter()
+            .map(|atom| match atom {
+                Atom::Inst(class, _) if self.member_scope(*class).is_some() => Some(*class),
+                _ => None,
+            })
+            .collect();
+        match classes {
+            Some(classes) if !self.limit_hit() && self.entities(&classes).len() == 1 => classes,
+            _ => Vec::new(),
+        }
+    }
+
+    /// A class of the ancestor can have a member of this name that the engine does not see.
+    fn may_hide(&self, ancestor: &Ancestor, name: &str) -> bool {
+        match ancestor {
+            Ancestor::Outside(_) => true,
+            Ancestor::Class(_) | Ancestor::Choice(_) => {
+                !self.outer.unowned.is_empty()
+                    && ancestor.classes().iter().any(|class| {
+                        let unit = self.unit_of(class.file());
+                        self.outer.unowned.contains(&(unit, name.to_owned()))
+                    })
+            }
+        }
     }
 
     pub fn is_callable(&self, id: DefId) -> bool {
@@ -145,18 +190,21 @@ impl Resolver<'_> {
                     }
                     found
                 }
-                Ancestor::Outside(_) => return Lookup::Poison,
+                Ancestor::Outside(_) => Vec::new(),
             };
             if !found.is_empty() {
                 return Lookup::Found(found);
+            }
+            if self.may_hide(ancestor, name) {
+                return Lookup::Poison;
             }
         }
         Lookup::Missing
     }
 
     /// The members at the smallest depth that declares the name. Several classes of one depth
-    /// that declare it all count. A base outside the project at a depth with no member of the
-    /// project can hold one.
+    /// that declare it all count. A depth with no member of the project can still hold one that
+    /// the engine does not see.
     fn members_by_level(&self, class: DefId, name: &str, search: Search) -> Lookup {
         let Ok(levels) = self.levels(class) else {
             return Lookup::TooDeep;
@@ -168,7 +216,7 @@ impl Resolver<'_> {
             if !found.is_empty() {
                 return Lookup::Found(found);
             }
-            if level.iter().any(|a| matches!(a, Ancestor::Outside(_))) {
+            if level.iter().any(|a| self.may_hide(a, name)) {
                 return Lookup::Poison;
             }
         }
@@ -227,6 +275,7 @@ impl Resolver<'_> {
             .map(|l| Self::id(class.file(), *l))
             .chain(
                 self.outer
+                    .members
                     .get(&class)
                     .and_then(|members| members.get(name))
                     .into_iter()

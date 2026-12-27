@@ -133,12 +133,7 @@ impl Resolver<'_> {
         // The members of a unit of several files are the declarations of all of them. Its imports
         // and star imports serve one file each.
         let own: Vec<DefId> = match self.units {
-            Some(units) => units
-                .files(*unit)
-                .iter()
-                .flat_map(|file| self.top_defs(*file, name, *namespace))
-                .filter(|id| self.is_top_declaration(*id))
-                .collect(),
+            Some(units) => self.unit_defs(units, *unit, name, *namespace).collect(),
             None => self.top_defs(*unit, name, *namespace).collect(),
         };
         if own.is_empty() {

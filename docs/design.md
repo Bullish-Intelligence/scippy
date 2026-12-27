@@ -167,8 +167,10 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
   `@base`, `@literal` with the setting `literal.class`, `@narrow.*`, and `@expr.<part>`.
 - `@ignore` for what is no name.
 - Members outside a type body: `@member-of` in a definition pattern is the name of the type that
-  the declaration is a member of, though it stands outside the body. The name is looked up as any
-  other name is.
+  the declaration is a member of, though it stands outside the body. The name is a reference too,
+  and it is read as a written type, so an alias names its type. When that names no one type, the
+  declaration can be a member of any type of its unit: a member of its name is then certain only
+  on a type that declares it itself.
 - `definition.also-reference "true"`: the name of the declaration is a reference too, read by the
   other patterns, such as a field that names its type. Such a pack keeps types and fields in
   separate namespaces, or the reference finds the declaration itself.
@@ -177,11 +179,15 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
 - `definition.element "by-position"`: the name is the element of the value at its place among the
   named siblings in its list. A name that is alone takes the whole value.
 - `@reference.field` with `@reference.of`: a field of the written type at `of`, such as a key in a
-  literal. When that type surely has no such member, the name is a plain name. A literal that
+  literal. Only a field counts. When that type surely has no such field, the name is a plain
+  name. A literal that
   elides its type can give a node without a written type as `of`, and then the key has no target.
 - `@expr.index` with the setting `expr.class` (no `@expr.head`): a written container type with no
   name; `[types.iterate]`, `[types.index]`, `types.tuples` and `[types.call]` read the class. A call
-  of such a type gives a value of it, so it covers conversions and literals.
+  of such a type gives a value of it, so it covers conversions and literals. A list of one type
+  in a class of `types.tuples`, such as one result in parentheses, is that type.
+- `types.glob_capitalized`: a star import brings only the names that start with an uppercase
+  letter.
 - `@expr.cast` with `@expr.head`: a value of the written type at the head, such as a type assertion.
 - `[types.call]`: by container, the arguments that a call of a value of it yields.
 - `class_order = "breadth"`: the bases level by level. A member at the smallest depth wins, several
@@ -229,7 +235,9 @@ capture `@module` writes the key `module`; the captures with a dot of one match,
 
 A module path that equals a prefix, or continues it at a separator, names a folder or a file below
 that manifest and nothing else; the longest prefix counts. A folder below another prefix has other
-paths. `requirements` gives an outside path the package name and version of the longest
+paths. A prefix of a manifest in the project wins over a requirement, so that a repository of
+several modules resolves to its own code. When a manifest with a prefix does not parse, a path
+that nothing below its folder finds has no target. `requirements` gives an outside path the package name and version of the longest
 requirement of the nearest manifest above the file.
 
 Rules:

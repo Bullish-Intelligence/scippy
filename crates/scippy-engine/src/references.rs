@@ -67,12 +67,23 @@ impl Resolver<'_> {
         }
     }
 
-    /// A field of a written type. When the type surely has no such member, such as a container
-    /// that takes any value as a key, the name is a plain name.
+    /// A field of a written type. Only a field counts: a method of the name is not what a key
+    /// names. When the type surely has no such field, such as a container that takes any value as
+    /// a key, the name is a plain name.
     fn field_or_plain(&self, file: FileId, ty: &Ty, reference: RefIndex) -> Answer {
         let r = self.facts(file).reference(reference);
         let answer = self.member_of(file, ty, &r.name);
-        if !matches!(answer.outcome, Outcome::Unresolved(Reason::MemberNotFound)) {
+        let field = |entity: &Entity| {
+            let mut kinds = entity.sites().iter().map(|s| self.def(*s).kind());
+            kinds.any(|k| k == Some(DeclKind::Field))
+        };
+        let no_field = match &answer.outcome {
+            Outcome::Resolved(Target::Entity(one)) => !field(one),
+            Outcome::Ambiguous(all) => !all.iter().any(field),
+            Outcome::Resolved(Target::BuiltinMember { .. }) => true,
+            other => matches!(other, Outcome::Unresolved(Reason::MemberNotFound)),
+        };
+        if !no_field {
             return answer;
         }
         let known = |a: &Atom| matches!(a, Atom::Inst(..) | Atom::Class(_) | Atom::Builtin(..));

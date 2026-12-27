@@ -94,10 +94,16 @@ const QUERY: &str = r##"
 ((map_type key: (_) @expr.arg value: (_) @expr.arg) @expr.index (#set! expr.class "map"))
 ((channel_type value: (_) @expr.arg) @expr.index (#set! expr.class "chan"))
 ((function_type result: (_) @expr.arg) @expr.index (#set! expr.class "func"))
-((function_declaration result: (parameter_list (parameter_declaration type: (_) @expr.arg))
+; A result list gives one value for each name, or for each type that has no name.
+((function_declaration result: (parameter_list (parameter_declaration !name type: (_) @expr.arg))
   @expr.index) (#set! expr.class "tuple"))
-((method_declaration result: (parameter_list (parameter_declaration type: (_) @expr.arg))
+((function_declaration result: (parameter_list (parameter_declaration name: (identifier) @expr.arg))
   @expr.index) (#set! expr.class "tuple"))
+((method_declaration result: (parameter_list (parameter_declaration !name type: (_) @expr.arg))
+  @expr.index) (#set! expr.class "tuple"))
+((method_declaration result: (parameter_list (parameter_declaration name: (identifier) @expr.arg))
+  @expr.index) (#set! expr.class "tuple"))
+(parameter_declaration name: (identifier) @expr.cast type: (_) @expr.head)
 (type_assertion_expression type: (_) @expr.head) @expr.cast
 (type_conversion_expression type: (_) @expr.head) @expr.cast
 
@@ -226,7 +232,8 @@ func use(a A, b *B) {
     let r = answers(code);
     assert_eq!(r.on(8, "Name"), "Name@4");
     assert_eq!(r.on(9, "Name"), "Name@5");
-    assert_eq!(r.on(10, "Lost"), "member-not-found");
+    // The type of `Lost` is not known: it can be any type of the unit.
+    assert_eq!(r.on(10, "Lost"), "member-may-be-in-external-base");
     assert_eq!(r.on(11, "Name"), "no-binding");
 }
 
@@ -651,4 +658,127 @@ fn a_short_declaration_declares_again_only_in_an_inner_block() {
     assert_eq!(found(&rows, "a/a.go", 9, "err"), ["a/a.go:err@7"]);
     assert_eq!(found(&rows, "a/a.go", 14, "a"), ["a/a.go:a@13"]);
     assert_eq!(found(&rows, "a/a.go", 16, "a"), ["a/a.go:a@11"]);
+}
+
+#[test]
+fn a_method_on_an_alias_receiver_is_a_member_of_the_type() {
+    let query = format!(
+        "{QUERY}\n(type_alias name: (type_identifier) @name type: (_) @value) @definition.variable\n"
+    );
+    let source = PackSource {
+        table: TABLE.to_owned(),
+        queries: vec![("q.scm".to_owned(), query)],
+        builtin_classes: None,
+    };
+    let grammars = Grammars::new().with("go", Grammar::new(tree_sitter_go::LANGUAGE));
+    let pack = Arc::new(Pack::load(&source, &grammars).expect("the pack loads"));
+    let code = "\
+package m
+type Base struct{}
+func (b Base) M() {}
+type T struct{ Base }
+type A = T
+func (a A) M() {}
+func use(t T) {
+	t.M()
+}
+";
+    let file = RawFile {
+        path: ProjectRelativePath::new("m.go").expect("a path"),
+        bytes: code.as_bytes().to_vec(),
+    };
+    let inventory = Inventory::new(pack, vec![file]).expect("one file");
+    let linked = LinkedFacts::link(inventory.parse().expect("parses"));
+    let id = inventory.ids().next().expect("one");
+    for one in linked.references(id) {
+        let at = linked.site(id, one);
+        if at.text == "M" && line_of(code, at.span.start) == 8 {
+            let Outcome::Resolved(Target::Entity(e)) = one.outcome() else {
+                return;
+            };
+            let d = linked.declaration(e.sites()[0]).expect("declared");
+            assert_eq!(
+                line_of(code, d.name_span.start),
+                6,
+                "the method of the alias"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_key_names_a_field_and_never_a_method() {
+    let r = answers(
+        "\
+package m
+var Add int
+type Set map[int]int
+func (s Set) Add() {}
+func use() {
+	Set{Add: 1}
+}
+",
+    );
+    assert_eq!(r.on(6, "Add"), "Add@2");
+}
+
+#[test]
+fn grouped_results_give_one_type_for_each_name() {
+    let r = answers(
+        "\
+package m
+type A struct{ v int }
+type B struct{ v int }
+func three() (a, b *A, c *B) {}
+func one() (t *B) {}
+func bare() (*A) {}
+func two() (n int, err *B) {}
+func use() {
+	x, y, z := three()
+	x.v
+	y.v
+	z.v
+	o := one()
+	o.v
+	p := bare()
+	p.v
+	n, e := two()
+	e.v
+}
+",
+    );
+    assert_eq!(r.on(10, "v"), "v@2");
+    assert_eq!(r.on(11, "v"), "v@2");
+    assert_eq!(r.on(12, "v"), "v@3");
+    assert_eq!(r.on(14, "v"), "v@3");
+    assert_eq!(r.on(16, "v"), "v@2");
+    assert_eq!(r.on(18, "v"), "v@3");
+}
+
+/// The pack reads no alias, so the type of the method is not known. It can be any type of the
+/// unit, and a deeper member of that name is not certain.
+#[test]
+fn a_method_of_an_unknown_type_hides_deeper_members_of_its_name() {
+    let rows = project(&[
+        (
+            "a/a.go",
+            "package a\ntype Base struct{}\nfunc (b Base) M() {}\nfunc (b Base) N() {}\n\
+             type T struct{ Base }\nfunc (t T) Own() {}\nfunc use(t T, b Base) {\n\
+             \tt.M()\n\tt.N()\n\tt.Own()\n\tb.M()\n}\n",
+        ),
+        ("a/b.go", "package a\nfunc (a Alias) M() {}\n"),
+        (
+            "c/c.go",
+            "package c\ntype Base struct{}\nfunc (b Base) M() {}\n\
+             type T struct{ Base }\nfunc use(t T) {\n\tt.M()\n}\n",
+        ),
+    ]);
+    let hidden = ["member-may-be-in-external-base"];
+    assert_eq!(found(&rows, "a/a.go", 8, "M"), hidden);
+    assert_eq!(found(&rows, "a/a.go", 9, "N"), ["a/a.go:N@4"]);
+    assert_eq!(found(&rows, "a/a.go", 10, "Own"), ["a/a.go:Own@6"]);
+    // A type that declares the name itself keeps it.
+    assert_eq!(found(&rows, "a/a.go", 11, "M"), ["a/a.go:M@3"]);
+    // Another unit has no such method.
+    assert_eq!(found(&rows, "c/c.go", 6, "M"), ["c/c.go:M@3"]);
 }

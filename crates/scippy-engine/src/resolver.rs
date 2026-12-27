@@ -95,7 +95,7 @@ impl<'a> Resolver<'a> {
             tree: Tree::default(),
             paths: Paths::new(parsed.inventory()),
             units: parsed.units.as_ref(),
-            outer: Outer::new(),
+            outer: Outer::default(),
             names: RefCell::default(),
             queries: QueryStore::new(),
         };
@@ -159,6 +159,11 @@ impl<'a> Resolver<'a> {
         DefId { file, local }
     }
 
+    /// The file that stands for the unit of `file`: without units, the file itself.
+    pub(crate) fn unit_of(&self, file: FileId) -> FileId {
+        self.units.map_or(file, |units| units.id(file))
+    }
+
     pub fn locate(&self, from: FileId, module: &str) -> Located {
         let found = self
             .paths
@@ -204,8 +209,7 @@ impl<'a> Resolver<'a> {
             .copied()
             .filter(|id| {
                 let def = facts.def(*id);
-                (namespace == 2 || def.namespace == 2 || def.namespace == namespace)
-                    && self.sees(facts, def, here, pos)
+                def.meets(namespace) && self.sees(facts, def, here, pos)
             })
             .collect();
         if let Some(best) = seen.iter().map(key).max() {
@@ -229,9 +233,21 @@ impl<'a> Resolver<'a> {
                 def.scope == ScopeId::ROOT
                     && !matches!(def.reach, Reach::Member)
                     && !def.replaced
-                    && (namespace == 2 || def.namespace == 2 || def.namespace == namespace)
+                    && def.meets(namespace)
             })
             .map(move |l| Self::id(file, l))
+    }
+
+    /// The root-scope declarations of `name` in all files of a unit, in file order.
+    pub(crate) fn unit_defs(
+        &self,
+        units: &'a Units,
+        file: FileId,
+        name: &str,
+        namespace: u8,
+    ) -> impl Iterator<Item = DefId> {
+        let named = units.declared(file, name).iter().copied();
+        named.filter(move |id| self.def(*id).meets(namespace))
     }
 
     /// A declaration in the root scope of its file: every file of its unit shares the name.
@@ -281,12 +297,8 @@ impl<'a> Resolver<'a> {
         if let Some(units) = self.units
             && candidates.iter().all(|id| self.is_top_declaration(*id))
         {
-            let others = units.files(file).iter().filter(|other| **other != file);
-            candidates.extend(
-                others
-                    .flat_map(|other| self.top_defs(*other, name, namespace))
-                    .filter(|id| self.is_top_declaration(*id)),
-            );
+            let named = self.unit_defs(units, file, name, namespace);
+            candidates.extend(named.filter(|id| id.file != file));
         }
         if !candidates.is_empty() {
             return self.bindings_ns(&candidates, namespace);
@@ -311,9 +323,10 @@ impl<'a> Resolver<'a> {
 
     fn site(&self, id: DefId) -> Site<'a> {
         let def = self.def(id);
-        let home = match self.units {
-            Some(units) if def.scope == ScopeId::ROOT => units.id(id.file),
-            _ => id.file,
+        let home = if def.scope == ScopeId::ROOT {
+            self.unit_of(id.file)
+        } else {
+            id.file
         };
         Site {
             id,
@@ -390,11 +403,12 @@ impl<'a> Resolver<'a> {
     }
 
     fn is_private(&self, name: &str) -> bool {
-        self.pack
-            .types
+        let types = &self.pack.types;
+        let prefixed = types
             .glob_private
             .as_ref()
-            .is_some_and(|prefix| name.starts_with(prefix.as_str()))
+            .is_some_and(|prefix| name.starts_with(prefix.as_str()));
+        prefixed || types.glob_capitalized && !name.starts_with(char::is_uppercase)
     }
 
     /// An import of a folder, or of a name from a folder: a file below it is a module, and a folder

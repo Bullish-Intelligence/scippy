@@ -236,6 +236,11 @@ pub struct Def {
 }
 
 impl Def {
+    /// A reference in `namespace` can name the declaration. Namespace 2 is any.
+    pub(crate) fn meets(&self, namespace: u8) -> bool {
+        namespace == 2 || self.namespace == 2 || self.namespace == namespace
+    }
+
     pub fn decl(&self) -> Option<&Decl> {
         match &self.binding {
             Binding::Declared(d) => Some(d),

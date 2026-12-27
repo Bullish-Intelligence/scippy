@@ -48,10 +48,9 @@ const QUERY: &str = r#"
 ((call function: (identifier) @_use
    arguments: (argument_list . (string (string_content) @import.module) . (identifier) @import.name)) @import
  (#eq? @_use "use"))
-((call function: (identifier) @_star
+((call function: (identifier) @import.glob
    arguments: (argument_list . (string (string_content) @import.module) .)) @import
- (#eq? @_star "star")
- (#set! import.name "from-target"))
+ (#eq? @import.glob "star"))
 "#;
 
 fn source(table: &str, query: &str) -> PackSource {
@@ -68,6 +67,10 @@ fn load(table: &str, query: &str) -> Result<Pack, PackError> {
 }
 
 fn inventory(files: &[(&str, &str)]) -> Inventory {
+    inventory_of(TABLE, files)
+}
+
+fn inventory_of(table: &str, files: &[(&str, &str)]) -> Inventory {
     let raw = files
         .iter()
         .map(|(path, text)| RawFile {
@@ -75,7 +78,7 @@ fn inventory(files: &[(&str, &str)]) -> Inventory {
             bytes: text.as_bytes().to_vec(),
         })
         .collect();
-    let pack = Arc::new(load(TABLE, QUERY).expect("the pack loads"));
+    let pack = Arc::new(load(table, QUERY).expect("the pack loads"));
     Inventory::new(pack, raw).expect("no path twice")
 }
 
@@ -282,4 +285,22 @@ fn a_pack_without_units_cannot_name_them() {
     );
     let failed = load(&table, QUERY).err().expect("the pack does not load");
     assert!(failed.to_string().contains("[unit]"), "{failed}");
+}
+
+#[test]
+fn a_star_import_can_bring_the_capitalized_names_only() {
+    let files = [
+        (
+            "lib/a.py",
+            "global lib\ndef Big():\n    pass\ndef small():\n    pass\n",
+        ),
+        (
+            "app/a.py",
+            "global app\nstar(\"lib\")\nx = Big\ny = small\n",
+        ),
+    ];
+    let table = format!("{TABLE}\n[types]\nglob_capitalized = true\n");
+    let rows = rows(&inventory_of(&table, &files), false);
+    assert_eq!(at(&rows, "app/a.py", "Big"), ["lib/a.py:Big"]);
+    assert_eq!(at(&rows, "app/a.py", "small"), ["glob-import-in-file"]);
 }

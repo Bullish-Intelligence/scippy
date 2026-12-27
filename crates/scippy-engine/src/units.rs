@@ -12,8 +12,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
 
-use crate::facts::{Binding, LocalDef};
+use crate::facts::{Binding, LocalDef, Reach, ScopeId};
 use crate::inventory::{FileId, Inventory};
+use crate::outcome::DefId;
 use crate::parsed::ParsedFile;
 use crate::paths::{Located, Paths};
 use crate::roots::dir_of;
@@ -57,6 +58,9 @@ struct Unit {
     files: Vec<FileId>,
     name: Option<String>,
     main: bool,
+    /// The root-scope declarations of all files by name, in file order. A lookup reads one
+    /// entry, however many files the unit has.
+    declared: HashMap<String, Vec<DefId>>,
 }
 
 /// The units of the files of a project.
@@ -85,10 +89,12 @@ impl Units {
                     files: Vec::new(),
                     name: name.map(str::to_owned),
                     main: false,
+                    declared: HashMap::new(),
                 });
                 units.len() - 1
             });
             units[place].files.push(file.id());
+            declare(&mut units[place].declared, file);
             of_file.push(place);
         }
         let mut importable = HashMap::new();
@@ -128,6 +134,14 @@ impl Units {
         &self.unit(file).files
     }
 
+    /// The root-scope declarations of `name` in the unit of `file`. Imports are none.
+    pub fn declared(&self, file: FileId, name: &str) -> &[DefId] {
+        self.unit(file)
+            .declared
+            .get(name)
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn is_main(&self, file: FileId) -> bool {
         self.unit(file).main
     }
@@ -140,6 +154,25 @@ impl Units {
                 None => Located::Folder(dir),
             },
             found => found,
+        }
+    }
+}
+
+/// Add the root-scope declarations of a file to those of its unit.
+fn declare(declared: &mut HashMap<String, Vec<DefId>>, file: &ParsedFile) {
+    let facts = file.facts();
+    for local in facts.def_ids() {
+        let def = facts.def(local);
+        let top = def.scope == ScopeId::ROOT
+            && !matches!(def.reach, Reach::Member)
+            && !matches!(def.binding, Binding::Imported(_))
+            && !def.replaced;
+        if top {
+            let id = DefId {
+                file: file.id(),
+                local,
+            };
+            declared.entry(def.name.clone()).or_default().push(id);
         }
     }
 }

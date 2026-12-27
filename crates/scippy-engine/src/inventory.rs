@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use scippy_model::{InputLoss, LossReason, ProjectRelativePath, sha256_hex};
+use scippy_model::{InputLoss, LossReason, LossScope, ProjectRelativePath, sha256_hex};
 
 use crate::manifest::Document;
 use crate::pack::{Claim, Pack};
@@ -139,7 +139,22 @@ impl Inventory {
                 None => {}
             }
         }
-        self.roots = Roots::read(table, &documents, |d| self.dirs.contains(d));
+        // A manifest that gives a prefix and was not read: the paths below it are not known.
+        let lost = self
+            .losses
+            .iter()
+            .filter(|loss| loss.reason == LossReason::ManifestError)
+            .filter_map(|loss| match &loss.scope {
+                LossScope::Path(path) => Some(path),
+                _ => None,
+            })
+            .filter(|path| {
+                let name = path.as_str().rsplit('/').next().unwrap_or("");
+                let mut specs = table.manifests.iter();
+                specs.any(|m| m.file == name && m.prefix.is_some())
+            });
+        let lost = lost.map(|path| dir_of(path.as_str()).to_owned()).collect();
+        self.roots = Roots::read(table, &documents, lost, |d| self.dirs.contains(d));
         self.packages = Packages::read(table, &documents);
     }
 

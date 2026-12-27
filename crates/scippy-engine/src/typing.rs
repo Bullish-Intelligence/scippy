@@ -292,7 +292,12 @@ impl Resolver<'_> {
             }
             Expr::Cast { ty } => self.ty_of_annotation(file, *ty, holder),
             Expr::Container { class, args } => {
-                let args = self.annotation_args(file, args, holder);
+                let mut args = self.annotation_args(file, args, holder);
+                // A list of one type with no name, such as one result in parentheses, is no
+                // tuple: it is that type.
+                if args.len() == 1 && self.pack.types.tuples.contains(class) {
+                    return args.remove(0);
+                }
                 vec![Atom::Builtin(class.clone(), args)]
             }
             Expr::Call { .. } | Expr::Await { .. } | Expr::Slice { .. } => unknown(),

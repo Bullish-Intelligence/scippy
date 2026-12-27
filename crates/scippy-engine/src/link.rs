@@ -159,7 +159,7 @@ fn answers_here(
 /// The first type of each declaration that names its type: two files can declare one type.
 fn owners(resolver: &Resolver<'_>) -> HashMap<DefId, DefId> {
     let mut owners = HashMap::new();
-    for (class, members) in &resolver.outer {
+    for (class, members) in &resolver.outer.members {
         for member in members.values().flatten() {
             let owner = owners.entry(*member).or_insert(*class);
             *owner = (*owner).min(*class);
