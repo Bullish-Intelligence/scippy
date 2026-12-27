@@ -211,6 +211,7 @@ in
           "Cargo.lock"
           "crates/**"
           "languages/**"
+          "packs/**"
         ];
         input.testee.timeout_s = 1200;
       };

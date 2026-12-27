@@ -15,7 +15,7 @@ clap.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-scippy-python = { path = "../../languages/python" }
+scippy-packs = { path = "../scippy-packs" }
 scippy-notes = { path = "../../languages/notes" }
 protobuf.workspace = true
 scip.workspace = true

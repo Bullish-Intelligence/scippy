@@ -16,6 +16,7 @@ use crate::assemble::assemble;
 use crate::builtins::BuiltinClasses;
 use crate::capture::{Rule, rules_of};
 use crate::extract::extract;
+use crate::symbols::{RawSymbols, SymbolTable};
 use crate::syntax::{Grammar, Query, Tree};
 use crate::tables::{ImportTree, ModuleTable, PathTable, TableError, Targets, TypeTable};
 
@@ -35,7 +36,7 @@ impl Grammars {
 }
 
 /// The text of a pack: the table and the query files.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackSource {
     pub table: String,
     /// File name and text of each query file.
@@ -130,8 +131,6 @@ struct RawPack {
     #[serde(default)]
     symbols: RawSymbols,
     #[serde(default)]
-    grammars: std::collections::BTreeMap<String, RawGrammar>,
-    #[serde(default)]
     namespaces: RawNamespaces,
     paths: Option<crate::tables::RawPaths>,
     targets: Option<crate::tables::RawTargets>,
@@ -144,9 +143,9 @@ struct RawPack {
 #[serde(deny_unknown_fields)]
 struct RawMeta {
     id: String,
+    /// The name of the language for a reader.
+    name: String,
     grammar: String,
-    #[serde(default)]
-    tier: Option<u32>,
     extensions: Vec<String>,
     #[serde(default)]
     skip_dirs: Vec<String>,
@@ -159,29 +158,6 @@ struct RawNamespaces {
     #[serde(default)]
     split_types: bool,
 }
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawGrammar {
-    #[serde(default, rename = "symbol")]
-    _symbol: Option<String>,
-}
-
-/// The `[symbols]` table of a pack: how each kind of entity maps to a SCIP descriptor style.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SymbolRules {
-    #[serde(default)]
-    pub module: Option<String>,
-    #[serde(default)]
-    pub function: Option<String>,
-    #[serde(default)]
-    pub class: Option<String>,
-    #[serde(default)]
-    pub variable: Option<String>,
-}
-
-type RawSymbols = SymbolRules;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -245,6 +221,7 @@ pub enum Claim {
 
 pub struct Pack {
     id: String,
+    name: String,
     pub(crate) grammar: Grammar,
     extensions: Vec<String>,
     skip_dirs: HashSet<String>,
@@ -252,7 +229,7 @@ pub struct Pack {
     pub(crate) builtins: HashMap<String, DeclKind>,
     pub(crate) builtin_classes: BuiltinClasses,
     pub(crate) types: TypeTable,
-    pub(crate) symbols: SymbolRules,
+    pub(crate) symbols: SymbolTable,
     pub(crate) split_types: bool,
     pub(crate) paths: Option<PathTable>,
     pub(crate) targets: Option<Targets>,
@@ -265,12 +242,6 @@ impl Pack {
     pub fn load(source: &PackSource, grammars: &Grammars) -> Result<Self, PackError> {
         let raw: RawPack =
             toml::from_str(&source.table).map_err(|e| PackError::Table(e.to_string()))?;
-        let _declared = (
-            &raw.pack.tier,
-            &raw.grammars,
-            &raw.symbols,
-            &raw.namespaces.split_types,
-        );
         let grammar = grammars
             .0
             .get(&raw.pack.grammar)
@@ -293,7 +264,9 @@ impl Pack {
             .map_err(PackError::Value)?;
         let root_class = raw.names.root_class;
         let mut pack = Self {
+            symbols: SymbolTable::new(raw.symbols, &raw.pack.id).map_err(PackError::Value)?,
             id: raw.pack.id,
+            name: raw.pack.name,
             grammar,
             extensions: raw.pack.extensions,
             skip_dirs: raw.pack.skip_dirs.into_iter().collect(),
@@ -301,7 +274,6 @@ impl Pack {
             builtins: raw.names.builtins.by_name()?,
             builtin_classes: BuiltinClasses::default(),
             types,
-            symbols: raw.symbols,
             split_types: raw.namespaces.split_types,
             paths,
             targets,
@@ -325,31 +297,48 @@ impl Pack {
         &self.id
     }
 
+    /// The name of the language.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The `[symbols]` table of the pack.
-    pub fn symbols(&self) -> &SymbolRules {
+    pub fn symbols(&self) -> &SymbolTable {
         &self.symbols
     }
 
     /// What the pack does with the file at `path`, or `None` when it ignores the file.
     pub fn claims(&self, path: &ProjectRelativePath) -> Option<Claim> {
-        let name = path.as_str().rsplit('/').next().unwrap_or("");
-        let manifest = self
-            .paths
-            .iter()
-            .flat_map(|p| &p.manifests)
-            .any(|m| m.file == name);
-        if manifest {
+        self.claims_name(path.as_str().rsplit('/').next().unwrap_or(""))
+    }
+
+    /// What the pack does with a file of this name. An ending alone is no name of a source file.
+    pub fn claims_name(&self, name: &str) -> Option<Claim> {
+        if self.manifests().any(|m| m == name) {
             Some(Claim::Manifest)
-        } else if self.extensions.iter().any(|e| name.ends_with(e.as_str())) {
+        } else if self.source_stem(name).is_some_and(|stem| !stem.is_empty()) {
             Some(Claim::Source)
         } else {
             None
         }
     }
 
+    /// The name of a source file without its ending.
+    pub(crate) fn source_stem<'n>(&self, name: &'n str) -> Option<&'n str> {
+        self.extensions
+            .iter()
+            .find_map(|e| name.strip_suffix(e.as_str()))
+    }
+
     /// The pack never looks inside a folder of this name.
     pub fn skips_dir(&self, name: &str) -> bool {
         self.skip_dirs.contains(name)
+    }
+
+    /// The names of the manifests that the pack reads.
+    fn manifests(&self) -> impl Iterator<Item = &str> {
+        let tables = self.paths.iter().flat_map(|p| &p.manifests);
+        tables.map(|m| m.file.as_str())
     }
 
     fn rules(&self) -> impl Iterator<Item = &Rule> {
@@ -392,6 +381,13 @@ impl Pack {
         if self.modules.is_none() && self.rules().any(of_modules) {
             return Err(PackError::Mismatch(
                 "the queries walk a tree of modules, and the pack has no [modules]",
+            ));
+        }
+        if let Some(manifest) = self.symbols.manifest()
+            && !self.manifests().any(|m| m == manifest)
+        {
+            return Err(PackError::Mismatch(
+                "symbols.project.manifest is no file of [[paths.manifests]]",
             ));
         }
         let packing = self

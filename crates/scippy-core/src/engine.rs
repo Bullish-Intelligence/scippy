@@ -1,8 +1,7 @@
 //! The adapter from the Scippy engine to the pack contract.
 //!
 //! [`analyze_with_engine`] gives the engine the text that the core read, and it turns the linked
-//! facts into a [`PackOutput`]. It reads no file and holds no language name: the pack of the
-//! language gives the engine pack and an [`EngineLanguage`].
+//! facts into a [`PackOutput`]. It reads no file and holds no language name.
 //!
 //! The engine decides each outcome, and the adapter only translates its ids into positions:
 //!
@@ -27,40 +26,21 @@ use scippy_model::{
     DeclKind, Diagnostic, Digests, InputProblem, LossReason, LossScope, Role, Severity, Stage,
 };
 
+use crate::data_pack::{builtin_identity, outside_identity};
 use crate::language::{
     OutsideIdentity, PackDeclaration, PackDocument, PackInput, PackOutput, PackReference,
     PackTarget,
 };
-
-/// What the adapter needs from a language, besides its engine pack.
-pub trait EngineLanguage: Send + Sync {
-    /// Repair source text that the grammar rejects but the language accepts. The repair keeps
-    /// every byte offset. `None`: there is nothing to repair. The default repairs nothing.
-    fn repair_syntax(&self, source: &str) -> Option<String> {
-        let _ = source;
-        None
-    }
-    /// The identity of a name that the pack lists as built in, with what it is, or of a member of
-    /// the built-in class `class`.
-    fn builtin_identity(&self, class: Option<&str>, name: &str, kind: DeclKind) -> OutsideIdentity;
-    /// The identity of a module that lies outside the project, or of a name in it. The code names
-    /// it in an import, and the language does not know what the name is.
-    fn outside_identity(&self, outside: &Outside) -> OutsideIdentity;
-}
 
 /// The text of the warning for a file that a pack repaired.
 const REPAIRED_SYNTAX: &str = "the grammar rejects this file. The pack repaired the syntax that it does not know. A repair can blank text, and a name in blanked text gets no occurrence";
 
 /// Index the sources and the manifests of `input` with the engine.
 ///
-/// A file with a syntax error first gets the repair of the language. If it still fails, its facts
+/// A file with a syntax error first gets the repair of its grammar. If it still fails, its facts
 /// stay and the loss is reported. If the engine cannot run, every source is lost.
-pub fn analyze_with_engine(
-    pack: &Arc<Pack>,
-    language: &dyn EngineLanguage,
-    input: &PackInput,
-) -> PackOutput {
-    run(pack, language, input).unwrap_or_else(|message| {
+pub(crate) fn analyze_with_engine(pack: &Arc<Pack>, input: &PackInput) -> PackOutput {
+    run(pack, input).unwrap_or_else(|message| {
         let mut output = PackOutput::default();
         for source in input.sources {
             output.lose(InputProblem::at(
@@ -75,17 +55,11 @@ pub fn analyze_with_engine(
     })
 }
 
-fn run(
-    pack: &Arc<Pack>,
-    language: &dyn EngineLanguage,
-    input: &PackInput,
-) -> Result<PackOutput, String> {
+fn run(pack: &Arc<Pack>, input: &PackInput) -> Result<PackOutput, String> {
     let inventory =
         Inventory::new(Arc::clone(pack), raw_files(input)).map_err(|e| e.to_string())?;
-    let parsed = inventory
-        .parse_with(&|text| language.repair_syntax(text))
-        .map_err(|e| e.to_string())?;
-    Ok(translate(&LinkedFacts::link(parsed), language, input))
+    let parsed = inventory.parse().map_err(|e| e.to_string())?;
+    Ok(translate(&LinkedFacts::link(parsed), pack, input))
 }
 
 /// The sources and the manifests as the engine reads them. The core read each text once: the
@@ -118,22 +92,22 @@ struct OutsideList {
 impl OutsideList {
     fn builtin(
         &mut self,
-        language: &dyn EngineLanguage,
+        pack: &Pack,
         class: Option<&str>,
         name: &str,
         kind: DeclKind,
     ) -> PackTarget {
         let key = (class.map(str::to_owned), name.to_owned());
         let at = *self.builtins.entry(key).or_insert_with(|| {
-            self.list.push(language.builtin_identity(class, name, kind));
+            self.list.push(builtin_identity(pack, class, name, kind));
             self.list.len() - 1
         });
         PackTarget::Outside(at)
     }
 
-    fn outside(&mut self, language: &dyn EngineLanguage, outside: &Outside) -> PackTarget {
+    fn outside(&mut self, pack: &Pack, outside: &Outside) -> PackTarget {
         let at = *self.outside.entry(outside.clone()).or_insert_with(|| {
-            self.list.push(language.outside_identity(outside));
+            self.list.push(outside_identity(pack, outside));
             self.list.len() - 1
         });
         PackTarget::Outside(at)
@@ -141,11 +115,7 @@ impl OutsideList {
 }
 
 /// The pack output for linked facts. The document of a file has the position of the file.
-fn translate(
-    linked: &LinkedFacts<'_>,
-    language: &dyn EngineLanguage,
-    input: &PackInput,
-) -> PackOutput {
+fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOutput {
     let inventory = linked.inventory();
     let mut output = PackOutput::default();
     let mut outside = OutsideList::default();
@@ -212,13 +182,13 @@ fn translate(
                     targets.push(PackTarget::Module(documents[file]));
                 }
                 Outcome::Resolved(Target::Builtin(kind)) => {
-                    targets.push(outside.builtin(language, None, site.text, *kind));
+                    targets.push(outside.builtin(pack, None, site.text, *kind));
                 }
                 Outcome::Resolved(Target::BuiltinMember { class, kind }) => {
-                    targets.push(outside.builtin(language, Some(class), site.text, *kind));
+                    targets.push(outside.builtin(pack, Some(class), site.text, *kind));
                 }
                 Outcome::Resolved(Target::Outside(what)) => {
-                    targets.push(outside.outside(language, what));
+                    targets.push(outside.outside(pack, what));
                 }
                 Outcome::Unresolved(why) => reason = Some(why.code()),
             }

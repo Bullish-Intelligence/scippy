@@ -91,36 +91,36 @@ packs/python/
 ```toml
 [pack]
 id = "python"
+name = "Python"
+grammar = "python"         # a name in the list of compiled-in grammars
 extensions = [".py"]
-tier = 2
-
-[grammars.python]          # a table, so that one pack can hold several grammars
-symbol = "python"          # resolved by the built-in grammar registry
-
-[[layer]]
-name = "main"
-grammar = "python"
-queries = ["tags.scm", "scopes.scm", "types.scm"]
-
-[module]
-exports = "listed-or-public"
-private_prefix = "_"
+queries = ["declarations.scm", "scopes.scm", "types.scm"]
 
 [paths]
 separator = "."
 templates = ["{path}.py", "{path}/__init__.py"]
-steps = [{ base = "external-list" }, { base = "roots" }, { base = "package-parent" }]
+package_file = "__init__.py"
+steps = ["external", "roots", "package-parent"]
 
-[symbols]                  # how an entity gets its exported symbol name
-module = "from-paths"
-function = "method"
-class = "type"
-variable = "term"
+[symbols]                  # what differs between languages in the names of symbols
+manager = "python"
+module = "package"         # the package file stands for its folder
+global_parameters = true   # a call in another file can name a parameter
+rebinding = true           # a name bound twice in one place is one entity
+
+[symbols.project]
+manifest = "pyproject.toml"
+name = ["project.name", "tool.poetry.name"]
+version = ["project.version", "tool.poetry.version"]
 
 [types]
 constructor = "__init__"
 class_order = "c3"
 ```
+
+The rules for symbols that hold for every language are code, once, in
+`crates/scippy-core/src/data_pack.rs`: a type is a type descriptor, a function in a type is a
+method, and a name inside a function is local to its file.
 
 The whole folder is embedded or read from disk as one unit. The list of query
 files exists once, in `pack.toml`.
@@ -208,19 +208,11 @@ Rules:
 
 ### The one hook
 
-What cannot be data is one trait with pure functions. A hook sees text, paths
-and manifest values. It never sees facts or the resolver. That rule is what
-keeps resolution deterministic and in one place.
-
-```rust
-pub trait Semantics: Send + Sync {
-    fn repair(&self, _text: &str) -> Option<String> { None }
-    fn fold(&self, _form: &str, _text: &str) -> Option<String> { None }
-    fn manifest(&self, _path: &str, _doc: &Value, _out: &mut Declared) {}
-    fn locate(&self, _files: &dyn Files, _from: &str, _written: &str) -> Option<Located> { None }
-    fn name(&self, _entity: &NamingContext<'_>) -> Option<Vec<Descriptor>> { None }
-}
-```
+A grammar can carry a repair, `Grammar::with_repair`: a pure function from a text that the grammar
+rejects to a text of the same length that it parses. Python uses it for syntax that is newer than its
+grammar. The hook sees only text. It never sees facts or the resolver, and that rule is what keeps
+resolution deterministic and in one place. Everything else about a language is data. When a language
+needs more, extend the data format with something that holds for several languages.
 
 A hand-written producer is the other escape hatch: Rust code that returns file
 facts for a file type that tree-sitter queries cannot describe. It still does

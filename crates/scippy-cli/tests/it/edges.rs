@@ -6,7 +6,6 @@ use std::path::Path;
 use scippy::model::{Edge, EdgeKind, Outcome, ReferenceKind, ReferenceUse, Target};
 use scippy::store::{EdgeQuery, Facts, FactsStore, PublishOptions};
 use scippy_core::{IndexRequest, PreparedWorkspace, analyze};
-use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -16,7 +15,7 @@ fn write(root: &Path, path: &str, text: &str) {
 
 fn publish(root: &Path, database: &Path) -> Facts {
     let request = IndexRequest::new(root, root.parent().unwrap().join("index.scip"));
-    let snapshot = PreparedWorkspace::new(&request, &[&PythonScippyPack])
+    let snapshot = PreparedWorkspace::new(&request, &[scippy_packs::python()])
         .and_then(|workspace| analyze(&workspace))
         .unwrap();
     let mut store = FactsStore::open(database).unwrap();

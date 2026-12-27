@@ -11,7 +11,6 @@ use std::process::Output;
 use scippy::model::FileStatus;
 use scippy::store::{Facts, FactsStore, PublishOptions, RelationQuery};
 use scippy_core::{AnalysisResult, IndexReport, IndexRequest, PreparedWorkspace, analyze};
-use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -26,7 +25,7 @@ fn snapshot(
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(root, out.path().join("index.scip"));
     configure(&mut request);
-    PreparedWorkspace::new(&request, &[&PythonScippyPack])
+    PreparedWorkspace::new(&request, &[scippy_packs::python()])
         .and_then(|workspace| analyze(&workspace))
         .map(|result| (result.report().clone(), result))
         .unwrap()

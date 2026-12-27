@@ -12,8 +12,6 @@ use scippy_core::{
 };
 use scippy_model::{FileStatus, LossReason, Snapshot};
 use scippy_notes::NotesPack;
-use scippy_python::PythonScippyPack;
-use scippy_rust::RustPack;
 
 mod error;
 mod publish;
@@ -78,9 +76,9 @@ impl Scippy {
         &self.config
     }
 
-    /// The built-in packs. They are data folders plus their glue.
+    /// The built-in packs. Python and Rust are data folders.
     pub fn packs() -> [&'static dyn LanguagePack; 3] {
-        [&PythonScippyPack, &NotesPack, &RustPack]
+        [scippy_packs::python(), &NotesPack, scippy_packs::rust()]
     }
 
     fn request(&self) -> IndexRequest {

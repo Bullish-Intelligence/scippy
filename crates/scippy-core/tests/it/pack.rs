@@ -124,7 +124,7 @@ impl LanguagePack for LinePack {
         self.prepared.fetch_add(1, Ordering::SeqCst);
         if self.settings.fail {
             return Err(PrepareError {
-                pack: "lines",
+                pack: "lines".to_owned(),
                 message: "the settings are malformed".to_string(),
             });
         }

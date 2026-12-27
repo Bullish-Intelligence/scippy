@@ -52,7 +52,7 @@ def discover_inputs(repo: Path, corpora: list[str] | None) -> list[dict]:
             return
         inputs.append({"slug": slug, "source": str(source), **extra})
 
-    python_fixtures = repo / "languages/python/tests/fixtures"
+    python_fixtures = repo / "packs/python/fixtures"
     if python_fixtures.is_dir():
         for path in sorted(python_fixtures.iterdir()):
             if path.is_dir() and has_python(path):

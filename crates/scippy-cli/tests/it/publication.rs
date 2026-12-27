@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use scippy::store::{FACTS_VERSION, Facts, FactsStore, StoreError};
 use scippy::{Databases, Error, IndexFailure, IndexRun, Strictness, index_and_publish};
 use scippy_core::{IndexRequest, LanguagePack, encode_calls};
-use scippy_python::PythonScippyPack;
 
 const GOOD: &str = "def f():\n    return 1\n\n\nf()\n";
 
@@ -50,7 +49,7 @@ impl Project {
         strictness: &Strictness,
         with_database: bool,
     ) -> Result<IndexRun, IndexFailure> {
-        let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
+        let packs: [&dyn LanguagePack; 1] = [scippy_packs::python()];
         let databases = self.databases();
         index_and_publish(
             request,
@@ -199,7 +198,7 @@ fn another_root_set_is_refused_and_the_facts_stay() {
         replace_root_set: true,
         ..p.databases()
     };
-    let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
+    let packs: [&dyn LanguagePack; 1] = [scippy_packs::python()];
     index_and_publish(&request, &packs, &Strictness::Off, Some(&databases)).unwrap();
     let after = p.facts();
     assert_eq!(after.revision.id, 2);
@@ -217,7 +216,7 @@ fn an_identity_refusal_keeps_the_facts() {
         identity: Some(identity.clone()),
         ..p.databases()
     };
-    let packs: [&dyn LanguagePack; 1] = [&PythonScippyPack];
+    let packs: [&dyn LanguagePack; 1] = [scippy_packs::python()];
     index_and_publish(&p.request(), &packs, &Strictness::Off, Some(&databases)).unwrap();
     // A newer identity store is a refusal that only the identity store can make.
     set_version(&identity, 99);

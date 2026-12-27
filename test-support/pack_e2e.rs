@@ -28,8 +28,8 @@ fn index_to_file(
 
 use crate::shared_cache;
 
-pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
-pub const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
+pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs/python/fixtures");
+pub const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs/python/golden");
 
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(FIXTURES).join(name)

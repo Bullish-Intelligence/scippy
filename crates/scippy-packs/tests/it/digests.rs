@@ -5,7 +5,6 @@ use std::fs;
 
 use scippy_core::{Digests, IndexRequest, PreparedWorkspace, analyze};
 use scippy_model::{Declaration, Entity};
-use scippy_python::PythonScippyPack;
 
 const BASE: &str = "\
 class Box:
@@ -29,7 +28,7 @@ fn entities(source: &str) -> BTreeMap<String, Entity> {
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("m.py"), source).unwrap();
     let request = IndexRequest::new(&root, scratch.path().join("index.scip"));
-    let result = PreparedWorkspace::new(&request, &[&PythonScippyPack])
+    let result = PreparedWorkspace::new(&request, &[scippy_packs::python()])
         .and_then(|workspace| analyze(&workspace))
         .unwrap();
     let entities = result.snapshot().entities.iter();

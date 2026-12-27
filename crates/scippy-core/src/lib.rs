@@ -12,6 +12,7 @@
 //! - the language-pack contract: [`LanguagePack`] and the types that a pack returns;
 //! - the error and diagnostic types.
 
+mod data_pack;
 mod declare;
 mod engine;
 mod error;
@@ -35,7 +36,7 @@ pub use scippy_model::{
 };
 pub use scippy_scip::Descriptor;
 
-pub use engine::{EngineLanguage, analyze_with_engine};
+pub use data_pack::DataPack;
 pub use error::{PrepareError, ScippyError};
 pub use language::{
     Identity, LanguagePack, LinkPlace, LinkStyle, Manifest, OutsideIdentity, PackDeclaration,

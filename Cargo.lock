@@ -865,8 +865,7 @@ dependencies = [
  "scippy-core",
  "scippy-model",
  "scippy-notes",
- "scippy-python",
- "scippy-rust",
+ "scippy-packs",
  "scippy-store",
  "serde_json",
  "tempfile",
@@ -884,7 +883,7 @@ dependencies = [
  "scippy",
  "scippy-core",
  "scippy-notes",
- "scippy-python",
+ "scippy-packs",
  "serde_json",
  "tempfile",
 ]
@@ -934,7 +933,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "scippy-python"
+name = "scippy-packs"
 version = "0.7.0"
 dependencies = [
  "protobuf",
@@ -943,16 +942,7 @@ dependencies = [
  "scippy-engine",
  "scippy-model",
  "tempfile",
- "toml",
  "tree-sitter-python",
-]
-
-[[package]]
-name = "scippy-rust"
-version = "0.7.0"
-dependencies = [
- "scippy-core",
- "scippy-engine",
  "tree-sitter-rust",
 ]
 

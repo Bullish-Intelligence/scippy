@@ -93,7 +93,7 @@ impl From<scippy_scip::ScipError> for ScippyError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrepareError {
     /// The id of the pack.
-    pub pack: &'static str,
+    pub pack: String,
     pub message: String,
 }
 

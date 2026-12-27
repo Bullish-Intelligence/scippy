@@ -6,19 +6,16 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use scippy_core::ProjectRelativePath;
-use scippy_engine::{
-    FileId, Grammar, Grammars, Inventory, LinkedFacts, Outcome, Pack, PackSource, RawFile, Target,
-};
+use scippy_engine::{FileId, Inventory, LinkedFacts, Outcome, Pack, PackSource, RawFile, Target};
 
 type Project = Vec<(String, String)>;
 
 fn pack() -> Arc<Pack> {
     static PACK: OnceLock<Arc<Pack>> = OnceLock::new();
     Arc::clone(PACK.get_or_init(|| {
-        let grammars = Grammars::new().with("rust", Grammar::new(tree_sitter_rust::LANGUAGE));
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/rust");
         let source = PackSource::read_dir(&dir).expect("the pack folder reads");
-        Arc::new(Pack::load(&source, &grammars).expect("the pack loads"))
+        Arc::new(Pack::load(&source, &scippy_packs::grammars()).expect("the pack loads"))
     }))
 }
 

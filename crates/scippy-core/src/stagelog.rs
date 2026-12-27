@@ -15,7 +15,7 @@ pub struct Mark(Option<(Instant, u64)>);
 #[doc(hidden)]
 pub struct StageLog {
     on: bool,
-    rows: Vec<(&'static str, u64, u64, u64)>,
+    rows: Vec<(String, u64, u64, u64)>,
 }
 
 /// CPU nanoseconds that the calling thread has run, or 0 when `/proc` has no figure.
@@ -39,7 +39,7 @@ impl StageLog {
     }
 
     /// Add the time since `mark` to the stage `name`.
-    pub fn add(&mut self, name: &'static str, mark: Mark) {
+    pub fn add(&mut self, name: &str, mark: Mark) {
         let Some((wall, cpu)) = mark.0 else {
             return;
         };
@@ -51,7 +51,7 @@ impl StageLog {
                 row.2 += cpu;
                 row.3 += 1;
             }
-            None => self.rows.push((name, wall, cpu, 1)),
+            None => self.rows.push((name.to_owned(), wall, cpu, 1)),
         }
     }
 

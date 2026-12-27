@@ -255,7 +255,7 @@ impl KeyPath {
     }
 }
 
-fn key_paths(raw: Vec<String>) -> Result<Vec<KeyPath>, TableError> {
+pub(crate) fn key_paths(raw: Vec<String>) -> Result<Vec<KeyPath>, TableError> {
     raw.iter().map(|t| KeyPath::parse(t)).collect()
 }
 

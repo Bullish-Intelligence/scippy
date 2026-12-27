@@ -20,7 +20,7 @@ fn raw(files: &[(&str, &str)]) -> Vec<RawFile> {
 }
 
 fn pack() -> Arc<Pack> {
-    let table = "[pack]\nid = \"hand\"\ngrammar = \"python\"\nextensions = [\".py\"]\nqueries = []\n\n[paths]\nseparator = \".\"\nclimb = \".\"\ntemplates = [\"{path}.py\", \"{path}/__init__.py\"]\npackage_file = \"__init__.py\"\nsteps = [\"roots\"]\nimplicit_roots = [\"\"]\n";
+    let table = "[pack]\nid = \"hand\"\nname = \"Hand\"\ngrammar = \"python\"\nextensions = [\".py\"]\nqueries = []\n\n[paths]\nseparator = \".\"\nclimb = \".\"\ntemplates = [\"{path}.py\", \"{path}/__init__.py\"]\npackage_file = \"__init__.py\"\nsteps = [\"roots\"]\nimplicit_roots = [\"\"]\n";
     let grammars = Grammars::new().with("python", Grammar::new(tree_sitter_python::LANGUAGE));
     Arc::new(
         Pack::load(

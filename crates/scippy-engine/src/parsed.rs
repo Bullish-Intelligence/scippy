@@ -96,23 +96,14 @@ pub struct ParsedFiles<'a> {
 }
 
 impl Inventory {
-    /// Parse every file of the inventory.
+    /// Parse every file of the inventory. A file with a syntax error gets the repair of the
+    /// grammar, when it has one: see [`Grammar::with_repair`]. A repair that does not help is not
+    /// kept: the file keeps its text, and the loss of the syntax error stays. A repaired file says
+    /// so: see [`ParsedFile::origin`].
     pub fn parse(&self) -> Result<ParsedFiles<'_>, NoTree> {
-        self.parse_with(&|_| None)
-    }
-
-    /// Parse every file of the inventory. The caller gives a repair for a text with a syntax error.
-    /// The engine calls it for a file whose tree has an error, and for no other file. It keeps
-    /// the repaired text when it has the length and the line breaks of the text that the run read,
-    /// and when its tree has no error. Otherwise the file keeps its text, and the loss of the
-    /// syntax error stays. A repaired file says so: see [`ParsedFile::origin`].
-    pub fn parse_with(
-        &self,
-        repair: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<ParsedFiles<'_>, NoTree> {
         let files = self
             .ids()
-            .map(|id| self.parse_file(id, repair))
+            .map(|id| self.parse_file(id))
             .collect::<Result<_, NoTree>>()?;
         Ok(ParsedFiles {
             inventory: self,
@@ -120,16 +111,12 @@ impl Inventory {
         })
     }
 
-    fn parse_file(
-        &self,
-        id: FileId,
-        repair: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<ParsedFile, NoTree> {
+    fn parse_file(&self, id: FileId) -> Result<ParsedFile, NoTree> {
         let pack = self.pack();
         let source = self.file(id);
         let tree = Tree::parse(&pack.grammar, source.text())
             .ok_or_else(|| NoTree(source.path().to_string()))?;
-        let (text, tree, origin) = match repaired(&pack.grammar, source.text(), &tree, repair) {
+        let (text, tree, origin) = match repaired(&pack.grammar, source.text(), &tree) {
             Some((fixed, tree)) => (Arc::from(fixed), tree, Origin::Repaired),
             None => (Arc::clone(source.text()), tree, Origin::AsRead),
         };
@@ -146,16 +133,11 @@ impl Inventory {
 
 /// The repaired text and its tree, when the tree of the text has an error and the repair gives a
 /// text that has the same length and the same line breaks and parses with no error.
-fn repaired(
-    grammar: &Grammar,
-    text: &str,
-    tree: &Tree,
-    repair: &dyn Fn(&str) -> Option<String>,
-) -> Option<(String, Tree)> {
+fn repaired(grammar: &Grammar, text: &str, tree: &Tree) -> Option<(String, Tree)> {
     if !tree.has_error() {
         return None;
     }
-    let fixed = repair(text)?;
+    let fixed = grammar.repair(text)?;
     let breaks = |t: &str| -> Vec<usize> { t.match_indices('\n').map(|(at, _)| at).collect() };
     if fixed.len() != text.len() || breaks(&fixed) != breaks(text) {
         return None;

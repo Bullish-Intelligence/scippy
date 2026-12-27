@@ -30,7 +30,7 @@ pub(crate) struct Declared {
 pub(crate) struct Declarer<'a> {
     pub model: &'a dyn ProjectModel,
     pub package: &'a Package,
-    pub pack: &'static str,
+    pub pack: &'a str,
     /// The text of the identity family of the pack.
     pub family: Code,
 }

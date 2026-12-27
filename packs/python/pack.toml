@@ -5,8 +5,8 @@
 
 [pack]
 id = "python"
+name = "Python"
 grammar = "python"
-tier = 2
 extensions = [".py"]
 skip_dirs = [".git", ".venv", "__pycache__", "node_modules", ".devenv", "target"]
 queries = ["declarations.scm", "match.scm", "scopes.scm", "types.scm"]
@@ -223,11 +223,23 @@ Dict = "1"
 Mapping = "1"
 MutableMapping = "1"
 
-[grammars.python]
-symbol = "python"
-
+# What the symbols are made of. An `__init__.py` stands for its folder. A keyword argument in
+# another file names a parameter. A name that is bound twice in one place is one entity.
 [symbols]
-module = "from-paths"
-function = "method"
-class = "type"
-variable = "term"
+manager = "python"
+module = "package"
+global_parameters = true
+rebinding = true
+
+# The package of the builtins and of the modules in `paths.external`. The version is the commit
+# of typeshed that `data/builtins.py` comes from.
+[symbols.library]
+name = "python-stdlib"
+version = "typeshed-4ffed0c5d617"
+builtins = "builtins"
+
+# The package of the project. The first key with a value counts.
+[symbols.project]
+manifest = "pyproject.toml"
+name = ["project.name", "tool.poetry.name"]
+version = ["project.version", "tool.poetry.version"]

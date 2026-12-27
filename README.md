@@ -26,7 +26,7 @@ The working rules of the design are:
 Three packs are built in. Python is the most complete one. The Notes pack is early:
 [docs/plan.md](docs/plan.md#review-of-steps-1-to-6) lists where it gives no answers.
 
-**Python** has its data in `packs/python`: a table and tree-sitter queries, embedded as one folder. It reads `pyproject.toml`, resolves
+**Python** is the folder `packs/python`: a table and tree-sitter queries. It reads `pyproject.toml`, resolves
 absolute and relative Python imports across files, understands classes, inheritance, written types,
 members and standard-library builtin stubs, and repairs the Python 3.14 syntax that the grammar
 does not parse.
@@ -70,8 +70,9 @@ The workspace crates are:
 - `crates/scippy`: the library. It indexes a project, publishes it and runs `scippy index`.
 - `crates/scippy-store`: the facts database, the identity database with the annotations, and the queries.
 - `crates/scippy-scip`: the SCIP encoder.
-- `languages/python`, `languages/rust`, `languages/notes`: the code of the packs. Their data is in
-  `packs/`.
+- `crates/scippy-packs`: the packs that are data: it embeds `packs/python` and `packs/rust`, and lists
+  the grammars. The one piece of language code is the repair of new Python syntax.
+- `languages/notes`: the Notes pack, which is code.
 
 A library caller opens a project, indexes it, and writes or publishes the result:
 

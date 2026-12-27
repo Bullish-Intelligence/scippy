@@ -64,7 +64,7 @@ struct ReadyPack<'a> {
 }
 
 impl Router for ReadyPack<'_> {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         self.pack.id()
     }
     fn accepts(&self, path: &Path) -> bool {

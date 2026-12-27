@@ -15,8 +15,9 @@ The repository is a Rust workspace. Its main areas are:
 - `crates/scippy`: the library: index a project and publish it.
 - `crates/scippy-store`: SQLite store, queries and annotations.
 - `crates/scippy-scip`: SCIP encoder.
-- `languages/python`, `languages/rust`, `languages/notes`: the code of the packs.
-- `packs`: the data of the packs.
+- `packs`: the language packs that are data, with their test projects.
+- `crates/scippy-packs`: embeds these packs and lists the grammars.
+- `languages/notes`: the Notes pack, which is code.
 
 The design and plan are in `docs/design.md` and `docs/plan.md`. The README describes current
 language support and how to run the library and CLI.

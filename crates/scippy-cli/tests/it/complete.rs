@@ -4,7 +4,6 @@ use std::fs;
 use std::path::Path;
 
 use scippy_core::{IndexRequest, PreparedWorkspace, Snapshot, analyze};
-use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -16,7 +15,7 @@ fn snapshot(root: &Path, configure: impl FnOnce(&mut IndexRequest)) -> Snapshot 
     let out = tempfile::tempdir().unwrap();
     let mut request = IndexRequest::new(root, out.path().join("index.scip"));
     configure(&mut request);
-    PreparedWorkspace::new(&request, &[&PythonScippyPack])
+    PreparedWorkspace::new(&request, &[scippy_packs::python()])
         .and_then(|workspace| analyze(&workspace))
         .unwrap()
         .snapshot()

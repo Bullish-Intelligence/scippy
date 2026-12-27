@@ -9,7 +9,6 @@ use scippy::model::{Outcome, Target};
 use scippy::store::{Facts, FactsStore, PublishOptions, RelationQuery};
 use scippy_core::{AnalysisResult, IndexRequest, PreparedWorkspace, analyze};
 use scippy_notes::NotesPack;
-use scippy_python::PythonScippyPack;
 
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -19,7 +18,7 @@ fn write(root: &Path, path: &str, text: &str) {
 
 fn run(root: &Path) -> AnalysisResult {
     let request = IndexRequest::new(root, "");
-    PreparedWorkspace::new(&request, &[&PythonScippyPack, &NotesPack])
+    PreparedWorkspace::new(&request, &[scippy_packs::python(), &NotesPack])
         .and_then(|workspace| analyze(&workspace))
         .unwrap()
 }

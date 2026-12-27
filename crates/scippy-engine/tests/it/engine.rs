@@ -214,8 +214,7 @@ mod packs {
         Pack::load(&source, &grammars())
     }
 
-    const MINIMAL: &str =
-        "[pack]\nid = \"t\"\ngrammar = \"python\"\nextensions = [\".py\"]\nqueries = [\"q.scm\"]\n";
+    const MINIMAL: &str = "[pack]\nid = \"t\"\nname = \"T\"\ngrammar = \"python\"\nextensions = [\".py\"]\nqueries = [\"q.scm\"]\n";
     const NAMES: &str = "(identifier) @reference\n(module) @scope\n";
 
     /// The real pack with one change in its table.
@@ -1982,9 +1981,9 @@ mod encoder_facts {
     }
 }
 
-/// The repair of a file with a syntax error, which the caller gives to the parse stage.
+/// The repair of a file with a syntax error, which its grammar gives.
 mod repair {
-    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use scippy_engine::Origin;
 
@@ -2002,14 +2001,17 @@ mod repair {
         calls: usize,
     }
 
-    fn parse(files: &[(&str, &str)], repair: &dyn Fn(&str) -> Option<String>) -> Vec<Parsed> {
-        let inventory = Inventory::new(pack(), raw(files)).expect("builds");
-        let calls = Cell::new(0);
-        let counted = |text: &str| {
-            calls.set(calls.get() + 1);
+    fn parse(files: &[(&str, &str)], repair: fn(&str) -> Option<String>) -> Vec<Parsed> {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let grammar = Grammar::new(tree_sitter_python::LANGUAGE).with_repair(move |text| {
+            counter.fetch_add(1, Ordering::Relaxed);
             repair(text)
-        };
-        let parsed = inventory.parse_with(&counted).expect("parses");
+        });
+        let grammars = Grammars::new().with("python", grammar);
+        let pack = Pack::load(&pack_source(), &grammars).expect("the pack loads");
+        let inventory = Inventory::new(Arc::new(pack), raw(files)).expect("builds");
+        let parsed = inventory.parse().expect("parses");
         let linked = LinkedFacts::link(parsed);
         inventory
             .ids()
@@ -2021,7 +2023,7 @@ mod repair {
                     sha256: file.sha256().to_owned(),
                     names: linked.declarations(id).map(|d| d.name.to_owned()).collect(),
                     losses: linked.losses().len(),
-                    calls: calls.get(),
+                    calls: calls.load(Ordering::Relaxed),
                 }
             })
             .collect()
@@ -2033,7 +2035,7 @@ mod repair {
 
     #[test]
     fn a_repair_that_keeps_the_shape_and_fixes_the_tree_is_kept() {
-        let parsed = parse(&[("m.py", BROKEN)], &blank_the_plus);
+        let parsed = parse(&[("m.py", BROKEN)], blank_the_plus);
         let one = &parsed[0];
         assert_eq!(one.origin, Origin::Repaired);
         assert_eq!(one.text, "x = 1  \ny = 2\n");
@@ -2048,7 +2050,7 @@ mod repair {
 
     #[test]
     fn a_repair_that_changes_the_length_is_not_kept() {
-        let parsed = parse(&[("m.py", BROKEN)], &|t: &str| Some(t.replace("+", "")));
+        let parsed = parse(&[("m.py", BROKEN)], |t: &str| Some(t.replace("+", "")));
         let one = &parsed[0];
         assert_eq!(one.origin, Origin::AsRead);
         assert_eq!(one.text, BROKEN);
@@ -2058,16 +2060,14 @@ mod repair {
 
     #[test]
     fn a_repair_that_moves_a_line_break_is_not_kept() {
-        let parsed = parse(&[("m.py", BROKEN)], &|t: &str| {
-            Some(t.replace("+\n", "\n+"))
-        });
+        let parsed = parse(&[("m.py", BROKEN)], |t: &str| Some(t.replace("+\n", "\n+")));
         assert_eq!(parsed[0].origin, Origin::AsRead);
         assert_eq!(parsed[0].losses, 1);
     }
 
     #[test]
     fn a_repair_that_does_not_help_is_not_kept() {
-        let parsed = parse(&[("m.py", BROKEN)], &|t: &str| Some(t.to_owned()));
+        let parsed = parse(&[("m.py", BROKEN)], |t: &str| Some(t.to_owned()));
         assert_eq!(parsed[0].origin, Origin::AsRead);
         assert_eq!(parsed[0].text, BROKEN);
         assert_eq!(parsed[0].losses, 1);
@@ -2075,7 +2075,7 @@ mod repair {
 
     #[test]
     fn a_repair_that_gives_nothing_leaves_the_file_as_read() {
-        let parsed = parse(&[("m.py", BROKEN)], &|_: &str| None);
+        let parsed = parse(&[("m.py", BROKEN)], |_: &str| None);
         assert_eq!(parsed[0].origin, Origin::AsRead);
         assert_eq!(parsed[0].losses, 1);
     }
@@ -2084,7 +2084,7 @@ mod repair {
     fn a_clean_file_never_reaches_the_repair() {
         let parsed = parse(
             &[("a.py", "x = 1\n"), ("b.py", BROKEN), ("c.py", "y = 2\n")],
-            &blank_the_plus,
+            blank_the_plus,
         );
         assert!(
             parsed.iter().all(|p| p.calls == 1),
@@ -2097,7 +2097,7 @@ mod repair {
     }
 
     #[test]
-    fn a_caller_without_a_repair_parses_as_before() {
+    fn a_grammar_without_a_repair_leaves_the_file_as_read() {
         let inventory = Inventory::new(pack(), raw(&[("m.py", BROKEN)])).expect("builds");
         let parsed = inventory.parse().expect("parses");
         let id = inventory.id_of("m.py").expect("m");

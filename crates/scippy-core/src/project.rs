@@ -11,7 +11,7 @@ use crate::error::ScippyError;
 
 /// What the walker needs from a language pack: the name and the file test.
 pub(crate) trait Router {
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;
     fn accepts(&self, path: &Path) -> bool;
     /// Say whether the pack hides a directory or a file from itself.
     fn hidden(&self, relative: &str) -> bool {
@@ -256,7 +256,7 @@ impl Walk<'_> {
             if kind.is_symlink() {
                 if let (Some(n), false) = (utf8, accepting.is_empty()) {
                     self.found.files_skipped += 1;
-                    let pack = (accepting.len() == 1).then(|| self.languages[accepting[0]].id());
+                    let pack = (accepting.len() == 1).then(|| accepting[0]);
                     self.lose_file(
                         format!("{prefix}{n}"),
                         pack,
@@ -336,7 +336,7 @@ impl Walk<'_> {
             );
             return;
         }
-        let pack = Some(self.languages[accepting[0]].id());
+        let pack = Some(accepting[0]);
         let limits = self.limits[accepting[0]];
         if size > limits.max_file_bytes {
             self.found.files_skipped += 1;
@@ -392,13 +392,14 @@ impl Walk<'_> {
         });
     }
 
-    /// Record a skipped file that has a valid path, and the diagnostic that reports it. The
+    /// Record a skipped file that has a valid path, and the diagnostic that reports it. `pack` is
+    /// the index of the one pack that accepts it. The
     /// code of the diagnostic is the reason. `warning` is `None` only for a file that an earlier
     /// diagnostic covers.
     fn lose_file(
         &mut self,
         path: String,
-        pack: Option<&'static str>,
+        pack: Option<usize>,
         reason: LossReason,
         warning: Option<(Severity, String)>,
     ) {
@@ -414,7 +415,7 @@ impl Walk<'_> {
         }
         self.found.lost.push(LostFile {
             path,
-            pack: pack.map(str::to_owned),
+            pack: pack.map(|i| self.languages[i].id().to_owned()),
             reason,
         });
     }
@@ -453,7 +454,7 @@ mod tests {
 
     struct Ext(&'static str, &'static str);
     impl Router for Ext {
-        fn id(&self) -> &'static str {
+        fn id(&self) -> &str {
             self.0
         }
         fn accepts(&self, path: &Path) -> bool {
@@ -498,7 +499,7 @@ mod tests {
     /// A pack that hides the paths of its own ignore rules.
     struct Hiding(Ext, &'static [&'static str]);
     impl Router for Hiding {
-        fn id(&self) -> &'static str {
+        fn id(&self) -> &str {
             self.0.id()
         }
         fn accepts(&self, path: &Path) -> bool {

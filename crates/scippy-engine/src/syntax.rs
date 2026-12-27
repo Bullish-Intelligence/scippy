@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sha2::{Digest, Sha256};
@@ -22,7 +23,12 @@ pub struct Grammar {
     language: tree_sitter::Language,
     /// Tells grammars apart, so that a thread keeps one parser for each.
     id: usize,
+    repair: Option<Repair>,
 }
+
+/// Turns source text that the grammar rejects but the language accepts into text that the grammar
+/// parses. `None`: there is nothing to repair.
+type Repair = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// The accepted ABI range of the linked tree-sitter runtime.
 pub const ACCEPTED_ABI_MIN: usize = tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION;
@@ -68,7 +74,23 @@ impl Grammar {
         Self {
             language: tree_sitter::Language::from(language),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+            repair: None,
         }
+    }
+
+    /// Give the grammar a repair for syntax that it does not know. The engine calls it for a text
+    /// whose tree has an error, and for no other text. It keeps the repaired text when it has the
+    /// same length and the same line breaks, and when its tree has no error.
+    pub fn with_repair(
+        mut self,
+        repair: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.repair = Some(Arc::new(repair));
+        self
+    }
+
+    pub(crate) fn repair(&self, text: &str) -> Option<String> {
+        self.repair.as_ref()?(text)
     }
 
     /// Check that this runtime accepts the grammar, naming the pack and grammar in the error.

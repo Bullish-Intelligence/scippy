@@ -508,8 +508,7 @@ format of each database and no code for an older one.
 ### Step 5
 
 - Not built: one container lookup with an export policy, project and file-relative path bases,
-  folding, layers and `injections.scm`, sub-capture, extension scopes, and the pure data pack.
-- `tier`, `[symbols]` and `[grammars]` load with any value, and nothing reads them.
+  folding, layers and `injections.scm`, and sub-capture.
 - The kernel does not resolve Markdown links, so "both fixtures run through the shared resolver" is
   not met.
 
@@ -567,14 +566,14 @@ format of each database and no code for an older one.
 
 ## Shims left behind
 
-No old path is left. What one step should still join:
+No old path is left. Python and Rust are data (2026-12-26): one generic pack, `DataPack`, reads the
+`[symbols]` table, and `crates/scippy-packs` embeds the folders. The SCIP files of five Python projects are
+the same bytes as before. In three Rust projects every place and target is the same, and a function in a type
+now has the kind `Method`. The Python code that looked for the package folders of a project is gone: no
+symbol depended on it.
 
-- Manifests are read once, and interpreted twice: `crates/scippy-engine/src/roots.rs` for the lookup, and
-  `languages/python/src/manifest.rs` for the package name and the import root of the symbols.
-- `languages/python/build.rs` and `languages/rust/build.rs` embed the pack folders.
-
-Not built, and not hidden behind a shim: layers with included ranges and `injections.scm`, the split of
-one capture into named spans, extension scopes, and the `Semantics` hooks with packs as pure data.
+Not built, and not hidden behind a shim: layers with included ranges and `injections.scm`, and the split of
+one capture into named spans.
 
 ## Log
 

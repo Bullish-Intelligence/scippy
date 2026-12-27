@@ -1,6 +1,6 @@
 //! End-to-end tests of the Python pack through the whole pipeline.
 //!
-//! Each fixture is a small project under `tests/fixtures`. The tests index it,
+//! Each fixture is a small project under `packs/python/fixtures`. The tests index it,
 //! parse the index, and check the occurrences against hand-written expectations.
 //! Positive expectations live in the fixture sources as `scip test` assertions.
 //! `scip test` has no negative assertion, so the tests check absent targets in Rust.
@@ -15,29 +15,21 @@ use std::path::Path;
 use protobuf::Message;
 use scip::types::{Occurrence, SymbolRole};
 use scippy_core::{IndexRequest, InputLimits, PreparedWorkspace, Severity, analyze};
-use scippy_python::PythonScippyPack;
 
-#[path = "../../../test-support/copy_tree.rs"]
-mod copy_tree;
-#[path = "../../../test-support/pack_e2e.rs"]
-mod harness;
-#[path = "../../../test-support/shared_cache.rs"]
-mod shared_cache;
-
-use copy_tree::copy_tree;
-use harness::{
-    Cached, Indexed, check_golden, defined_symbols, fixture, is_definition, lint_problems, run,
-    scip,
+use crate::copy_tree::copy_tree;
+use crate::harness::{
+    self, Cached, Indexed, check_golden, defined_symbols, fixture, is_definition, lint_problems,
+    run, scip,
 };
 
 const PREFIX: &str = "scippy python workspace . ";
 
 fn index_at(root: &Path) -> Indexed {
-    harness::index_at(&PythonScippyPack, root)
+    harness::index_at(scippy_packs::python(), root)
 }
 
 fn index_with(request: IndexRequest) -> Indexed {
-    harness::index_with(&PythonScippyPack, request)
+    harness::index_with(scippy_packs::python(), request)
 }
 
 fn index(name: &str) -> Indexed {
@@ -46,7 +38,7 @@ fn index(name: &str) -> Indexed {
 
 /// The index of a fixture, shared by all test processes. See [`harness::shared`].
 fn shared(name: &str) -> Cached {
-    harness::shared("e2e-python", &PythonScippyPack, name)
+    harness::shared("e2e-python", scippy_packs::python(), name)
 }
 
 fn global(rest: &str) -> String {
@@ -1341,7 +1333,7 @@ fn builtin(rest: &str) -> String {
 /// The symbol of a name in the standard library, such as `typing/Any#`.
 /// The version is the typeshed commit of the stub header. The builtins and the stubs share it.
 fn stdlib(rest: &str) -> String {
-    let stub = include_str!("../../../packs/python/data/builtins.py");
+    let stub = include_str!("../../../../packs/python/data/builtins.py");
     let (_, tail) = stub.split_once("commit ").expect("a commit in the header");
     let hash: String = tail.chars().take_while(char::is_ascii_hexdigit).collect();
     assert_eq!(hash.len(), 40);
@@ -1762,7 +1754,7 @@ fn manifest_hash(root: &Path, text: &str) -> Option<String> {
     fs::create_dir_all(root).unwrap();
     fs::write(root.join("pyproject.toml"), text).unwrap();
     let request = IndexRequest::new(root, "");
-    let workspace = PreparedWorkspace::new(&request, &[&PythonScippyPack]).unwrap();
+    let workspace = PreparedWorkspace::new(&request, &[scippy_packs::python()]).unwrap();
     manifest_view(&workspace).0
 }
 
@@ -1775,7 +1767,7 @@ fn the_hashed_manifest_is_the_parsed_manifest() {
     fs::write(dir.join("pyproject.toml"), manifest("Before")).unwrap();
     fs::write(dir.join("mod.py"), "def f():\n    return 1\n").unwrap();
     let request = IndexRequest::new(&dir, "");
-    let workspace = PreparedWorkspace::new(&request, &[&PythonScippyPack]).unwrap();
+    let workspace = PreparedWorkspace::new(&request, &[scippy_packs::python()]).unwrap();
     // The manifest changes after the run hashed it and before the packs parse it.
     fs::write(dir.join("pyproject.toml"), manifest("After")).unwrap();
     let (hash, symbols) = manifest_view(&workspace);
@@ -1911,7 +1903,7 @@ fn the_total_limit_stops_the_run_with_an_error_diagnostic() {
     // The error is lost input: a strict publication refuses the result.
     let mut lossy = IndexRequest::new(dir.path(), dir.path().join("lossy.scip"));
     lossy.limits = limits;
-    let result = PreparedWorkspace::new(&lossy, &[&PythonScippyPack])
+    let result = PreparedWorkspace::new(&lossy, &[scippy_packs::python()])
         .and_then(|workspace| analyze(&workspace))
         .unwrap();
     assert!(!result.snapshot().input_complete());
@@ -2244,7 +2236,7 @@ fn an_inconsistent_hierarchy_gives_a_diagnostic_and_chooses_no_order() {
 /// The analysis of a fixture.
 fn analysis_of(name: &str) -> scippy_core::AnalysisResult {
     let request = IndexRequest::new(fixture(name), "");
-    PreparedWorkspace::new(&request, &[&PythonScippyPack])
+    PreparedWorkspace::new(&request, &[scippy_packs::python()])
         .and_then(|workspace| analyze(&workspace))
         .unwrap()
 }

@@ -2,20 +2,17 @@
 # `RESOLUTION.md` says what the pack resolves. It does no type inference.
 [pack]
 id = "rust"
+name = "Rust"
 grammar = "rust"
-tier = 1
 extensions = [".rs"]
 skip_dirs = [".git", "target"]
 queries = ["declarations.scm", "paths.scm", "scopes.scm"]
 
-[grammars.rust]
-symbol = "rust"
-
+# What the symbols are made of. The module of a file has its whole path: a crate can hold both
+# `src/lib.rs` and `src/main.rs`, and they are two modules.
 [symbols]
-module = "from-paths"
-function = "method"
-class = "type"
-variable = "term"
+manager = "cargo"
+module = "file"
 
 [namespaces]
 split_types = true

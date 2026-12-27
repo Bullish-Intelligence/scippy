@@ -1,5 +1,5 @@
 [package]
-name = "scippy-python"
+name = "scippy-packs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,13 +8,13 @@ rust-version.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+scippy-core = { path = "../scippy-core" }
+scippy-engine = { path = "../scippy-engine" }
 tree-sitter-python.workspace = true
-toml.workspace = true
-scippy-core = { path = "../../crates/scippy-core" }
-scippy-engine = { path = "../../crates/scippy-engine" }
+tree-sitter-rust.workspace = true
 
 [dev-dependencies]
-scippy-model = { path = "../../crates/scippy-model" }
+scippy-model = { path = "../scippy-model" }
 protobuf.workspace = true
 scip.workspace = true
 tempfile.workspace = true

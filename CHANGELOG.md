@@ -20,6 +20,8 @@ This release reads no database of an older version. The next `scippy index` rebu
 - The shared types moved to the new crate `scippy-model`, which depends on no other crate of the workspace. `scippy-core` re-exports the ones that a pack and a caller of `analyze` need. `ProjectRelativePath::new` returns `PathError`.
 - `AnalysisResult` holds one fact set: `snapshot()`, `report()`, `scip_bytes()` and `write_trace()`. The records with `documents()`, `references()`, `lost_files()` and the rest are gone, and so is `encode_scip`. The SCIP encoder reads the `Snapshot`.
 - A language pack has one contract, `LanguagePack` with `PreparedPack`. A pack names the target of a reference by its document and declaration, not by a position in a text. `Engine`, `NativeAnalysis` and the `Native*` types are gone: the types are `PackInput`, `PackOutput`, `PackDocument`, `PackDeclaration`, `PackReference` and `PackLink`. A pack without analysis is not possible any more.
+- The crates `scippy-python` and `scippy-rust` are gone. `scippy_packs::python()` and `scippy_packs::rust()` replace `PythonScippyPack` and `RustPack`, and `EngineLanguage` is gone. `LanguagePack::id` and `scip_language` return borrowed text.
+- A Rust function inside a type or a trait has the symbol kind `Method`, and a type parameter is a local symbol.
 - A trace line has three columns: the place, the outcome, and the targets or the reason.
 - `SCIPPY_SHARD_LOG` is `SCIPPY_STAGE_LOG`. The stage of the warning `hierarchy-inconsistent` is `Resolve`.
 - The tests build with the `dev` profile. The `gate` profile is gone. The new profile `fast` is an incremental optimized build for the edit loop.
@@ -30,6 +32,7 @@ This release reads no database of an older version. The next `scippy index` rebu
 
 ### Added
 
+- A language pack can be data only: a folder in `packs/` with a table and queries. `scippy_core::DataPack` runs it, and the new crate `scippy-packs` holds the built-in ones and the list of grammars.
 - The path of a source file in the text of a note is a reference to the file, the line or the declaration: `src/app.py`, `src/app.py:12` or `src/app.py::Class.method`.
 - A Rust pack. It follows modules, `use`, paths, patterns and generic parameters, links the crates of a workspace through `Cargo.toml`, and links the parts of a type that code reaches through the type or `self`. It does no type inference. `packs/rust/RESOLUTION.md` lists what it resolves and how it compares with `rust-analyzer`.
 - A Notes pack (every `.md` file). It is early. `docs/plan.md` lists its known defects.

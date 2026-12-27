@@ -12,9 +12,8 @@ path = "src/lib.rs"
 scippy-model = { path = "../scippy-model" }
 scippy-core = { path = "../scippy-core" }
 scippy-store = { path = "../scippy-store" }
-scippy-python = { path = "../../languages/python" }
+scippy-packs = { path = "../scippy-packs" }
 scippy-notes = { path = "../../languages/notes" }
-scippy-rust = { path = "../../languages/rust" }
 serde_json.workspace = true
 
 [dev-dependencies]

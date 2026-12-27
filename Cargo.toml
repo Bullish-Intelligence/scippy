@@ -7,9 +7,8 @@ members = [
     "crates/scippy-store",
     "crates/scippy-engine",
     "crates/scippy-core",
+    "crates/scippy-packs",
     "crates/scippy-cli",
-    "languages/python",
-    "languages/rust",
     "languages/notes",
 ]
 default-members = [
@@ -19,9 +18,8 @@ default-members = [
     "crates/scippy-store",
     "crates/scippy-engine",
     "crates/scippy-core",
+    "crates/scippy-packs",
     "crates/scippy-cli",
-    "languages/python",
-    "languages/rust",
     "languages/notes",
 ]
 

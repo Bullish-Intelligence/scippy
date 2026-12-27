@@ -23,14 +23,14 @@ use crate::project::{InputLimits, ProjectFile};
 /// A language pack. The command line has a fixed list of them.
 pub trait LanguagePack: Send + Sync {
     /// Short stable identifier, for example `python`.
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;
     /// The identity family of the entities of this pack. The identity store binds the entities of
     /// each family with the rules of that family. The default is [`IdentityFamily::Code`].
     fn identity_family(&self) -> IdentityFamily {
         IdentityFamily::Code
     }
     /// The SCIP language name written to `Document.language`, for example `Python`.
-    fn scip_language(&self) -> &'static str;
+    fn scip_language(&self) -> &str;
     /// Return true when this pack owns the file. `path` is the file name only.
     fn accepts(&self, path: &Path) -> bool;
     /// Read and parse the configuration of the pack for the project at `root`, once.
@@ -58,7 +58,7 @@ pub trait PreparedPack: Send + Sync {
     /// The file name of the manifest at the project root, such as `pyproject.toml`. The run
     /// records it as an input also when it does not exist, because its later appearance changes
     /// the facts. The default is none.
-    fn root_manifest(&self) -> Option<&'static str> {
+    fn root_manifest(&self) -> Option<&str> {
         None
     }
     /// The manifests among `files` that the pack reads, such as every `pyproject.toml` of the
