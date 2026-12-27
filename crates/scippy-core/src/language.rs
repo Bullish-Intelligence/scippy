@@ -32,25 +32,30 @@ pub trait LanguagePack: Send + Sync {
     fn scip_language(&self) -> &str;
     /// Return true when this pack owns the file. `path` is the file name only.
     fn accepts(&self, path: &Path) -> bool;
-    /// Read and parse the configuration of the pack for the project at `root`, once.
+    /// Say whether the ignore files of a project hide the files of this pack. The setting
+    /// `code.ignore_files` of a project turns this on for every pack. The default is no.
+    fn ignore_files_by_default(&self) -> bool {
+        false
+    }
+    /// Parse the settings of the pack, once: `settings` is the table of `scippy.toml` with the id
+    /// of the pack, empty when there is none.
     ///
     /// The core calls this for every pack before discovery, also when discovery later finds no
     /// file that the pack accepts. A malformed required configuration returns [`PrepareError`],
     /// and the run fails before it reads or writes any output.
-    fn prepare(&self, root: &Path) -> Result<Box<dyn PreparedPack>, PrepareError>;
+    fn prepare(&self, settings: &toml::Table) -> Result<Box<dyn PreparedPack>, PrepareError>;
 }
 
 /// A pack that is ready for one project. It owns the parsed settings, so discovery and analysis
 /// see one configuration.
 pub trait PreparedPack: Send + Sync {
-    /// Say whether the pack hides a file or a folder from the walk of the project. `path` is
-    /// relative to the project root. The rules of one pack hide nothing from the others. A
-    /// hidden folder hides all that is in it, and the walk asks no more about that. The walk asks
-    /// for a folder before its content. An error means that a rule cannot be read, and the run
-    /// fails before it writes any output.
-    fn hides(&self, path: &str, is_dir: bool) -> Result<bool, PrepareError> {
-        let _ = (path, is_dir);
-        Ok(false)
+    /// Say whether the name rules of the pack hide a file or a folder from the walk of the
+    /// project. `path` is relative to the project root. The rules of one pack hide nothing from
+    /// the others. A hidden folder hides all that is in it, and the walk asks no more about that.
+    /// The walk asks for a folder before its content.
+    fn hides(&self, path: &str) -> bool {
+        let _ = path;
+        false
     }
     /// The input limits that suit the files of this pack. They apply where the user sets none,
     /// and they do not change the limits of another pack. The default is none.

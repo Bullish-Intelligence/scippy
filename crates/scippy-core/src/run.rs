@@ -9,7 +9,7 @@ use scippy_model::{
     InputProblem, LossReason, ProjectRelativePath, RunInfo, Severity, Snapshot, Stage, sha256_hex,
 };
 
-use crate::error::{PrepareError, ScippyError};
+use crate::error::ScippyError;
 use crate::facts::Facts;
 use crate::language::{LanguagePack, Manifest, PackInput, PackOutput, PreparedPack, SourceText};
 use crate::project::{
@@ -17,6 +17,7 @@ use crate::project::{
 };
 use crate::report::IndexReport;
 use crate::result::AnalysisResult;
+use crate::settings::Settings;
 use crate::source::{ReadHook, SourceStore};
 use crate::stagelog::StageLog;
 
@@ -64,6 +65,7 @@ struct ReadyPack<'a> {
     pack: &'a dyn LanguagePack,
     prepared: Box<dyn PreparedPack>,
     limits: InputLimits,
+    obeys_ignore_files: bool,
 }
 
 impl Router for ReadyPack<'_> {
@@ -73,20 +75,27 @@ impl Router for ReadyPack<'_> {
     fn accepts(&self, path: &Path) -> bool {
         self.pack.accepts(path)
     }
-    fn hidden(&self, relative: &str, is_dir: bool) -> Result<bool, PrepareError> {
-        self.prepared.hides(relative, is_dir)
+    fn hidden(&self, relative: &str) -> bool {
+        self.prepared.hides(relative)
+    }
+    fn obeys_ignore_files(&self) -> bool {
+        self.obeys_ignore_files
     }
 }
 
-/// Prepare every pack, and walk the project. The preparation runs before the walk, so a malformed
-/// configuration fails the run whatever files the project holds.
+/// Read the settings of the project, prepare every pack, and walk the project. The preparation
+/// runs before the walk, so a malformed configuration fails the run whatever files the project
+/// holds.
 fn prepare<'a>(
     request: &IndexRequest,
     languages: &[&'a dyn LanguagePack],
-) -> Result<(Vec<ReadyPack<'a>>, Discovery), ScippyError> {
+) -> Result<(Settings, Vec<ReadyPack<'a>>, Discovery), ScippyError> {
+    let ids: Vec<&str> = languages.iter().map(|p| p.id()).collect();
+    let settings = Settings::read(&request.root, &ids)?;
     let mut packs = Vec::with_capacity(languages.len());
     for pack in languages {
-        let prepared = pack.prepare(&request.root).map_err(ScippyError::Prepare)?;
+        let table = settings.table(pack.id());
+        let prepared = pack.prepare(&table).map_err(ScippyError::Prepare)?;
         packs.push(ReadyPack {
             pack: *pack,
             limits: match request.limit_overrides {
@@ -94,22 +103,41 @@ fn prepare<'a>(
                 None => request.limits,
             },
             prepared,
+            obeys_ignore_files: settings.ignore_files || pack.ignore_files_by_default(),
         });
     }
     let routers: Vec<&dyn Router> = packs.iter().map(|p| p as &dyn Router).collect();
     let limits: Vec<InputLimits> = packs.iter().map(|p| p.limits).collect();
     let found = project::discover(&request.root, &request.output, &routers, &limits)?;
-    Ok((packs, found))
+    Ok((settings, packs, found))
 }
 
-/// List the files that a run accepts, in walk order. It reads no file content and writes nothing.
-/// `request.output` and the limits act as in a run.
+/// What a walk of a project finds.
+pub struct Discovered {
+    /// The files that a run accepts, in walk order, each with the id of its pack.
+    pub files: Vec<(ProjectRelativePath, String)>,
+    /// The ignore files that the walk read, as a run records them in its inputs.
+    pub ignore_files: Vec<String>,
+}
+
+/// Walk a project as a run does. It reads no source file and writes nothing. `request.output` and
+/// the limits act as in a run.
 pub fn discover_files(
     request: &IndexRequest,
     languages: &[&dyn LanguagePack],
-) -> Result<Vec<ProjectRelativePath>, ScippyError> {
-    let (_, found) = prepare(request, languages)?;
-    Ok(found.files.into_iter().map(|f| f.path).collect())
+) -> Result<Discovered, ScippyError> {
+    let (_, packs, found) = prepare(request, languages)?;
+    let files = found.files.into_iter();
+    let ignores = found.ignore_inputs.into_iter();
+    Ok(Discovered {
+        files: files
+            .map(|f| (f.path, packs[f.pack].pack.id().to_owned()))
+            .collect(),
+        ignore_files: ignores
+            .filter(|i| i.sha256.is_some())
+            .map(|i| i.path)
+            .collect(),
+    })
 }
 
 /// The prepared packs, the discovered files, and the manifests of one project.
@@ -120,6 +148,7 @@ pub fn discover_files(
 /// analysis of the same workspace sees the same input.
 pub struct PreparedWorkspace<'a> {
     request: IndexRequest,
+    settings: Settings,
     packs: Vec<ReadyPack<'a>>,
     found: Discovery,
     manifests: ManifestStore,
@@ -135,7 +164,7 @@ impl<'a> PreparedWorkspace<'a> {
     ) -> Result<Self, ScippyError> {
         let mut stages = StageLog::new();
         let mark = stages.start();
-        let (packs, found) = prepare(request, languages)?;
+        let (settings, packs, found) = prepare(request, languages)?;
         stages.add("discover", mark);
         let mark = stages.start();
         let prepared = packs.iter().map(|p| &*p.prepared);
@@ -151,6 +180,7 @@ impl<'a> PreparedWorkspace<'a> {
         stages.print("prepare");
         Ok(Self {
             request: request.clone(),
+            settings,
             packs,
             found,
             manifests,
@@ -163,7 +193,17 @@ impl<'a> PreparedWorkspace<'a> {
         &self.request
     }
 
-    /// The settings that change the analysis, as text with a fixed order.
+    /// The files that shape the facts and are no source: the settings, the ignore files and the
+    /// manifests. Sorted by path.
+    fn inputs(&self) -> Vec<AnalysisInput> {
+        let mut inputs = self.manifests.inputs();
+        inputs.push(self.settings.input());
+        inputs.extend(self.found.ignore_inputs.iter().cloned());
+        inputs.sort_by(|a, b| a.path.cmp(&b.path));
+        inputs
+    }
+
+    /// The options that change the analysis, as text with a fixed order.
     fn options(&self) -> String {
         let limits = self.packs.iter().map(|p| (p.pack.id(), p.limits));
         format!(
@@ -262,8 +302,8 @@ pub fn analyze(workspace: &PreparedWorkspace<'_>) -> Result<AnalysisResult, Scip
         request,
         packs,
         found,
-        manifests,
         store,
+        ..
     } = workspace;
     let mut run = Run {
         workspace,
@@ -310,7 +350,7 @@ pub fn analyze(workspace: &PreparedWorkspace<'_>) -> Result<AnalysisResult, Scip
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
             project_root: found.root.to_string_lossy().into_owned(),
             options: workspace.options(),
-            inputs: manifests.inputs(),
+            inputs: workspace.inputs(),
             probes: facts.probes,
         },
         files: facts.files,

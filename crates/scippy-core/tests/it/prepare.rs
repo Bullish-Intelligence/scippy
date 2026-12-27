@@ -55,8 +55,8 @@ fn a_run_prepares_each_pack_once() {
 #[test]
 fn the_files_of_a_run_are_the_discovered_files() {
     let (_dir, request) = project(&[("b.txt", ""), ("a.txt", ""), ("c.py", "")]);
-    let files = discover_files(&request, &[&LinePack::default()]).unwrap();
-    let files: Vec<&str> = files.iter().map(|f| f.as_str()).collect();
+    let found = discover_files(&request, &[&LinePack::default()]).unwrap();
+    let files: Vec<&str> = found.files.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(files, ["a.txt", "b.txt"]);
 }
 
@@ -72,6 +72,7 @@ fn with_manifest(manifest: Option<&[u8]>) -> (Vec<(String, Option<String>)>, usi
     let result = pack.analyze(&request);
     let snapshot = result.snapshot();
     let inputs = snapshot.run.inputs.iter();
+    let inputs = inputs.filter(|i| i.path != "scippy.toml");
     let seen = pack.seen.lock().unwrap();
     (
         inputs.map(|i| (i.path.clone(), i.sha256.clone())).collect(),

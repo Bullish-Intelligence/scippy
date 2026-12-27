@@ -8,7 +8,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 
 use jsonschema::{Retrieve, Uri, Validator};
@@ -206,7 +205,7 @@ fn run_in(fixture: &Fixture, args: &[&str], json: bool) -> Run {
 }
 
 fn run_with_db(db: &Path, args: &[&str], json: bool) -> Run {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_scippy"));
+    let mut command = crate::common::scippy();
     command.arg("metalayer").args(args).arg("--db").arg(db);
     if json {
         command.arg("--json");
@@ -222,7 +221,7 @@ fn run_with_db(db: &Path, args: &[&str], json: bool) -> Run {
 /// Run `scippy metalayer <args>` as given. The caller passes `--db` itself.
 pub fn run(args: &[&str]) -> Run {
     fixture();
-    let out = Command::new(env!("CARGO_BIN_EXE_scippy"))
+    let out = crate::common::scippy()
         .arg("metalayer")
         .args(args)
         .output()
@@ -835,7 +834,7 @@ pub const CANDIDATE_B: &str = "pkg/b/pick().";
 /// Run `scippy metalayer <args>` with fixed ids. The caller passes `--identity` or `--db`.
 pub fn run_fixed(args: &[&str]) -> Run {
     fixture();
-    let out = Command::new(env!("CARGO_BIN_EXE_scippy"))
+    let out = crate::common::scippy()
         .arg("metalayer")
         .args(args)
         .env("SCIPPY_TEST_FIXED_IDS", FIXED_IDS)

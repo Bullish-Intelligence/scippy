@@ -971,6 +971,7 @@ dependencies = [
 name = "scippy-core"
 version = "0.8.0"
 dependencies = [
+ "ignore",
  "protobuf",
  "scip",
  "scippy-engine",
@@ -978,7 +979,9 @@ dependencies = [
  "scippy-notes",
  "scippy-scip",
  "scippy-store",
+ "serde",
  "tempfile",
+ "toml",
  "tree-sitter-go",
  "tree-sitter-python",
 ]
@@ -1013,7 +1016,6 @@ dependencies = [
 name = "scippy-notes"
 version = "0.8.0"
 dependencies = [
- "ignore",
  "regex",
  "scippy-core",
  "scippy-model",

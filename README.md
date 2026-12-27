@@ -45,12 +45,27 @@ wikilinks and Markdown links, also to code. The legacy Stack Graphs Python pack,
 pack and the Loci notes pack have been removed.
 
 A note that git ignores is not indexed, whether a `.gitignore` in any folder of the project,
-`.git/info/exclude` or your global ignore file names it. `.ignore` files count too. These files hide
-no code.
+`.git/info/exclude` or your global ignore file names it. `.ignore` and `.lociignore` files count
+too. By default these files hide no code.
+
+`scippy.toml` in the project root can let them hide source code from every pack:
+
+```toml
+[code]
+ignore_files = true
+```
+
+An ignored folder is then not walked at all, which saves time when it holds many files. The
+patterns count also for files that git tracks, and generated code that git ignores disappears from
+the index. A link from a note to an ignored file is `unindexed`, but a wikilink that names an
+ignored file only by its name, in another folder, is `missing`.
+
+`metalayer check` reports an ignore file that was edited, removed or added at the project root, or
+edited or removed below it. A new ignore file below the root shows with `--discover`.
 
 An annotation follows a note by the id in its front matter, or else by its path. The id is the key
-`id` in a block `loci`, or else the key `id`. `scippy.toml` in the project root can name other keys,
-the strongest first:
+`id` in a block `loci`, or else the key `id`. `scippy.toml` can name other keys, the strongest
+first. An unknown table or key in that file fails the run:
 
 ```toml
 [notes]

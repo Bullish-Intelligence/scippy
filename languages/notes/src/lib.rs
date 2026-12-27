@@ -2,7 +2,6 @@
 //! links to notes or code. A hand-written producer extracts file facts because Markdown link spans
 //! are simpler to read reliably than grammar nodes.
 
-mod ignores;
 mod reference;
 mod settings;
 mod tags;
@@ -19,14 +18,12 @@ use scippy_core::{
 };
 use scippy_model::sha256_hex;
 
-use ignores::Ignores;
 use reference::{Definitions, parse_reference};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NotesPack;
 
 struct PreparedNotes {
-    ignores: Ignores,
     settings: settings::Notes,
 }
 
@@ -43,10 +40,13 @@ impl LanguagePack for NotesPack {
     fn accepts(&self, path: &Path) -> bool {
         path.extension().is_some_and(|e| e == "md")
     }
-    fn prepare(&self, root: &Path) -> Result<Box<dyn PreparedPack>, PrepareError> {
+    /// Ignored notes are drafts and private notes, which nobody wants in an index.
+    fn ignore_files_by_default(&self) -> bool {
+        true
+    }
+    fn prepare(&self, table: &toml::Table) -> Result<Box<dyn PreparedPack>, PrepareError> {
         Ok(Box::new(PreparedNotes {
-            ignores: Ignores::new(root)?,
-            settings: settings::read(root)?,
+            settings: settings::parse(table)?,
         }))
     }
 }
@@ -138,13 +138,6 @@ impl PreparedPack for PreparedNotes {
             max_total_bytes: 256 * 1024 * 1024,
             ..InputLimits::default()
         })
-    }
-    fn hides(&self, path: &str, is_dir: bool) -> Result<bool, PrepareError> {
-        self.ignores.hide(path, is_dir)
-    }
-    /// The run records the settings as an input, so an edit of them makes the index stale.
-    fn root_manifest(&self) -> Option<&str> {
-        Some(settings::FILE)
     }
     fn project_model(
         &self,
@@ -1062,7 +1055,7 @@ mod tests {
 
     #[test]
     fn notes_have_a_larger_total_than_code() {
-        let prepared = NotesPack.prepare(Path::new(".")).unwrap();
+        let prepared = NotesPack.prepare(&toml::Table::new()).unwrap();
         let limits = prepared.input_limits().unwrap();
         let default = InputLimits::default();
         assert_eq!(limits.max_total_bytes, 8 * default.max_total_bytes);

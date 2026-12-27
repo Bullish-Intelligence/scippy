@@ -16,7 +16,7 @@ fn write(root: &Path, path: &str, text: impl AsRef<[u8]>) {
 }
 
 fn index(root: &Path, output: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_scippy"))
+    crate::common::scippy()
         .arg("index")
         .arg(root)
         .arg("-o")

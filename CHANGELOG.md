@@ -3,6 +3,18 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- `metalayer check` reports a stale index after an ignore file was edited, removed or added. With `--discover` it also lists a new ignore file below the project root as `new`.
+- The core reads `scippy.toml` and the ignore files. `LanguagePack::prepare` gets the table of the pack in place of the project root, `LanguagePack` has `ignore_files_by_default`, `PreparedPack::hides` takes a path and returns `bool`, and `discover_files` returns `Discovered`. `ScippyError::Config` reports a file that cannot be used.
+- A table of `scippy.toml` for a data pack, such as `[python]`, fails the run when it has a key.
+
+### Added
+
+- The setting `code.ignore_files` in `scippy.toml` lets the ignore files hide source code from every pack. It is off by default. An ignored folder is not walked. The patterns count also for files that git tracks.
+
 ## [0.8.0] - 2026-12-27
 
 This release reads no database of an older version. The next `scippy index` rebuilds an older facts database. An older identity store is refused and stays as it is: move the file away to start a new one, or keep it with the scippy that wrote it.

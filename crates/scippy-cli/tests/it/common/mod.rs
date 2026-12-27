@@ -6,15 +6,20 @@ use std::process::Command;
 mod copy_tree;
 pub use copy_tree::copy_tree;
 
-/// A command for the `scippy` binary that never touches the cache of the user.
+/// A command for the `scippy` binary that never touches the cache of the user, and never reads
+/// the settings of git of the user.
 ///
-/// It points `XDG_CACHE_HOME` and `HOME` into the Cargo scratch folder.
+/// It points `XDG_CACHE_HOME` and `HOME` into the Cargo scratch folder, and names no global
+/// ignore file.
 pub fn scippy() -> Command {
     let scratch = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_scippy"));
     command
         .env("XDG_CACHE_HOME", scratch.join("xdg-cache"))
-        .env("HOME", scratch.join("home"));
+        .env("HOME", scratch.join("home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
     command
 }
 

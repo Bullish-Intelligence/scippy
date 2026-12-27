@@ -125,7 +125,7 @@ impl From<ScippyError> for CliError {
     fn from(error: ScippyError) -> Self {
         let kind = match error {
             ScippyError::Io { .. } => "io",
-            ScippyError::Prepare(_) => "prepare",
+            ScippyError::Prepare(_) | ScippyError::Config(_) => "prepare",
             _ => "index",
         };
         Self::new(kind, error.to_string())

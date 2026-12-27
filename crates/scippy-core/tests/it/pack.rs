@@ -120,7 +120,7 @@ impl LanguagePack for LinePack {
     fn accepts(&self, path: &Path) -> bool {
         path.extension().is_some_and(|e| e == "txt")
     }
-    fn prepare(&self, _: &Path) -> Result<Box<dyn PreparedPack>, PrepareError> {
+    fn prepare(&self, _: &toml::Table) -> Result<Box<dyn PreparedPack>, PrepareError> {
         self.prepared.fetch_add(1, Ordering::SeqCst);
         if self.settings.fail {
             return Err(PrepareError {

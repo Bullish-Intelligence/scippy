@@ -45,14 +45,22 @@ impl LanguagePack for DataPack {
         self.0.claims_name(&path.to_string_lossy()) == Some(Claim::Source)
     }
 
-    fn prepare(&self, _: &Path) -> Result<Box<dyn PreparedPack>, PrepareError> {
+    /// A data pack has no settings.
+    fn prepare(&self, settings: &toml::Table) -> Result<Box<dyn PreparedPack>, PrepareError> {
+        if let Some(key) = settings.keys().next() {
+            let id = self.id();
+            return Err(PrepareError {
+                pack: id.to_owned(),
+                message: format!("scippy.toml: [{id}] takes no settings, and has the key `{key}`"),
+            });
+        }
         Ok(Box::new(self.clone()))
     }
 }
 
 impl PreparedPack for DataPack {
-    fn hides(&self, path: &str, _: bool) -> Result<bool, PrepareError> {
-        Ok(self.0.skips(path.rsplit('/').next().unwrap_or(path)))
+    fn hides(&self, path: &str) -> bool {
+        self.0.skips(path.rsplit('/').next().unwrap_or(path))
     }
 
     fn root_manifest(&self) -> Option<&str> {

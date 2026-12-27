@@ -4,19 +4,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scippy_model::{
-    Diagnostic, InputLoss, InputProblem, LossReason, LostFile, ProjectRelativePath, Severity, Stage,
+    AnalysisInput, Diagnostic, InputLoss, InputProblem, LossReason, LostFile, ProjectRelativePath,
+    Severity, Stage,
 };
 
-use crate::error::{PrepareError, ScippyError};
+use crate::error::ScippyError;
+use crate::ignores::Ignores;
 
 /// What the walker needs from a language pack: the name and the file test.
 pub(crate) trait Router {
     fn id(&self) -> &str;
     fn accepts(&self, path: &Path) -> bool;
     /// Say whether the pack hides a directory or a file from itself.
-    fn hidden(&self, relative: &str, is_dir: bool) -> Result<bool, PrepareError> {
-        let _ = (relative, is_dir);
-        Ok(false)
+    fn hidden(&self, relative: &str) -> bool {
+        let _ = relative;
+        false
+    }
+    /// Say whether the ignore files of the project hide files from the pack.
+    fn obeys_ignore_files(&self) -> bool {
+        false
     }
 }
 
@@ -112,6 +118,9 @@ pub(crate) struct Discovery {
     /// The input that the walker lost and that has no lost file row: a folder that it cannot
     /// read, and a name that it cannot use.
     pub losses: Vec<InputLoss>,
+    /// The ignore files that the walker read, and the absent places of the root level. Empty when
+    /// no pack obeys them.
+    pub ignore_inputs: Vec<AnalysisInput>,
 }
 
 /// Walk the project in a deterministic order and route each file to one pack.
@@ -135,7 +144,9 @@ pub(crate) fn discover(
     }
     fs::read_dir(&root).map_err(|e| invalid(e.to_string()))?;
 
+    let ignores = languages.iter().any(|l| l.obeys_ignore_files());
     let mut walk = Walk {
+        ignores: ignores.then(|| Ignores::new(&root)).transpose()?,
         languages,
         limits,
         budgets: vec![Budget::default(); languages.len()],
@@ -149,10 +160,11 @@ pub(crate) fn discover(
             diagnostics: Vec::new(),
             lost: Vec::new(),
             losses: Vec::new(),
+            ignore_inputs: Vec::new(),
         },
     };
-    walk.directory(&root, "", &[])
-        .map_err(ScippyError::Prepare)?;
+    walk.directory(&root, "", &[])?;
+    walk.found.ignore_inputs = walk.ignores.map_or_else(Vec::new, Ignores::inputs);
     Ok(walk.found)
 }
 
@@ -184,18 +196,16 @@ struct Walk<'a> {
     /// What each pack used of its total.
     budgets: Vec<Budget>,
     output: PathBuf,
+    /// `None` when no pack obeys ignore files.
+    ignores: Option<Ignores>,
     found: Discovery,
 }
 
 impl Walk<'_> {
-    /// `hidden` lists the packs whose own rules hide this directory. A rule of one pack hides
-    /// nothing from the others. A rule that cannot be read ends the walk.
-    fn directory(
-        &mut self,
-        dir: &Path,
-        prefix: &str,
-        hidden: &[usize],
-    ) -> Result<(), PrepareError> {
+    /// `hidden` lists the packs that this directory is hidden from. A name rule of one pack hides
+    /// nothing from the others, and ignore files hide from the packs that obey them. An ignore
+    /// file that cannot be read ends the walk.
+    fn directory(&mut self, dir: &Path, prefix: &str, hidden: &[usize]) -> Result<(), ScippyError> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -225,10 +235,11 @@ impl Walk<'_> {
             if let Some(n) = utf8 {
                 let relative = format!("{prefix}{n}");
                 for (i, language) in self.languages.iter().enumerate() {
-                    if !hidden.contains(&i) && language.hidden(&relative, kind.is_dir())? {
+                    if !hidden.contains(&i) && language.hidden(&relative) {
                         hidden.push(i);
                     }
                 }
+                self.ignore(&relative, kind.is_dir(), &mut hidden)?;
                 if !hidden.is_empty() && hidden.len() == self.languages.len() {
                     continue;
                 }
@@ -322,6 +333,27 @@ impl Walk<'_> {
             };
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             self.route(relative, &accepting, size);
+        }
+        Ok(())
+    }
+
+    /// Add to `hidden` the packs that the ignore files hide the path from. The files are asked
+    /// only while a pack that obeys them still sees the path, so no ignore file is read in a
+    /// folder that is hidden from all of them.
+    fn ignore(
+        &mut self,
+        relative: &str,
+        is_dir: bool,
+        hidden: &mut Vec<usize>,
+    ) -> Result<(), ScippyError> {
+        let seeing: Vec<usize> = (0..self.languages.len())
+            .filter(|i| !hidden.contains(i) && self.languages[*i].obeys_ignore_files())
+            .collect();
+        if let Some(ignores) = &mut self.ignores
+            && !seeing.is_empty()
+            && ignores.hide(relative, is_dir)?
+        {
+            hidden.extend(seeing);
         }
         Ok(())
     }
@@ -512,8 +544,8 @@ mod tests {
         fn accepts(&self, path: &Path) -> bool {
             self.0.accepts(path)
         }
-        fn hidden(&self, relative: &str, _: bool) -> Result<bool, PrepareError> {
-            Ok(self.1.contains(&relative))
+        fn hidden(&self, relative: &str) -> bool {
+            self.1.contains(&relative)
         }
     }
 

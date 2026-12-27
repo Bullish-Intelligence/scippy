@@ -10,6 +10,7 @@
 mod common;
 
 mod cli;
+mod code_ignores;
 mod complete;
 mod conformance;
 mod edges;

@@ -16,7 +16,9 @@ fn path(text: &str) -> ProjectRelativePath {
 }
 
 fn model(pack: &dyn LanguagePack, manifest: Option<&str>) -> Box<dyn ProjectModel> {
-    let prepared = pack.prepare(".".as_ref()).expect("the pack prepares");
+    let prepared = pack
+        .prepare(&Default::default())
+        .expect("the pack prepares");
     let manifests: Vec<Manifest> = manifest
         .map(|text| Manifest {
             path: path(prepared.root_manifest().expect("a root manifest")),

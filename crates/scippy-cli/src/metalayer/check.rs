@@ -2,9 +2,9 @@
 //!
 //! The command compares each manifest file that has a stored hash with the disk. It does the
 //! same for the support files, such as `pyproject.toml`, and it looks again for the paths that
-//! links name and no pack indexes. It can also
-//! compare the SCIP file (`--scip`) and look for new files (`--discover`). It exits 3 when the
-//! index is stale. It ignores `--limit`: a list of this value is never cut.
+//! links name and no pack indexes. The support files include the settings and the ignore files.
+//! It can also compare the SCIP file (`--scip`) and look for new files and new ignore files
+//! (`--discover`). It exits 3 when the index is stale. It ignores `--limit`: a list of this value is never cut.
 //!
 //! With `--strict-scope`, it also checks that the revision lost no input inside a selection of
 //! path prefixes. It exits 3 when it did.
@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use clap::Args as ClapArgs;
 use scippy::store::{FileState, compare_file, file_state, input_state, probe_state};
 use scippy::{Scippy, Scope};
-use scippy_core::{IndexRequest, LanguagePack, ScippyError, discover_files};
+use scippy_core::{IndexRequest, ScippyError, discover_files};
 use serde_json::json;
 
 use super::common::{CliError, Common, Output, execute};
@@ -36,7 +36,7 @@ pub struct Args {
     /// Compare this SCIP file with the size and the SHA-256 of the revision.
     #[arg(long, value_name = "PATH")]
     scip: Option<PathBuf>,
-    /// Look for files that the walk accepts and the manifest lacks.
+    /// Look for files that the walk accepts and the manifest lacks, and for new ignore files.
     #[arg(long)]
     discover: bool,
     /// Also check that the revision lost no input inside this path prefix. Repeat the flag for
@@ -112,24 +112,38 @@ pub fn run(args: Args) -> ExitCode {
 
         let mut new = Vec::new();
         if args.discover {
+            // Every pack walks, as in a run, so that the settings and the ignore files count as
+            // they did. Only the files of the packs of the revision are new.
             let packs: BTreeSet<&str> = files.iter().filter_map(|f| f.pack.as_deref()).collect();
-            let languages: Vec<&dyn LanguagePack> = Scippy::packs()
-                .into_iter()
-                .filter(|p| packs.contains(p.id()))
-                .collect();
             let request = IndexRequest::new(
                 root.clone(),
                 args.scip.clone().unwrap_or_else(|| args.common.db.clone()),
             );
             let known: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
-            let found = discover_files(&request, &languages).map_err(|e| match e {
+            let found = discover_files(&request, &Scippy::packs()).map_err(|e| match e {
                 ScippyError::InvalidRoot { .. } => CliError::bad_argument(e.to_string()),
                 e => CliError::from(e),
             })?;
-            new = found
+            let inputs: BTreeSet<&str> = snapshot
+                .run
+                .inputs
                 .iter()
-                .map(|p| p.as_str())
+                .map(|i| i.path.as_str())
+                .collect();
+            new = found
+                .files
+                .iter()
+                .filter(|(_, pack)| packs.contains(pack.as_str()))
+                .map(|(path, _)| path.as_str())
                 .filter(|p| !known.contains(p))
+                .chain(
+                    // A recorded ignore file is compared above.
+                    found
+                        .ignore_files
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|p| !inputs.contains(p)),
+                )
                 .map(str::to_owned)
                 .collect();
             new.sort();

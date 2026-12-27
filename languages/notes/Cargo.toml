@@ -8,7 +8,6 @@ rust-version.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-ignore.workspace = true
 regex.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml.workspace = true

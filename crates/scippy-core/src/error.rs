@@ -26,6 +26,9 @@ pub enum ScippyError {
     Serialize(String),
     /// A language pack could not read a required configuration. The run reads and writes nothing.
     Prepare(PrepareError),
+    /// A file that configures the run cannot be used: `scippy.toml` or an ignore file. The run
+    /// reads and writes nothing.
+    Config(String),
 }
 
 impl fmt::Display for ScippyError {
@@ -52,6 +55,7 @@ impl fmt::Display for ScippyError {
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Serialize(message) => write!(f, "serialization failed: {message}"),
             Self::Prepare(error) => write!(f, "{error}"),
+            Self::Config(message) => write!(f, "{message}"),
         }
     }
 }

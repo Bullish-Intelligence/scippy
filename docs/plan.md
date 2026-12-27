@@ -385,13 +385,7 @@ measurement it prevented.
 
 ## Open decisions
 
-- The baseline has no declared project licence. The owner decides it.
-  Verify source and copying terms before incorporating third-party query
-  files or builtins data into the tree. Track the licence question alongside
-  ongoing refactoring. (Step 1, 2026-12-25: no licence file or declaration found;
-  recorded as open with the owner. Step 2a copied the fork's typeshed-derived
-  `builtins.py` and stub files into `languages/python/pack/data`, now
-  `packs/python/data`, with their existing headers; the owner still needs to confirm the copying terms.)
+- Decided by the owner on 2026-12-27: Scippy has no licence file.
 - Decided by the owner on 2026-12-25: to use notes and code together is a goal of the library. The
   Python, Rust and Notes packs all stay on by default, and no flag turns them on. The defects of the
   Notes pack in [step 6 of the review](#step-6) come first in the work that follows.
@@ -563,7 +557,6 @@ format of each database and no code for an older one.
   for Rust, where two traits can give one type the same name.
 - Fixed: a member of more than four types, or of related classes that each set the attribute, stayed
   `competing` with no occurrence. The engine knows a union, so the limits of the core are gone.
-- Open: an edit of an ignore file does not make the index stale for `metalayer check`.
 - Fixed in `ast-summary` 0.6.0: the inventory test (`tests/test_fixture.py`, only with `AST_SUMMARY_SCIPPY`)
   follows the new Scippy. `pong.pong(n - 1)` and `ping.ping(n)` now resolve to the functions, which is right.
 

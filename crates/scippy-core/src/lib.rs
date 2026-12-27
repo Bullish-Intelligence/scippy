@@ -18,12 +18,14 @@ mod engine;
 mod error;
 mod facts;
 mod hierarchy;
+mod ignores;
 mod language;
 mod links;
 mod project;
 mod report;
 mod result;
 mod run;
+mod settings;
 mod source;
 mod stagelog;
 
@@ -47,7 +49,7 @@ pub use report::IndexReport;
 #[cfg(feature = "test-support")]
 pub use result::encode_calls;
 pub use result::{AnalysisResult, write_scip};
-pub use run::{IndexRequest, PreparedWorkspace, analyze, discover_files};
+pub use run::{Discovered, IndexRequest, PreparedWorkspace, analyze, discover_files};
 #[doc(hidden)]
 pub use source::ReadHook;
 /// The stage timers, for the other crates of the workspace. They print only when

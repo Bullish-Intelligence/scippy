@@ -16,6 +16,9 @@ test-support = []
 scippy-model = { path = "../scippy-model" }
 scippy-scip = { path = "../scippy-scip" }
 scippy-engine = { path = "../scippy-engine" }
+ignore.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml.workspace = true
 
 [dev-dependencies]
 scippy-notes = { path = "../../languages/notes" }
