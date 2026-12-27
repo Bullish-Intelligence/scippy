@@ -149,12 +149,17 @@ only ones with a written specification and a Rust implementation:
 - Locals naming for scopes and bindings: `@local.scope`, `@local.definition`,
   `@local.reference`.
 
-Scippy adds a small set of its own captures for what no ecosystem file covers:
-`@import`, `@import.module`, `@import.name`, `@import.item`, `@import.glob`,
-`@export`, `@scope.inner`, `@ignore`, plus settings such as `scope.order` and
-`scope.deferred`, and the tier 2 set (`@reference.object`, `@reference.member`,
-`@type`, `@value`, `@returns`, `@base`, `@expr.self`, `@expr.super`,
-`expr.<kind>`).
+Scippy adds its own captures for what no ecosystem file covers. The full list is the table `FIXED`
+in `crates/scippy-engine/src/capture.rs`. The main groups are:
+
+- Scopes and flow: `@scope.inner`, `@choice` with `@choice.branch` (one of the blocks runs), `@maybe`
+  (the block can be skipped), `@loop`, `@unbind`, and settings such as `scope.in-order`,
+  `scope.deferred`, `scope.expression` and `definition.outward`.
+- Imports: `@import`, `@import.module`, `@import.name`, `@import.item`, `@import.glob`, and the list
+  of public names (`@exports.source`, `@exports.item`).
+- Types and members: `@reference.object`, `@reference.member`, `@type`, `@value`, `@returns`,
+  `@base`, `@literal` with the setting `literal.class`, `@narrow.*`, and `@expr.<part>`.
+- `@ignore` for what is no name.
 
 Rules:
 

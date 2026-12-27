@@ -20,7 +20,6 @@ This release reads no database of an older version. The next `scippy index` rebu
 - The shared types moved to the new crate `scippy-model`, which depends on no other crate of the workspace. `scippy-core` re-exports the ones that a pack and a caller of `analyze` need. `ProjectRelativePath::new` returns `PathError`.
 - `AnalysisResult` holds one fact set: `snapshot()`, `report()`, `scip_bytes()` and `write_trace()`. The records with `documents()`, `references()`, `lost_files()` and the rest are gone, and so is `encode_scip`. The SCIP encoder reads the `Snapshot`.
 - A language pack has one contract, `LanguagePack` with `PreparedPack`. A pack names the target of a reference by its document and declaration, not by a position in a text. `Engine`, `NativeAnalysis` and the `Native*` types are gone: the types are `PackInput`, `PackOutput`, `PackDocument`, `PackDeclaration`, `PackReference` and `PackLink`. A pack without analysis is not possible any more.
-- A class whose base has two declarations no longer gets the warning `hierarchy-inconsistent` for the fault of one of them.
 - A trace line has three columns: the place, the outcome, and the targets or the reason.
 - `SCIPPY_SHARD_LOG` is `SCIPPY_STAGE_LOG`. The stage of the warning `hierarchy-inconsistent` is `Resolve`.
 - The tests build with the `dev` profile. The `gate` profile is gone. The new profile `fast` is an incremental optimized build for the edit loop.
@@ -39,6 +38,15 @@ This release reads no database of an older version. The next `scippy index` rebu
 
 ### Fixed
 
+- Python: after an `if` with an `else` whose blocks all bind a name, the earlier import or binding of the name is no longer a candidate. A parameter and an annotated binding stay.
+- Python: `:=` in a comprehension binds in the function or module around it.
+- Python: a module of the project that lies in a root above the importing file wins over a standard library module of the same name, also over the `typing` stubs.
+- Python: a class that a scope declares several times (two branches, `class A(A)`) is one class, and its subclasses inherit its members.
+- Python: a keyword argument in a call of a model class, a `TypedDict` or a generic class such as `Item[int](value=1)` names the field.
+- Python: a member of a builtin value or class, such as `text.join` or `str.join`, has the builtin symbol. Literals, comprehensions and annotations give the builtin class. Before, `spans.extend` on a list could reach a method `extend` of the project.
+- Python: `super()` in a static method without a parameter names the member of each base class.
+- A member that several classes of a union have is a union for any number of classes, and for related classes too. Before, more than four gave no occurrence.
+- A member reference that needs the order of a class without one keeps the members that compete, and has `unordered: true`.
 - Notes: `aliases: [..]`, `tags: [..]` and other keys below a `loci:` block in the front matter count. Before, only the lists with one entry for each line did.
 - A base class that adds no members, such as `Generic[T]`, no longer breaks the order of the class. Before, the members of many generic classes had no target: in `mypy` 6,021 references more resolve now.
 - A file that a pack cannot analyze has a row with the reason in the facts. Before, it had none.

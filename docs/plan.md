@@ -540,24 +540,20 @@ format of each database and no code for an older one.
   Markdown files out, unless `--notes` is given. Before, a dry run with one Python file and two notes went
   from 2 to 4 units and from at most 4 to at most 8 requests with the new Scippy. Now it stays at 2 and 4. The
   installed 0.5.0 still plans pages for notes, so install the new `ast-summary` before the new Scippy.
-- **Open: the Python engine gives less than the Stack Graphs engine in these cases.** The old binary with
-  `--engine scippy` gives the same answers, so they came with the switch of the engine. Each has a test in
-  the module `open` of `languages/python/tests/e2e.rs`, which no task runs:
-  - A name that both branches of an `if` with `else` bind still sees the binding before the `if`.
-  - A class with two declarations (`class A(A)`, or one in each branch) gives no inherited member.
-  - `:=` in a comprehension does not bind in the function around it.
-  - A keyword argument of a model class or a `TypedDict` has no target.
-  - A member of a builtin class, as in `str.join`, has no target.
-  - A module of the project with the name of a standard module, as in `typing.py`, loses to the stub.
-  - A reference that needs the order of a class without one is not marked `unordered`.
-  - `super()` in a static method reaches one base class. The wanted answer names both.
+- Fixed: the eight cases where the Python engine gave less than the Stack Graphs engine. No test is left in
+  a module `open`. In five projects about 7,600 references more have a target, none lost its target, and the
+  four that changed were wrong before (`list.extend` reached `Span.extend` in `rich`).
+- Open: a name that an import binds and a `class` of the same name then rebinds is still ambiguous, so a
+  subclass inherits nothing. Branch declarations of a class with different bases give subclasses the bases of
+  the first one only.
+- Open: `match` with `case _`, `try` with `except`, and a branch that ends in `raise` or `return` do not hide an
+  earlier binding, as an `if` with `else` does.
 - Fixed: a member of a value with the type `A | B` was ambiguous with the kind `competing`, not `union`, and
   the SCIP file had no occurrence for the candidates. The engine now says that the object has several types
   (`Route::Union`). Before the refactor, the core guessed it from the owners of the candidates, which is wrong
   for Rust, where two traits can give one type the same name.
-- Open: a member of more than four types, or of related classes that each set the attribute, stays `competing`
-  with no occurrence (159 and 45 references in the six corpora, nearly all in `pydantic-ai`). The limits come
-  from the time when a union was a guess. The engine knows it now, so they could go.
+- Fixed: a member of more than four types, or of related classes that each set the attribute, stayed
+  `competing` with no occurrence. The engine knows a union, so the limits of the core are gone.
 - Open: an edit of an ignore file does not make the index stale for `metalayer check`.
 - `search_work`, `multi_target` and the other counts of the old engine in the `--json` output of `index` are
   always 0.

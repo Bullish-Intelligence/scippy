@@ -794,38 +794,34 @@ class One(Left):
 
 #[test]
 fn a_reference_that_needs_a_failed_order_is_competing_and_makes_the_analysis_inexact() {
-    use scippy_core::{AmbiguityKind, ReferenceOutcome};
-    let result = analysis_of("inconsistent_hierarchy");
-    let ambiguous: Vec<_> = result
-        .references()
-        .iter()
-        .filter_map(|r| match &r.outcome {
-            ReferenceOutcome::Ambiguous {
+    use scippy_model::{AmbiguityKind, Outcome, Snapshot, Target};
+    let ambiguities = |snapshot: &Snapshot, part: &str| {
+        let named = |target: &Target| match target {
+            Target::Entity(id) => snapshot.entities[id.0 as usize].symbol.contains(part),
+            Target::Outside(_) => false,
+        };
+        let references = snapshot.files.iter().flat_map(|f| &f.references);
+        let found = references.filter_map(|r| match &r.outcome {
+            Outcome::Ambiguous {
                 candidates,
                 kind,
                 unordered,
-            } if candidates.len() == 2 && candidates[0].contains("classes/X#m().") => {
-                Some((kind, *unordered))
-            }
+            } if candidates.iter().any(named) => Some((*kind, *unordered)),
             _ => None,
-        })
-        .collect();
+        });
+        found.collect::<Vec<_>>()
+    };
+    let result = analysis_of("inconsistent_hierarchy");
     // `Z.run` is the one reference that needs the order of `Z`.
-    assert_eq!(ambiguous, [(&AmbiguityKind::Competing, true)]);
-    assert!(!result.analysis_exact());
-    // A bound did not cause it.
-    assert_eq!(result.bounded_references(), 0);
+    assert_eq!(
+        ambiguities(result.snapshot(), "classes/X#m()."),
+        [(AmbiguityKind::Competing, true)]
+    );
+    assert!(!result.snapshot().analysis_exact());
     // A union and a competing reference of a consistent hierarchy keep the analysis exact.
     let exact = analysis_of("unions");
-    assert!(exact.analysis_exact());
-    assert!(exact.references().iter().any(|r| matches!(
-        r.outcome,
-        ReferenceOutcome::Ambiguous {
-            kind: AmbiguityKind::Union,
-            unordered: false,
-            ..
-        }
-    )));
+    assert!(exact.snapshot().analysis_exact());
+    assert!(ambiguities(exact.snapshot(), "").contains(&(AmbiguityKind::Union, false)));
 }
 
 #[test]
@@ -2316,8 +2312,7 @@ fn a_later_declaration_gives_the_bases_when_the_first_has_none() {
 
 #[test]
 fn a_real_failure_in_one_declaration_still_warns() {
-    // The first declaration of `Compat` has no C3 order, and only it warns. The base of `Sub` is
-    // one of two declarations, so `Sub` itself is not in conflict.
+    // The declaration that gives the order of `Compat` has no C3 order. `Compat` and `Sub` warn.
     let (_scratch, indexed) = index_files(&[(
         "m.py",
         "import sys\n\n\n\
@@ -2326,8 +2321,7 @@ fn a_real_failure_in_one_declaration_still_warns() {
          if sys.argv:\n    class Compat(A, B):\n        pass\nelse:\n    class Compat(B):\n        pass\n\n\n\
          class Sub(Compat):\n    pass\n",
     )]);
-    let classes = inconsistent_classes(&indexed);
-    assert_eq!(classes.len(), 1, "{classes:?}");
+    assert_eq!(inconsistent_classes(&indexed).len(), 2);
 }
 
 #[test]
@@ -2973,4 +2967,3 @@ class Doc(Doc):
     // `Doc(Doc)` extends the earlier `Doc`, which comes before `Root`.
     assert_eq!(at("super().close()", "close"), [global("use/Doc#close().")]);
 }
-
