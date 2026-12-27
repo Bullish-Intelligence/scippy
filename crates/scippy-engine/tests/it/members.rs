@@ -26,7 +26,7 @@ function = ["append", "len", "make"]
 [types]
 class_order = "breadth"
 tuples = ["tuple"]
-ignore_bases = ["error"]
+base_members = { error = [] }
 
 [types.iterate]
 map = "0"

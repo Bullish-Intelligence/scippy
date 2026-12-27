@@ -27,8 +27,10 @@ does no type inference beyond them, and it does not guess. A name that it cannot
   clauses. `a, err := f()` declares only what the scope does not hold yet. A receiver, a parameter
   and a result are visible in the body only.
 - **Members.** Methods of a type in any file of its package, also of generic types. The fields and
-  methods of embedded types, the smallest depth first. A defined type has the fields of the type
-  that it is written as, and the methods of an interface. A value of a type parameter of a
+  methods of embedded types, the smallest depth first, also through an alias. A defined type has
+  the fields of the type that it is written as, at its own depth, and the methods of an interface.
+  An interface has the methods of the interfaces that it embeds at its own depth. An embedded
+  `error` hides a method `Error` that lies deeper. A value of a type parameter of a
   function has the methods of its constraint. The keys of a struct literal, also when the literal
   elides its type, at any depth. A key that starts lowercase in a literal of a type outside the
   project is a plain name. Struct and interface types without a name.
@@ -36,6 +38,8 @@ does no type inference beyond them, and it does not guess. A name that it cannot
   index, receive, type assertions, type switches, conversions, `new`, `make` and `append`, calls of
   function values also through a named function type, instantiations such as `New[int]()`, and
   named types of slices, maps and channels.
+- **Built-in names.** The code can declare `append`, `new`, `make` and every other name of the
+  universe block. Their special values count only for the built-in ones.
 - **Labels.** `break`, `continue` and `goto` find their label.
 - **The go tool's ignores.** `vendor`, `testdata`, and files and folders whose name starts with `_` or
   `.`. Also `node_modules`.
@@ -53,7 +57,13 @@ does no type inference beyond them, and it does not guess. A name that it cannot
   method of a project interface that a dependency's alias names is not found.
 - Build tags have no meaning: the files of every build are indexed. A name that two of them declare
   has two targets.
-- A function of the project that is named `append` is read as the builtin one.
+- A name `true`, `false`, `nil` or `iota` that the code declares: the grammar reads each use as
+  the built-in value, so it is no reference.
+- A call of a function of the project that is named `new` or `make` with a composite literal as
+  first argument: the grammar cannot parse it, and the file has a syntax error.
+- The names of a dot import, when a later dot import of the same file is outside the project.
+- A field that an unnamed struct type has from an embedded type.
+- A variable of a `var` with several names and several values has no type.
 
 ## Measured
 
@@ -86,6 +96,10 @@ After the fixes that they showed:
 The first projects that the pack was written with, chi v5.2.3, toml v1.5.0 and cobra v1.9.1, have
 every link right. A project that the pack was not fixed on can give lower numbers than the second
 table.
+
+`fixtures/traps` holds legal but rare code that once gave a wrong target: declared built-in names,
+defined types, embedded interfaces, `:=` in the header of a statement, and comments in odd places.
+The fixes for it changed no score of the nine projects.
 
 What is left: most are types that need inference or a dependency. `scip-go` also counts the
 declaration of a type parameter of a receiver as a use of it, which Scippy does not.

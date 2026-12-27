@@ -146,6 +146,8 @@ pub struct Written {
     pub returns: Option<Span>,
     /// The base-class expressions of a class.
     pub bases: Vec<Span>,
+    /// The members of the bases count as those of the class itself, not one level below it.
+    pub merged_bases: bool,
     /// The first parameter of a method holds the instance, or the class.
     pub receiver: Option<Receiver>,
     /// The parameter collects the extra arguments of a call.
@@ -401,6 +403,12 @@ pub enum Expr {
     /// A value of the written type `ty`, such as a conversion.
     Cast {
         ty: Span,
+    },
+    /// A call of the name at `name` that has the value of `value` when the name is a built-in,
+    /// and is a call like any other when the code declares the name.
+    Builtin {
+        name: Span,
+        value: Box<Expr>,
     },
     /// A written container type with no name of its own.
     Container {

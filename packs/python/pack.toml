@@ -155,7 +155,7 @@ dependencies = [
 constructor = "__init__"
 self_names = ["Self"]
 super_names = ["super"]
-ignore_bases = ["object", "Generic", "Protocol", "ABC"]
+base_members = { object = [], Generic = [], Protocol = [], ABC = [] }
 class_wrappers = ["Type", "type"]
 # A call of one of these does not give an instance to take members from: `type(x)` is the class of
 # `x`, `super` under another name stands for a class that the engine does not follow, and the

@@ -6,6 +6,7 @@ mod hand_facts;
 mod manifests;
 mod members;
 mod memo_order;
+mod merged;
 mod symbols;
 mod units;
 mod unnamed;

@@ -18,7 +18,7 @@ use crate::capture::{Rule, rules_of};
 use crate::extract::extract;
 use crate::manifest::{ManifestDoc, ManifestReader};
 use crate::symbols::{RawSymbols, SymbolTable};
-use crate::syntax::{Grammar, Query, Tree};
+use crate::syntax::{Grammar, Match, Query, Tree};
 use crate::tables::{ImportTree, ModuleTable, PathTable, TableError, Targets, TypeTable};
 use crate::units::UnitTable;
 
@@ -210,10 +210,35 @@ impl RawBuiltins {
     }
 }
 
-/// A query file with the rule of each of its patterns.
-pub(crate) struct QueryFile {
-    pub query: Query,
+/// The query files of a pack, compiled as one query: matching walks the tree of a text once,
+/// however many files the pack has.
+pub(crate) struct Queries {
+    query: Query,
+    /// The rule of each pattern.
     pub rules: Vec<Rule>,
+    /// The query file of each pattern, by its place in `pack.queries`.
+    file_of: Vec<usize>,
+    files: usize,
+}
+
+impl Queries {
+    /// Call `each` for every match in `tree` of `text`, which starts at `offset` of a larger
+    /// text. The matches of one query file come together, in the order of `pack.queries`.
+    pub fn for_each_match(
+        &self,
+        tree: &Tree,
+        text: &str,
+        offset: u32,
+        mut each: impl FnMut(&Rule, Match),
+    ) {
+        let mut of_file: Vec<Vec<Match>> = (0..self.files).map(|_| Vec::new()).collect();
+        self.query.for_each_match_at(tree, text, offset, |m| {
+            of_file[self.file_of[m.pattern]].push(m);
+        });
+        for found in of_file.into_iter().flatten() {
+            each(&self.rules[found.pattern], found);
+        }
+    }
 }
 
 /// What a pack does with a file.
@@ -232,7 +257,7 @@ pub struct Pack {
     extensions: Vec<String>,
     skip_dirs: HashSet<String>,
     skip_prefixes: Vec<String>,
-    pub(crate) queries: Vec<QueryFile>,
+    pub(crate) queries: Queries,
     pub(crate) builtins: HashMap<String, DeclKind>,
     pub(crate) builtin_classes: BuiltinClasses,
     pub(crate) types: TypeTable,
@@ -378,7 +403,7 @@ impl Pack {
     }
 
     fn rules(&self) -> impl Iterator<Item = &Rule> {
-        self.queries.iter().flat_map(|q| &q.rules)
+        self.queries.rules.iter()
     }
 
     /// The tables must hold what the rules of the queries need.
@@ -487,28 +512,55 @@ fn load_queries(
     held: &[(String, String)],
     of_manifests: &HashSet<&str>,
     grammar: &Grammar,
-) -> Result<Vec<QueryFile>, PackError> {
+) -> Result<Queries, PackError> {
     let names: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
     let unlisted = |n: &str| !names.contains(n) && !of_manifests.contains(n);
     if let Some((name, _)) = held.iter().find(|(n, _)| unlisted(n)) {
         return Err(PackError::UnlistedQuery(name.clone()));
     }
-    listed
-        .iter()
-        .map(|name| {
-            let (_, text) = held
-                .iter()
-                .find(|(n, _)| n == name)
-                .ok_or_else(|| PackError::MissingQuery(name.clone()))?;
-            let query = Query::compile(grammar, text).map_err(|e| PackError::Query {
-                file: name.clone(),
-                message: e.to_string(),
-            })?;
-            let rules = rules_of(&query).map_err(|e| PackError::Rule {
-                file: name.clone(),
-                message: e.to_string(),
-            })?;
-            Ok(QueryFile { query, rules })
-        })
-        .collect()
+    let mut files = Vec::with_capacity(listed.len());
+    let mut all = String::new();
+    let mut ends = Vec::with_capacity(listed.len());
+    for name in listed {
+        let (_, text) = held
+            .iter()
+            .find(|(n, _)| n == name)
+            .ok_or_else(|| PackError::MissingQuery(name.clone()))?;
+        files.push((name, text));
+        all.push_str(text);
+        all.push('\n');
+        ends.push(all.len());
+    }
+    let (query, rules) = match compile(grammar, "the query files", &all) {
+        Ok(compiled) => compiled,
+        // The file alone gives the name, the line and the number of the pattern.
+        Err(of_all) => {
+            for (name, text) in files {
+                compile(grammar, name, text)?;
+            }
+            return Err(of_all);
+        }
+    };
+    let file_of = (0..query.pattern_count())
+        .map(|p| ends.partition_point(|end| *end <= query.pattern_start(p)))
+        .collect();
+    Ok(Queries {
+        query,
+        rules,
+        file_of,
+        files: ends.len(),
+    })
+}
+
+/// A query with the rule of each of its patterns. An error names `file`.
+fn compile(grammar: &Grammar, file: &str, text: &str) -> Result<(Query, Vec<Rule>), PackError> {
+    let query = Query::compile(grammar, text).map_err(|e| PackError::Query {
+        file: file.to_owned(),
+        message: e.to_string(),
+    })?;
+    let rules = rules_of(&query).map_err(|e| PackError::Rule {
+        file: file.to_owned(),
+        message: e.to_string(),
+    })?;
+    Ok((query, rules))
 }

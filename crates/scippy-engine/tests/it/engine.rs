@@ -271,6 +271,17 @@ mod packs {
     }
 
     #[test]
+    fn an_error_names_the_query_file_that_holds_it() {
+        let table = MINIMAL.replace("[\"q.scm\"]", "[\"q.scm\", \"r.scm\"]");
+        for bad in ["(no_such_node) @reference", "(identifier) @surprise"] {
+            let error = load(&table, &[("q.scm", NAMES), ("r.scm", bad)])
+                .err()
+                .expect("must fail");
+            assert!(error.to_string().starts_with("r.scm: "), "{error}");
+        }
+    }
+
+    #[test]
     fn an_unknown_capture_fails() {
         let error = load(MINIMAL, &[("q.scm", "(identifier) @surprise")])
             .err()

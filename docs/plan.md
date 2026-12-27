@@ -401,9 +401,9 @@ measurement it prevented.
 
 ## Progress
 
-Implementation baseline is `d0cd21f`. Steps 1, 2 and 7 are done (2026-12-25). Steps 3 to 6 are
-built in part: a review on 2026-12-25 found that they do not meet their "Done when" yet. Start
-with [the review](#review-of-steps-1-to-6), which lists the defects and the missing parts.
+Implementation baseline is `d0cd21f`. Steps 1 to 4 and 7 are done. Steps 5 and 6 are in use, with
+gaps that the table names. [The review](#review-of-steps-1-to-6) lists the open defects, and
+[the open points of Go](#open-units-members-and-go) those of the fourth language (2026-12-27).
 
 All of this work is on `main`, on top of `d0cd21f`, and pushed. "Working tree uncommitted" below is the state while each step
 was in progress.
@@ -414,8 +414,8 @@ was in progress.
 | 2 | Done (2a–2e) | `d0cd21f` + working tree uncommitted | 2a: Python data copied to `languages/python/pack/data`, own model/manifest/repair/naming, pack embedded once; reference compare 0 diffs (`step2a-reference.txt`). 2b: new engine sole Python path, `--engine` and other packs removed; `reference_set` diff only expected `input_digest` change from removed TypeScript support inputs and dropped mixed-package outputs. 2c: Stack Graphs core path, fork deps, cache/memo/session/limits and flags removed; `cargo tree -p scippy-cli` has no `stack-graphs`, `controlled-option` or `zstd`; Rust lines `81019 -> 48453` (core `18090 -> 10672`), clean release build `7m22s -> 2m42s` (`build-release.log`, `step2-clean-build.log`). 2d: tree-sitter 0.27.3 + tree-sitter-python 0.25.0; receiver queries updated for leading comments; unknown predicate/directive load error and grammar ABI load error added; `cargo test -p scippy-engine` 228 passed. 2e: README replaced with design concept/current usage, `PORTFOLIO.md` removed, `.siteman` Loci/TypeScript parts removed, stale document refs removed, CHANGELOG entry added, `.gitignore` covers `target*/`. Final checks: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (all pass, 3 ignored), reference compare `~/.local/state/scippy/step1/step2-final-compare.json`: pure-Python cases have same SCIP bytes/report/export value except all `revision.input_digest` values (removed TypeScript support inputs and request option string) and `py314` report diagnostics `4 -> 1` (new grammar parses `except` lists and t-strings natively; `typeparams.py` still repaired); mixed `fixtures/cli/export` and `query` differ because Loci notes are no longer claimed (export declarations 38 -> 30; query `latin1.md` no longer lost, exit 3 -> 0). Consumer smoke `step1/consumer-smoke-step2`: `ast-summary run --dry-run` with current binary passed, same 15 units/8 pages, input complete/exact. |
 | 3 | Done ([review](#step-3)) | `d0cd21f` + working tree uncommitted (kernel lane) | Cycle-aware query store (`crates/scippy-engine/src/store.rs`), type fixed-point without depth, central evaluator budget (`MAX_EVAL_DEPTH=256`, `MAX_EVAL_WORK=4_000_000`) with cached costs and limit clearing, no depth arguments in resolver/typing/values/references/order; public `FileFacts`/`Drafts` input contract, `ParsedFiles::from_facts`, and hand-written facts test (`tests/hand_facts.rs`); forward strings/embedded code represented as expression facts and names stored on refs. Tests: `cargo test --workspace` (engine 230 + memo_order 6 + hand_facts 1), `memo_order.rs` adapted from spike; reference comparison saved in `~/.local/state/scippy/step3/reference/` and `compare-vs-step2.json`. Versus Step 2: only `corpus/rich` has 14 references (10 net report counts) change between `receiver-unknown` and `member-not-found`, from forward-annotation facts and the larger budget; no resolved/ambiguous target changes. Pure alias cycle reason is now `cyclic` (`Reason::Cyclic`). Licence still open. |
 | 4 | Done ([review](#step-4)) | `main` | `Snapshot` in `crates/scippy-model/src/canonical.rs`, `crates/scippy-scip`, `crates/scippy-store` (facts format 18, identity format 2) and the library `crates/scippy`. The command line publishes and reads through them, and `scippy-metalayer` is deleted. Tests: `crates/scippy/tests/it/{annotations,scip,facade}.rs`, `crates/scippy-store/src/identity/`, `crates/scippy-store/tests/it/`, and `crates/scippy-cli/tests/it/`. |
-| 5 | Partly: the two fixtures run, items 2, 3 and 5 to 8 are open ([review](#step-5)) | `d0cd21f` + working tree uncommitted | `crates/scippy/tests/it/{mixed,rust_pack}.rs`. Namespaces are a value and type split. Markdown links resolve in `crates/scippy-core/src/links.rs`, after the kernel and not in it. No cost report was written: `packs/rust/RESOLUTION.md` lists the files only. |
-| 6 | Partly: Python and Rust are in use, Notes has gaps ([review](#step-6)) | `d0cd21f` + working tree uncommitted | Packs `packs/{python,rust,notes}` and `languages/{python,rust,notes}`, all in the registry of the command line. Reference compare `~/.local/state/scippy/step6/compare-vs-step1.json`: `fixtures/cli/export` and `query` differ because Notes claims `.md` files again, and `latin1.md` is a recorded loss (exit 3). Reproductions: `~/.local/state/scippy/step7/review-repros/{rust,notes}/`. |
+| 5 | Mostly: a pack is a data folder, and Go was added as data only (2026-12-27). Items 2, 5 and 6 are open ([review](#step-5)) | `main` | `crates/scippy/tests/it/{mixed,rust_pack}.rs`. Namespaces are a value and type split. Markdown links resolve in `crates/scippy-core/src/links.rs`, after the kernel and not in it. No cost report was written: `packs/rust/RESOLUTION.md` lists the files only. |
+| 6 | Mostly: Python, Rust and Go are in use, Notes has gaps ([review](#step-6)) | `main` | Packs `packs/{python,rust,go}` and `languages/notes`, all in the registry of the command line. Reference compare `~/.local/state/scippy/step6/compare-vs-step1.json`: `fixtures/cli/export` and `query` differ because Notes claims `.md` files again, and `latin1.md` is a recorded loss (exit 3). Reproductions: `~/.local/state/scippy/step7/review-repros/{rust,notes}/`. |
 | 7 | Done | `d0cd21f` + working tree uncommitted | Binary `~/.local/state/scippy/step7/bin/scippy` (SHA-256 `a47b2088…`). All scores of the six corpora equal step 1 (94.0814% strict recall, 97.9963% strict precision). SCIP is byte-identical for five; stdlib differs because its step 1 answer was random. pydantic-ai takes 13.4 s and 302 MB (step 1: 13.6 s, 449 MB). Fresh index of this repository 7.2 s, after an edit 4.5 s: no incremental index now. Reference compare: 4 of 48 cases differ, see the log. Consumer smoke passes with no difference. Results in `scripts/oracle/RESULTS.md` (Run 2026-12-25, step 7), artifacts in `~/.local/state/scippy/step7/`. Full gate `devenv shell -- testee verify`: GREEN, 4 of 4 checks, 777 tests passed and 3 slow ones skipped (run `20261226T010758Z-302a0a89c405`). After it, only this entry and its log line changed. |
 
 ## Review of steps 1 to 6
@@ -567,7 +567,7 @@ format of each database and no code for an older one.
   new Scippy. `pong.pong(n - 1)` and `ping.ping(n)` now resolve to the functions. Both links are right, and
   the inventory has to change when the new Scippy is installed.
 
-## Open: units and members outside their type
+## Open: units, members and Go
 
 - The module of a unit is found by the path of its first file only (`s/a.go::`), not by the paths of
   its other files: the identity store keeps one path for each entity.
@@ -575,6 +575,19 @@ format of each database and no code for an older one.
   annotation of a build variant when the file that the store holds goes and the other text differs.
 - A name that one file declares twice has the digests of its first declaration only (as in Python), so a
   change of the second one is not seen. Across the files of a unit the digests are combined.
+- Go: `packs/go/RESOLUTION.md` lists what has no target. Most of it needs the type arguments of generic
+  code. Build tags have no meaning, so a name that two builds declare has two targets, and a method in a
+  test file counts for the other code of its package too.
+- Go: the version of the standard library in a symbol is a fixed `go1.26`. `scip-go` writes the version of
+  the `go` line of `go.mod`, and a pack cannot put a value of a manifest there yet.
+- Go: several `func init()` of one package share one symbol. A file that uses the `new(9)` of Go 1.26 has a
+  syntax error in the grammar (0.25.0), and the run ends with exit code 3.
+- Rust: the methods of `impl<T> S<T>` stand under `` `S<T>`# ``, and the type under `S#`. Proposal: use the
+  type itself when the arguments are just the parameters of the `impl`. Not decided.
+- Speed: many functions with a local of one name in one file take quadratic time (16,000 functions: 84 s).
+  An index of the ranges for each name would fix it.
+- Memory: the rows of the store, the snapshot and the SCIP bytes are all held at the end of a run
+  (prometheus: 573 MB). To write the rows while they are made would save about 100 MB.
 
 ## Shims left behind
 
@@ -586,9 +599,8 @@ has the kind `Unspecified` (it was `Variable`), and a module outside has the las
 name (it was empty). The Python code that looked for the package folders of a project is gone: no
 symbol depended on it.
 
-2026-12-27: the Go pack (`packs/go`) is data. Against `scip-go` on chi, toml and cobra it gives the
-same target for more than 99.9% of the links and no wrong one. It needed two small things of the
-engine, for types without a name and for named slice and map types.
+2026-12-27: the Go pack (`packs/go`) is data, with no line of Rust for Go. The engine learned what Go
+needs as general mechanisms: units, manifests in any grammar, and members outside their type.
 
 Not built, and not hidden behind a shim: layers with included ranges and `injections.scm`, and the split of
 one capture into named spans.
@@ -727,3 +739,23 @@ one capture into named spans.
   members, such as `Generic[T]`, no longer breaks the order of a class, so 6,021 references are new. Against
   `scip-python` the strict recall of `mypy` goes from 89.23% to 92.94%, the strict precision from 96.04% to
   96.06%, and no target is wrong.
+- 2026-12-27: Go, the fourth language, as proof that a pack can be data only ([step 5](#step-5)). The engine got
+  units (the files of a folder share their names), manifests that a grammar reads, prefixes of module paths,
+  members outside the body of their type, bases by depth, and types without a name. The core gives each unit one
+  module symbol, and the store keeps an annotation on a method that moves within its package or whose type is
+  renamed. Two independent reviews with failing tests followed. They found wrong targets in the engine, notes
+  that passed to a copy of a module, and names that were looked up in quadratic time (2,000 files in one
+  package: 126 s, now 1.5 s). All are fixed.
+  Against `scip-go` the pack was written with chi, toml and cobra. On six projects that it had never seen, it
+  had 98.80% to 99.96% of the links right at first, with 6 wrong targets in 891,481. After the fixes that they
+  showed, it has 99.51% to 100%, and none is wrong. An attack with rare but legal code found 15 more wrong
+  targets, now fixed and kept in `packs/go/fixtures/traps`. `packs/go/RESOLUTION.md` has the tables.
+  Python and Rust do not change: the SCIP files of eight projects are the same bytes as before the work, and
+  the exports differ only in the digest of the input, which now holds the Go pack.
+- 2026-12-27: speed. The query files of a pack run as one query, a requirement is cut into its parts once, and
+  the store hashes its rows one by one. Processor time and peak memory: prometheus from 32.9 s and 682 MB to
+  23.5 s and 573 MB, mypy from 10.7 s and 237 MB to 9.3 s and 220 MB. A file with 20,000 declarations takes
+  7 s (123 s before).
+- 2026-12-27: Notes. Tags in the text, reference links and percent codes were added and reviewed. The ignore
+  files of the project root now follow the rules of git. Before, patterns such as `*.draft.md` or `out/*.md`
+  hid nothing, so notes that the author wanted to keep out were indexed.

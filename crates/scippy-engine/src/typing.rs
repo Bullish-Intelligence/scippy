@@ -314,12 +314,14 @@ impl Resolver<'_> {
                 }
                 vec![Atom::Builtin(class.clone(), args)]
             }
-            Expr::Call { .. } | Expr::Await { .. } | Expr::Slice { .. } => unknown(),
+            Expr::Call { .. } | Expr::Builtin { .. } | Expr::Await { .. } | Expr::Slice { .. } => {
+                unknown()
+            }
         }
     }
 
     /// The class without a name that the written type at `span` declares.
-    fn written_class(&self, file: FileId, span: Span) -> Option<DefId> {
+    pub(crate) fn written_class(&self, file: FileId, span: Span) -> Option<DefId> {
         let facts = self.facts(file);
         let local = *facts.index.by_extent.get(&span)?;
         let unnamed = facts.def(local).decl().is_some_and(|d| d.unnamed);

@@ -6,9 +6,11 @@
 
 use std::rc::Rc;
 
+use scippy_model::DeclKind;
+
 use crate::facts::Expr;
 use crate::inventory::FileId;
-use crate::outcome::DefId;
+use crate::outcome::{DefId, Outcome, Target};
 use crate::resolver::{QueryKey, QueryValue, Resolver};
 use crate::span::Span;
 use crate::tables::{ClassOrder, Inconsistent};
@@ -181,48 +183,122 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// The bases that the header of a class names, in order. A base that adds no members, such as
-    /// `Generic[T]`, is out: its place never matters.
+    /// The classes whose members are those of the class itself: the class, the classes that it is
+    /// written as, such as `U` in `type T U`, and the bases that merge into one of these. A class
+    /// has what their bodies declare, but not what is declared outside the bodies of the others.
+    /// The names are of the types outside the project among them that can add members.
+    pub(crate) fn merged_classes(&self, class: DefId) -> (Vec<DefId>, Vec<String>) {
+        let mut classes = vec![class];
+        let mut outside = Vec::new();
+        let mut next = 0;
+        while let Some(&class) = classes.get(next) {
+            next += 1;
+            let mut found = Vec::new();
+            for atom in self.written_as(class).into_iter().flatten() {
+                match atom {
+                    Atom::Inst(c, _) => found.push(Ancestor::Class(c)),
+                    Atom::Ext(name, _) => found.push(Ancestor::Outside(name)),
+                    Atom::Builtin(name, _) if self.pack.types.base_members.contains_key(&name) => {
+                        found.push(Ancestor::Outside(name));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(written) = self.def(class).written().filter(|w| w.merged_bases) {
+                let bases = written.bases.iter();
+                found.extend(bases.filter_map(|b| self.base_at(class, *b).ok().flatten()));
+            }
+            for ancestor in found {
+                if let Ancestor::Outside(name) = ancestor {
+                    outside.push(name);
+                } else {
+                    for &c in ancestor.classes() {
+                        if !classes.contains(&c) {
+                            classes.push(c);
+                        }
+                    }
+                }
+            }
+        }
+        (classes, outside)
+    }
+
+    /// The bases that the header of a class names, in order, with those of the classes whose
+    /// members it has as its own. A base that adds no members, such as `Generic[T]`, is out: its
+    /// place never matters.
     pub(crate) fn bases_of(&self, class: DefId) -> Result<Vec<Ancestor>, Failure> {
         if self.limit_hit() {
             return Err(Failure::TooDeep);
         }
-        let file = class.file();
-        let bases = self
-            .def(class)
-            .written()
-            .map(|w| w.bases.clone())
-            .unwrap_or_default();
         let mut out: Vec<Ancestor> = Vec::new();
-        for base in bases {
-            let head = self.base_head(file, base);
-            let ty = self.ty_of_expr(file, head);
-            if self.limit_hit() || ty.contains(&Atom::TooDeep) {
-                return Err(Failure::TooDeep);
-            }
-            let classes: Option<Vec<DefId>> = ty
-                .iter()
-                .map(|atom| match atom {
-                    Atom::Class(c) => Some(*c),
-                    _ => None,
-                })
-                .collect();
-            let found = match classes.unwrap_or_default().as_slice() {
-                [] => {
-                    let name = self.last_name(file, head);
-                    if self.adds_no_members(&name) {
-                        continue;
-                    }
-                    Ancestor::Outside(name)
+        for one in self.merged_classes(class).0 {
+            let written = self.def(one).written().filter(|w| !w.merged_bases);
+            for base in written.map(|w| w.bases.clone()).unwrap_or_default() {
+                if let Some(found) = self.base_at(one, base)?
+                    && !out.contains(&found)
+                {
+                    out.push(found);
                 }
-                [one] => Ancestor::Class(*one),
-                several => self.choice(class, several),
-            };
-            if !out.contains(&found) {
-                out.push(found);
             }
         }
         Ok(out)
+    }
+
+    /// What the base at `base` in the head of `class` names, or nothing when it adds no members.
+    fn base_at(&self, class: DefId, base: Span) -> Result<Option<Ancestor>, Failure> {
+        let file = class.file();
+        let head = self.base_head(file, base);
+        if let Some(unnamed) = self.written_class(file, head) {
+            return Ok(Some(Ancestor::Class(unnamed)));
+        }
+        let ty = self.ty_of_expr(file, head);
+        if self.limit_hit() || ty.contains(&Atom::TooDeep) {
+            return Err(Failure::TooDeep);
+        }
+        // An alias names its class as an instance of it.
+        let instance = |atom: &Atom| matches!(atom, Atom::Inst(..));
+        let alias = ty.iter().any(instance) && self.names_alias(file, head);
+        let classes: Option<Vec<DefId>> = ty
+            .iter()
+            .map(|atom| match atom {
+                Atom::Class(c) => Some(*c),
+                Atom::Inst(c, _) if alias => Some(*c),
+                _ => None,
+            })
+            .collect();
+        let found = match classes.unwrap_or_default().as_slice() {
+            [] => {
+                let name = self.last_name(file, head);
+                if self.adds_no_members(&name) {
+                    return Ok(None);
+                }
+                Ancestor::Outside(name)
+            }
+            [one] => Ancestor::Class(*one),
+            several => self.choice(class, several),
+        };
+        Ok(Some(found))
+    }
+
+    /// The name at `span` stands for a type alias.
+    fn names_alias(&self, file: FileId, span: Span) -> bool {
+        let facts = self.facts(file);
+        let reference = facts
+            .index
+            .qualified
+            .get(&span)
+            .copied()
+            .or_else(|| facts.ref_at(span));
+        let Some(reference) = reference else {
+            return false;
+        };
+        let Outcome::Resolved(Target::Entity(entity)) =
+            self.resolve_reference_inner(file, reference).outcome
+        else {
+            return false;
+        };
+        let alias = |id: &DefId| self.def(*id).kind() == Some(DeclKind::TypeAlias);
+        entity.sites().iter().all(alias)
     }
 
     /// The base that can be each of several classes. The header runs before the declarations

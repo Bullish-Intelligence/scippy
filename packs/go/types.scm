@@ -72,6 +72,10 @@
   (#not-eq? @name "_"))
 (type_switch_statement alias: (expression_list (identifier) @narrow.name)
   (type_case . (_) @narrow.type . (comment)* . (statement_list) @narrow.range))
+; A comment can stand before the type. A quantified `(comment)*` would let the first anchor slip
+; past a type, so this is a pattern of its own.
+(type_switch_statement alias: (expression_list (identifier) @narrow.name)
+  (type_case . (comment)+ . (_) @narrow.type . (comment)* . (statement_list) @narrow.range))
 
 ((function_declaration name: (identifier) @name result: (_) @returns) @definition.function
   (#not-eq? @name "_"))
@@ -85,16 +89,15 @@
 ; Expressions.
 (selector_expression operand: (_) @expr.head field: (field_identifier) @expr.member) @expr.attr
 (qualified_type package: (package_identifier) @expr.head name: (type_identifier) @expr.member) @expr.attr
-((call_expression function: (_) @expr.head) @expr.call
-  (#not-eq? @expr.head "append"))
-; `append(s, x)` is a value of the type of `s`.
-((call_expression function: (identifier) @_function
+(call_expression function: (_) @expr.head) @expr.call
+; `append(s, x)` is a value of the type of `s`, and `new(T)` and `make(T, n)` give a value of
+; the written type, unless the code declares the name itself (`@expr.builtin`).
+((call_expression function: (identifier) @expr.builtin
   arguments: (argument_list . (_) @expr.head)) @expr.wrap
-  (#eq? @_function "append"))
-; `new(T)` and `make(T, n)` give a value of the written type.
-((call_expression function: (identifier) @_function
+  (#eq? @expr.builtin "append"))
+((call_expression function: (identifier) @expr.builtin
   arguments: (argument_list . (_) @expr.head)) @expr.cast
-  (#any-of? @_function "new" "make"))
+  (#any-of? @expr.builtin "new" "make"))
 ; `T{...}` is a value of the written type T, also when T is written where it stands.
 (composite_literal type: (_) @expr.head) @expr.cast
 ; A value in a literal can elide its type: it is an element of the literal around it. A key of a

@@ -134,6 +134,7 @@ enum Capture {
     ExprMember,
     ExprArg,
     ExprText,
+    ExprBuiltin,
     NarrowName,
     NarrowType,
     NarrowRange,
@@ -180,7 +181,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 81] = [
+const FIXED: [(&str, Capture); 82] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -236,6 +237,7 @@ const FIXED: [(&str, Capture); 81] = [
     ("expr.member", Capture::ExprMember),
     ("expr.arg", Capture::ExprArg),
     ("expr.text", Capture::ExprText),
+    ("expr.builtin", Capture::ExprBuiltin),
     ("narrow.name", Capture::NarrowName),
     ("narrow.type", Capture::NarrowType),
     ("narrow.range", Capture::NarrowRange),
@@ -479,6 +481,8 @@ pub(crate) struct DefinitionRule {
     /// The identifier that holds the value whose member the declaration is. The declaration is a
     /// member of the class of the method when the identifier names the receiver of the method.
     pub owner: Option<Slot>,
+    /// The members of the bases count as those of the class itself.
+    pub merged_bases: bool,
     /// The name of a type. The declaration is a member of that type, though it stands outside
     /// the body of the type.
     pub member_of: Option<Slot>,
@@ -583,6 +587,12 @@ pub(crate) enum ExprRule {
     Cast {
         whole: Slot,
         head: Slot,
+    },
+    /// The value of a call of a built-in function, by another rule: `name` is the callee, and
+    /// the rule holds only when nothing but the built-ins binds that name.
+    Builtin {
+        name: Slot,
+        value: Box<ExprRule>,
     },
     /// A written container type with no name, which the pack names.
     Container {
@@ -898,7 +908,16 @@ impl<'q> Shape<'q> {
                 element: self.optional(C::ExportElement)?,
                 item: self.optional(C::ExportItem)?,
             }),
-            Anchor::Expr(kind) => Rule::Expr(self.expression(kind)?),
+            Anchor::Expr(kind) => {
+                let value = self.expression(kind)?;
+                Rule::Expr(match self.optional(Capture::ExprBuiltin)? {
+                    Some(name) => ExprRule::Builtin {
+                        name,
+                        value: Box::new(value),
+                    },
+                    None => value,
+                })
+            }
             Anchor::Narrow => Rule::Narrow {
                 name: self.required(C::NarrowName)?,
                 ty: self.required(C::NarrowType)?,
@@ -915,6 +934,16 @@ impl<'q> Shape<'q> {
 
     fn definition(&mut self, kind: DeclKind) -> Result<DefinitionRule, RuleError> {
         use Capture as C;
+        let merged_bases = match self.setting("definition.bases") {
+            None => false,
+            Some(Ok("merged")) => true,
+            Some(value) => {
+                let value = value?;
+                return Err(RuleError::new(format!(
+                    "definition.bases is merged, not `{value}`"
+                )));
+            }
+        };
         let (element_by_position, element) = match self.setting("definition.element") {
             None => (false, None),
             Some(Ok("by-position")) => (true, None),
@@ -939,6 +968,7 @@ impl<'q> Shape<'q> {
             enter: self.optional(C::Enter)?,
             returns: self.optional(C::Returns)?,
             base: self.optional(C::Base)?,
+            merged_bases,
             owner: self.optional(C::Owner)?,
             member_of: self.optional(C::MemberOf)?,
             also_reference: self.flag("definition.also-reference")?,

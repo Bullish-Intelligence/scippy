@@ -26,14 +26,15 @@ pub(crate) struct Packages {
     by_home: HashMap<String, HashMap<String, Package>>,
     /// The packages that a manifest requires from outside the project, by its folder.
     required: HashMap<String, Vec<Requirement>>,
-    /// The separator of module paths.
-    separator: String,
 }
 
 #[derive(Debug)]
 struct Requirement {
     name: String,
     version: String,
+    /// The parts of the name. Each reference to a module outside the project compares them, so
+    /// the name is cut once, when the manifest is read.
+    segments: Vec<String>,
 }
 
 struct Doc<'a> {
@@ -87,15 +88,11 @@ impl Packages {
             .iter()
             .filter_map(|d| {
                 let spec = d.spec.requirements.as_ref()?;
-                Some((d.home.clone(), requirements(spec, &d.value)))
+                let list = requirements(spec, &d.value, &table.separator);
+                Some((d.home.clone(), list))
             })
             .collect();
-        let separator = table.separator.clone();
-        Self {
-            by_home,
-            required,
-            separator,
-        }
+        Self { by_home, required }
     }
 
     /// The name and the version of the package outside the project that holds the module path
@@ -103,11 +100,7 @@ impl Packages {
     /// starts with.
     pub fn required(&self, path: &str, segments: &[String]) -> Option<(String, String)> {
         let list = nearest(&self.required, path)?;
-        let starts = |r: &&Requirement| {
-            let name = r.name.split(&self.separator).filter(|s| !s.is_empty());
-            let length = name.clone().count();
-            length > 0 && segments.len() >= length && name.eq(&segments[..length])
-        };
+        let starts = |r: &&Requirement| !r.segments.is_empty() && segments.starts_with(&r.segments);
         let longest = list.iter().filter(starts).max_by_key(|r| r.name.len())?;
         Some((longest.name.clone(), longest.version.clone()))
     }
@@ -136,16 +129,19 @@ fn nearest<'m, T>(by_home: &'m HashMap<String, T>, path: &str) -> Option<&'m T> 
     }
 }
 
-fn requirements(spec: &RequirementSpec, doc: &toml::Value) -> Vec<Requirement> {
+fn requirements(spec: &RequirementSpec, doc: &toml::Value, separator: &str) -> Vec<Requirement> {
     let lists = values(doc, &spec.list).into_iter();
     lists
         .filter_map(toml::Value::as_array)
         .flatten()
         .filter_map(|one| {
             let text = |key: &str| one.get(key).and_then(toml::Value::as_str);
+            let name = text(&spec.name)?.to_owned();
+            let parts = name.split(separator).filter(|s| !s.is_empty());
             Some(Requirement {
-                name: text(&spec.name)?.to_owned(),
+                segments: parts.map(str::to_owned).collect(),
                 version: text(&spec.version).unwrap_or_default().to_owned(),
+                name,
             })
         })
         .collect()

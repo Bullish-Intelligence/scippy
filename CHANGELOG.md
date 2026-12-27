@@ -37,6 +37,7 @@ This release reads no database of an older version. The next `scippy index` rebu
 - For packs: `[unit]` makes the files of a folder share their top-level names (`@unit.name`), and an import can take its name from its target (`import.name "from-target"`, `paths.version_mark`).
 - For packs: a manifest can be read by a grammar and a query, can give the prefix of the module paths of its folder, and can list the required packages with their versions. `module = "folder"` in `[symbols]` names a module by its whole path, and `paths.templates` can then be empty.
 - The Go pack (`packs/go`): packages, `go.mod`, imports, and members through written types. It skips what the go tool skips.
+- For packs: `types.base_members` lists what a base outside the project has (it replaces `ignore_bases`), `definition.bases "merged"` puts the members of the bases at the depth of the class, and `@expr.builtin` limits a rule to calls of built-in functions.
 - For packs: `definition.unnamed` for a type that has no name, a written type on a class that an index and a loop follow, and `pack.skip_prefixes`.
 - For packs: members declared outside their type (`@member-of`), `definition.also-reference`, `definition.redeclares`, `definition.element "by-position"`, `@reference.field`, container and cast expressions, `[types.call]`, and `class_order = "breadth"`.
 - The path of a source file in the text of a note is a reference to the file, the line or the declaration: `src/app.py`, `src/app.py:12` or `src/app.py::Class.method`.

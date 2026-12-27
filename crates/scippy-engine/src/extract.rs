@@ -24,10 +24,8 @@ use crate::syntax::{ImportEnd, Match, Tree};
 /// What the queries of `pack` say about a file.
 pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
     let mut out = Collector::new(pack, tree);
-    for file in &pack.queries {
-        file.query
-            .for_each_match(tree, text, |m| out.take(&file.rules[m.pattern], &m, text));
-    }
+    pack.queries
+        .for_each_match(tree, text, 0, |rule, m| out.take(rule, &m, text));
     out.read_embedded(text);
     out.finish()
 }
@@ -240,12 +238,11 @@ impl<'a> Collector<'a> {
             else {
                 continue;
             };
-            for file in &self.pack.queries {
-                file.query
-                    .for_each_match_at(&tree, code, string.start, |m| {
-                        self.take_reading(&file.rules[m.pattern], &m, text)
-                    });
-            }
+            let pack = self.pack;
+            pack.queries
+                .for_each_match(&tree, code, string.start, |rule, m| {
+                    self.take_reading(rule, &m, text)
+                });
         }
     }
 
@@ -438,6 +435,10 @@ impl<'a> Collector<'a> {
         let args = |slot: &Option<crate::syntax::Slot>| -> Vec<Span> {
             slot.iter().flat_map(|s| m.all(*s)).collect()
         };
+        let (rule, builtin) = match rule {
+            ExprRule::Builtin { name, value } => (value.as_ref(), Some(*name)),
+            other => (other, None),
+        };
         let (whole, expr) = match rule {
             ExprRule::Attr {
                 whole,
@@ -488,6 +489,14 @@ impl<'a> Collector<'a> {
                     args: args(a),
                 },
             ),
+            ExprRule::Builtin { .. } => return,
+        };
+        let expr = match builtin {
+            Some(name) => Expr::Builtin {
+                name: m.one(name),
+                value: Box::new(expr),
+            },
+            None => expr,
         };
         match self.drafts.exprs.get_mut(&m.one(whole)) {
             Some(old) => absorb(old, expr),
@@ -518,9 +527,13 @@ impl<'a> Collector<'a> {
 }
 
 /// Several matches of one node name its arguments one by one. A slice says more than the index
-/// that the same node is, and a written type of a value says more than the call that the node is.
+/// that the same node is, and a written type of a value, or a built-in callee, says more than the
+/// call that the node is.
 fn absorb(old: &mut Expr, new: Expr) {
-    if matches!(new, Expr::Slice { .. } | Expr::Cast { .. }) {
+    if matches!(
+        new,
+        Expr::Slice { .. } | Expr::Cast { .. } | Expr::Builtin { .. }
+    ) {
         *old = new;
         return;
     }
@@ -575,6 +588,7 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
             enter: first(rule.enter),
             returns: first(rule.returns),
             bases: first(rule.base).into_iter().collect(),
+            merged_bases: rule.merged_bases,
             receiver: rule.receiver,
             packing: rule.packing,
             positional_only: rule.positional_only,

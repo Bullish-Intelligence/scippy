@@ -61,7 +61,9 @@ requirements = { list = "require", name = "name", version = "version" }
 # A member at the smallest depth of embedding wins, and two at one depth are ambiguous.
 class_order = "breadth"
 tuples = ["tuple"]
-ignore_bases = ["any", "comparable", "error"]
+# The built-in interfaces that a type can embed, with their methods. An embedded `error` hides a
+# method `Error` that lies deeper, and no other name.
+base_members = { any = [], comparable = [], error = ["Error"] }
 # A dot import brings the exported names only.
 capitalized_exports = true
 

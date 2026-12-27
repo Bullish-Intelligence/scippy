@@ -369,6 +369,7 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     a.receiver = a.receiver.or(b.receiver);
     a.packing = a.packing.or(b.packing);
     a.element = a.element.or(b.element);
+    a.merged_bases |= b.merged_bases;
     a.positional_only |= b.positional_only;
     a.is_async |= b.is_async;
     a.property |= b.property;

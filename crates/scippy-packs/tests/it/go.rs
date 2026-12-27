@@ -1,6 +1,7 @@
-//! The Go pack on a small module: every reference and its target, and the symbols.
+//! The Go pack on small modules: every reference and its target, and the symbols.
 //!
-//! The golden file lists one reference for each line. Set `UPDATE_GOLDEN=1` to rewrite it.
+//! `shapes` is ordinary code, and `traps` is rare code that can mislead a resolver. A golden
+//! file lists one reference for each line. Set `UPDATE_GOLDEN=1` to rewrite it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,13 +38,13 @@ fn files(pack: &Pack, dir: &Path, prefix: &str, out: &mut Vec<RawFile>) {
     }
 }
 
-/// `path:line:column text -> answer` for every reference.
-fn rows() -> String {
+/// `path:line:column text -> answer` for every reference of a fixture.
+fn rows(fixture: &str) -> String {
     let source = PackSource::read_dir(&folder("")).expect("the pack folder reads");
     let pack = Pack::load(&source, &scippy_packs::grammars()).expect("the pack loads");
     let pack = std::sync::Arc::new(pack);
     let mut raw = Vec::new();
-    files(&pack, &folder("fixtures/shapes"), "", &mut raw);
+    files(&pack, &folder("fixtures").join(fixture), "", &mut raw);
     let inventory = Inventory::new(pack, raw).expect("no path twice");
     let parsed = inventory.parse().expect("every file parses");
     let linked = LinkedFacts::link(parsed);
@@ -84,16 +85,25 @@ fn rows() -> String {
     rows
 }
 
-#[test]
-fn every_reference_of_the_fixture_has_its_target() {
-    let golden = folder("golden/shapes.txt");
-    let actual = rows();
+fn check(fixture: &str) {
+    let golden = folder("golden").join(format!("{fixture}.txt"));
+    let actual = rows(fixture);
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         fs::create_dir_all(golden.parent().unwrap()).unwrap();
         fs::write(&golden, &actual).unwrap();
     }
     let expected = fs::read_to_string(&golden).expect("a golden file");
     assert_eq!(actual, expected, "run with UPDATE_GOLDEN=1 to update");
+}
+
+#[test]
+fn every_reference_of_ordinary_code_has_its_target() {
+    check("shapes");
+}
+
+#[test]
+fn rare_code_gets_no_wrong_target() {
+    check("traps");
 }
 
 fn index() -> harness::Indexed {

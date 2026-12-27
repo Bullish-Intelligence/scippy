@@ -102,16 +102,17 @@ impl Resolver<'_> {
 
     /// A class of the ancestor can have a member of this name that the engine does not see.
     fn may_hide(&self, ancestor: &Ancestor, name: &str) -> bool {
-        match ancestor {
-            Ancestor::Outside(_) => true,
-            Ancestor::Class(_) | Ancestor::Choice(_) => {
-                !self.outer.unowned.is_empty()
-                    && ancestor.classes().iter().any(|class| {
-                        let unit = self.unit_of(class.file());
-                        self.outer.unowned.contains(&(unit, name.to_owned()))
-                    })
-            }
+        if let Ancestor::Outside(base) = ancestor {
+            return self.outside_can_declare(base, name);
         }
+        ancestor.classes().iter().any(|class| {
+            let outside = self.merged_classes(*class).1;
+            let unowned = !self.outer.unowned.is_empty() && {
+                let unit = self.unit_of(class.file());
+                self.outer.unowned.contains(&(unit, name.to_owned()))
+            };
+            unowned || outside.iter().any(|b| self.outside_can_declare(b, name))
+        })
     }
 
     pub fn is_callable(&self, id: DefId) -> bool {
@@ -252,36 +253,43 @@ impl Resolver<'_> {
         Lookup::NoOrder(competing)
     }
 
-    /// A base outside the project is known to add no members that matter.
-    pub(crate) fn adds_no_members(&self, text: &str) -> bool {
-        let last = text.rsplit('.').next().unwrap_or("");
-        self.pack.types.ignore_bases.iter().any(|b| b == last)
+    /// A base outside the project can declare the name, unless the pack lists its members and
+    /// the name is none of them.
+    fn outside_can_declare(&self, base: &str, name: &str) -> bool {
+        self.base_members(base)
+            .is_none_or(|known| known.iter().any(|m| m == name))
     }
 
-    /// The declarations of `name` in the body of the class, and those outside it that name the
-    /// class.
+    /// A base outside the project is known to add no members that matter.
+    pub(crate) fn adds_no_members(&self, base: &str) -> bool {
+        self.base_members(base).is_some_and(<[String]>::is_empty)
+    }
+
+    fn base_members(&self, base: &str) -> Option<&[String]> {
+        let last = base.rsplit('.').next().unwrap_or("");
+        self.pack.types.base_members.get(last).map(Vec::as_slice)
+    }
+
+    /// The declarations of `name` in the body of the class, or of a class whose members are its
+    /// own, and those outside the body that name the class. A type parameter is no member.
     fn own_members(&self, class: DefId, name: &str) -> Vec<DefId> {
-        let facts = self.facts(class.file());
-        let Some(scope) = self.member_scope(class) else {
-            return Vec::new();
-        };
-        facts
-            .defs_named(name)
-            .iter()
-            .filter(|l| {
+        let mut found = Vec::new();
+        for body in self.merged_classes(class).0 {
+            let facts = self.facts(body.file());
+            let Some(scope) = self.member_scope(body) else {
+                continue;
+            };
+            let declared = facts.defs_named(name).iter().filter(|l| {
                 let def = facts.def(**l);
-                def.scope == scope && !def.replaced && matches!(def.binding, Binding::Declared(_))
-            })
-            .map(|l| Self::id(class.file(), *l))
-            .chain(
-                self.outer
-                    .members
-                    .get(&class)
-                    .and_then(|members| members.get(name))
-                    .into_iter()
-                    .flatten()
-                    .copied(),
-            )
-            .collect()
+                def.scope == scope
+                    && !def.replaced
+                    && def.kind() != Some(DeclKind::TypeParameter)
+                    && matches!(def.binding, Binding::Declared(_))
+            });
+            found.extend(declared.map(|l| Self::id(body.file(), *l)));
+        }
+        let outer = self.outer.members.get(&class);
+        found.extend(outer.and_then(|m| m.get(name)).into_iter().flatten());
+        found
     }
 }

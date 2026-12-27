@@ -81,7 +81,7 @@ pub(crate) struct RawTypes {
     #[serde(default)]
     super_names: Vec<String>,
     #[serde(default)]
-    ignore_bases: Vec<String>,
+    base_members: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     class_wrappers: Vec<String>,
     #[serde(default)]
@@ -170,8 +170,9 @@ pub(crate) struct TypeTable {
     pub self_names: Vec<String>,
     /// The call that names the bases of the type that holds the code.
     pub super_names: Vec<String>,
-    /// Base names that add no members that matter.
-    pub ignore_bases: Vec<String>,
+    /// Base names outside the project whose members are known: they can declare no other name.
+    /// One with no members adds nothing.
+    pub base_members: BTreeMap<String, Vec<String>>,
     /// Written wrappers that pass their argument through, such as an optional type.
     pub wrappers: BTreeMap<String, Pick>,
     /// Built-in classes whose call gives what their argument is or does, not one of their
@@ -209,7 +210,7 @@ impl TryFrom<RawTypes> for TypeTable {
             constructor: raw.constructor,
             self_names: raw.self_names,
             super_names: raw.super_names,
-            ignore_bases: raw.ignore_bases,
+            base_members: raw.base_members,
             wrappers: picks(raw.wrappers).map_err(|e| bad(format!("types.wrappers {e}")))?,
             class_wrappers: raw.class_wrappers,
             wrapping_builtins: raw.wrapping_builtins,

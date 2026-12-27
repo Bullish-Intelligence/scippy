@@ -415,6 +415,11 @@ impl Query {
         self.inner.pattern_count()
     }
 
+    /// The byte of the query text where a pattern starts.
+    pub fn pattern_start(&self, pattern: usize) -> usize {
+        self.inner.start_byte_for_pattern(pattern)
+    }
+
     /// Every capture of the query with its name.
     pub fn slots(&self) -> Vec<(Slot, &str)> {
         self.inner
@@ -462,6 +467,11 @@ impl Query {
         let root = tree.0.root_node();
         let mut matches = cursor.matches(&self.inner, root, text.as_bytes());
         while let Some(found) = matches.next() {
+            // A wildcard must not take a comment, which can stand anywhere, for the node that
+            // the pattern means.
+            if found.captures().iter().any(|c| c.node.is_extra()) {
+                continue;
+            }
             let captures: Vec<(Slot, Span)> = found
                 .captures()
                 .iter()

@@ -74,18 +74,14 @@
   (#set! definition.also-reference "true")
   (#not-eq? @name "_"))
 
-; A defined type has the fields of the type that it is written as, and the methods of an
-; interface. It has not the methods of another type, which code that compiles never names.
-((type_spec name: (type_identifier) @name
-  type: [(type_identifier) (qualified_type) (generic_type)] @base) @definition.class
-  (#not-eq? @name "_"))
-
 ; Embedded types of structs and interfaces bring their members.
 ((type_spec name: (type_identifier) @name type: (struct_type (field_declaration_list
   (field_declaration !name type: [(type_identifier) (qualified_type) (generic_type)] @base)))) @definition.class
   (#not-eq? @name "_"))
+; An interface has the methods of the interfaces that it embeds as its own, at no depth below it.
 ((type_spec name: (type_identifier) @name type: (interface_type
-  (type_elem . [(type_identifier) (qualified_type) (generic_type)] @base .))) @definition.interface
+  (type_elem . [(type_identifier) (qualified_type) (generic_type) (interface_type)] @base .))) @definition.interface
+  (#set! definition.bases "merged")
   (#not-eq? @name "_"))
 
 ; Constants and variables. A name "_" declares nothing. The grammar gives only the first name of a
@@ -103,20 +99,35 @@
 ((receive_statement left: (expression_list (identifier) @name @definition.variable) ":=")
   (#set! definition.redeclares "true")
   (#not-eq? @name "_"))
-((type_switch_statement alias: (expression_list (identifier) @name @definition.variable))
+; The name of a type switch is new in each clause: the switched value can be an outer name of
+; the same text.
+((type_switch_statement
+  alias: (expression_list (identifier) @name @definition.variable)
+  value: (_) @visible.after)
   (#not-eq? @name "_"))
 
 ; A local variable or constant is bound only after its declaration: `x := x + 1` reads the
-; outer `x`.
-((statement_list (const_declaration
-  (const_spec (identifier) @name @definition.variable) @visible.after))
+; outer `x`, and so does the right side of `a, b := b, a`, also in the header of a statement.
+((short_var_declaration
+  left: (expression_list (identifier) @name @definition.variable)) @visible.after
   (#not-eq? @name "_"))
-((statement_list (short_var_declaration
-  left: (expression_list (identifier) @name @definition.variable)) @visible.after)
+((receive_statement
+  left: (expression_list (identifier) @name @definition.variable) ":=") @visible.after
   (#not-eq? @name "_"))
-((statement_list (var_declaration [
-  (var_spec name: (identifier) @name @definition.variable) @visible.after
-  (var_spec_list (var_spec name: (identifier) @name @definition.variable) @visible.after)]))
+((range_clause left: (expression_list (identifier) @name @definition.variable) ":=") @visible.after
+  (#not-eq? @name "_"))
+; A `var` or `const` at the top of a file is bound everywhere, so only those in a body count.
+([(statement_list (const_declaration
+    (const_spec (identifier) @name @definition.variable) @visible.after))
+  (labeled_statement (const_declaration
+    (const_spec (identifier) @name @definition.variable) @visible.after))]
+  (#not-eq? @name "_"))
+([(statement_list (var_declaration [
+    (var_spec name: (identifier) @name @definition.variable) @visible.after
+    (var_spec_list (var_spec name: (identifier) @name @definition.variable) @visible.after)]))
+  (labeled_statement (var_declaration [
+    (var_spec name: (identifier) @name @definition.variable) @visible.after
+    (var_spec_list (var_spec name: (identifier) @name @definition.variable) @visible.after)]))]
   (#not-eq? @name "_"))
 
 ; Parameters, receivers and named results.
@@ -197,6 +208,12 @@
 (type_instantiation_expression type: (type_identifier) @reference.any)
 (type_conversion_expression type: (generic_type
   type_arguments: (type_arguments (type_elem (type_identifier) @reference.any))))
+
+; The grammar reads each argument of `new` and `make` that is a lone name as a type. A function
+; of the project can have such a name, and then its arguments are values.
+((call_expression function: (identifier) @_function
+  arguments: (argument_list (type_identifier) @reference.any))
+  (#any-of? @_function "new" "make"))
 
 ; a.b and pkg.T
 (selector_expression

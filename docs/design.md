@@ -165,7 +165,8 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
   reference and no declaration.
 - Types and members: `@reference.object`, `@reference.member`, `@type`, `@value`, `@returns`,
   `@base`, `@literal` with the setting `literal.class`, `@narrow.*`, and `@expr.<part>`.
-- `@ignore` for what is no name.
+- `@ignore` for what is no name. A capture never takes a comment: a match that would take one is
+  no match, so a wildcard reaches the node that the pattern means.
 - Members outside a type body: `@member-of` in a definition pattern is the name of the type that
   the declaration is a member of, though it stands outside the body. The name is a reference too,
   and it is read as a written type, so an alias names its type. When that names no one type, the
@@ -175,7 +176,16 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
   where it is used. `@name` is the word that opens it. It is in no list and has no symbol of its
   own, and a written type at its place is the class itself.
 - A class with a written type, such as a name for a list of another type, is read as that type by
-  an index and a loop.
+  an index and a loop. It also has what the body of that type declares, and its bases, but not
+  what is declared outside that body.
+- `definition.bases "merged"`: the members of the bases are at the depth of the class itself, as
+  for an interface that embeds interfaces.
+- `@expr.builtin` in a `@expr.*` pattern names the called function. The pattern states the value
+  only when nothing but the built-ins binds the name. Otherwise the expression is a call of what
+  the name means.
+- `types.base_members`: by the name of a base outside the project, the members that it has. It can
+  declare no other name, so a lookup of another name goes on past it. A base with none is left
+  out of the class order.
 - `pack.skip_dirs` names folders, and `pack.skip_prefixes` the first characters of file and folder
   names, that are no part of the project for the pack.
 - `definition.also-reference "true"`: the name of the declaration is a reference too, read by the

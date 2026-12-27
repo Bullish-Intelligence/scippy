@@ -7,9 +7,10 @@
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use scippy_model::{FileFacts, Reference, Site, Snapshot, sha256_hex};
+use scippy_model::{FileFacts, Reference, Site, Snapshot};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 
 use crate::error::StoreError;
 use crate::identity::PreviousFiles;
@@ -154,14 +155,15 @@ impl<'a> Rows<'a> {
     }
 
     fn digest(&self) -> String {
-        let mut text = String::new();
+        // The rows go into the hash one by one: a joined text would be a second copy of them all.
+        let mut hash = Sha256::new();
         // A new line ends each row. JSON text holds none. A name starts each table.
         let mut table = |name: &str, rows: &mut dyn Iterator<Item = &String>| {
-            text.push_str(name);
-            text.push('\n');
+            hash.update(name);
+            hash.update("\n");
             for row in rows {
-                text.push_str(row);
-                text.push('\n');
+                hash.update(row);
+                hash.update("\n");
             }
         };
         for (name, value) in &self.parts {
@@ -171,7 +173,7 @@ impl<'a> Rows<'a> {
         table("entity", &mut self.entities.iter());
         table("outside", &mut self.outside.iter());
         table("edge", &mut self.edges.iter());
-        sha256_hex(text.as_bytes())
+        format!("{:x}", hash.finalize())
     }
 
     /// Replace the stored rows.

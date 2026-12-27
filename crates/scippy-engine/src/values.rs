@@ -73,6 +73,13 @@ impl Resolver<'_> {
                 self.member_ty(file, &object, &name)
             }
             Expr::Call { head } => self.call_ty(file, span, *head, Calling::Direct),
+            Expr::Builtin { name, value } => {
+                if self.names_builtin(file, *name) {
+                    self.ty_of_node(file, span, value)
+                } else {
+                    self.call_ty(file, span, *name, Calling::Direct)
+                }
+            }
             Expr::Await { head } => match self.facts(file).exprs.get(head) {
                 Some(Expr::Call { head: callee }) => {
                     self.call_ty(file, *head, *callee, Calling::Awaited)
@@ -87,6 +94,15 @@ impl Resolver<'_> {
             }
             Expr::Union(_) | Expr::Tuple(_) | Expr::Str { .. } => unknown(),
         }
+    }
+
+    /// Nothing but the built-ins binds the name at `span`.
+    fn names_builtin(&self, file: FileId, span: Span) -> bool {
+        let name = self.facts(file).name_at(span).unwrap_or_default();
+        matches!(
+            self.plain(file, name, span.start).outcome,
+            Outcome::Resolved(Target::Builtin(_))
+        )
     }
 
     /// The value of a conversion to `ty`. A grammar can read a call of a function with type
@@ -441,7 +457,7 @@ impl Resolver<'_> {
 
     /// What a class is declared as, when the code writes a type for it, such as a name for a list
     /// of another type. An index and a loop read an instance as a value of that type.
-    fn written_as(&self, class: DefId) -> Option<Ty> {
+    pub(crate) fn written_as(&self, class: DefId) -> Option<Ty> {
         let ty = self.def(class).written()?.ty?;
         Some(self.ty_of_annotation(class.file(), ty, None))
     }
