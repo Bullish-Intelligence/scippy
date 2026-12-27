@@ -15,12 +15,6 @@ fn the_owner_shaped_notes_fixture_is_indexed_to_a_golden_fact_set() {
         .index()
         .expect("notes fixture indexes");
     let snapshot = indexed.snapshot();
-    assert!(
-        !snapshot
-            .files
-            .iter()
-            .any(|f| f.path.as_str().ends_with("Secret.md"))
-    );
     let home = snapshot
         .files
         .iter()

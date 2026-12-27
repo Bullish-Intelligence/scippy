@@ -73,8 +73,8 @@ impl Router for ReadyPack<'_> {
     fn accepts(&self, path: &Path) -> bool {
         self.pack.accepts(path)
     }
-    fn hidden(&self, relative: &str) -> bool {
-        self.prepared.hides(relative)
+    fn hidden(&self, relative: &str, is_dir: bool) -> bool {
+        self.prepared.hides(relative, is_dir)
     }
 }
 

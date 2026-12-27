@@ -2,11 +2,14 @@
 //! links to notes or code. A hand-written producer extracts file facts because Markdown link spans
 //! are simpler to read reliably than grammar nodes.
 
+mod ignores;
 mod reference;
 mod tags;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+use ignore::gitignore::Gitignore;
 
 use scippy_core::{
     DeclKind, Descriptor, Identity, IdentityFamily, InputLimits, InputProblem, LanguagePack,
@@ -22,38 +25,8 @@ use reference::{Definitions, parse_reference};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NotesPack;
 
-#[derive(Default, Clone)]
-struct Ignores {
-    patterns: Vec<String>,
-}
-
-impl Ignores {
-    fn hidden(&self, path: &str) -> bool {
-        self.patterns.iter().any(|pattern| {
-            let pattern = pattern.trim();
-            if pattern.is_empty() || pattern.starts_with('#') || pattern.starts_with('!') {
-                return false;
-            }
-            let pattern = pattern.strip_prefix('/').unwrap_or(pattern);
-            if let Some(dir) = pattern.strip_suffix('/') {
-                return path.split('/').next() == Some(dir) || path.starts_with(&format!("{dir}/"));
-            }
-            if let Some(prefix) = pattern.strip_suffix('*') {
-                return path.starts_with(prefix)
-                    || path
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|n| n.starts_with(prefix));
-            }
-            path == pattern
-                || path.ends_with(&format!("/{pattern}"))
-                || path.rsplit('/').next() == Some(pattern)
-        })
-    }
-}
-
 struct PreparedNotes {
-    ignores: Ignores,
+    ignores: Gitignore,
 }
 
 impl LanguagePack for NotesPack {
@@ -70,14 +43,8 @@ impl LanguagePack for NotesPack {
         path.extension().is_some_and(|e| e == "md")
     }
     fn prepare(&self, root: &Path) -> Result<Box<dyn PreparedPack>, PrepareError> {
-        let mut patterns = Vec::new();
-        for name in [".gitignore", ".ignore", ".lociignore"] {
-            if let Ok(text) = std::fs::read_to_string(root.join(name)) {
-                patterns.extend(text.lines().map(str::to_owned));
-            }
-        }
         Ok(Box::new(PreparedNotes {
-            ignores: Ignores { patterns },
+            ignores: ignores::read(root)?,
         }))
     }
 }
@@ -177,8 +144,9 @@ impl PreparedPack for PreparedNotes {
             ..InputLimits::default()
         })
     }
-    fn hides(&self, path: &str) -> bool {
-        self.ignores.hidden(path)
+    fn hides(&self, path: &str, is_dir: bool) -> bool {
+        // The walk asks for each folder before its content, so the parents need no look.
+        self.ignores.matched(path, is_dir).is_ignore()
     }
     fn project_model(
         &self,

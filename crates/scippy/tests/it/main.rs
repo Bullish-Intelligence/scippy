@@ -2,6 +2,7 @@
 
 mod annotations;
 mod facade;
+mod ignored;
 mod mixed;
 mod notes_golden;
 mod rust_links;

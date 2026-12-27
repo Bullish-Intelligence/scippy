@@ -52,7 +52,7 @@ impl LanguagePack for DataPack {
 }
 
 impl PreparedPack for DataPack {
-    fn hides(&self, path: &str) -> bool {
+    fn hides(&self, path: &str, _: bool) -> bool {
         self.0.skips(path.rsplit('/').next().unwrap_or(path))
     }
 

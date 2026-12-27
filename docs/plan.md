@@ -526,13 +526,15 @@ format of each database and no code for an older one.
   parameter, and links and headings in code blocks counted.
 - Fixed: Markdown files used up the input limit of the code, and one that was not UTF-8 changed the exit
   code of a Python project from 0 to 3. `input_complete` stays false for it.
-- **Missing in Notes**: a configurable id key. Nested ignore files and `!` lines are not read. A link to
+- **Missing in Notes**: a configurable id key. Nested and global ignore files are not read. A link to
   a file or a folder that no pack indexes has the state `unindexed` and the reason `not-indexed`. A link
   with the state `missing` and the reason `outside-project` leaves the project: it has no state of its own.
 - Open: `check` looks again at the paths that links named, and searches no names. It does not see a `.md`
   file that appears for a link written without the extension (`--discover` lists it as new), or a file that
   appears in another folder for a wikilink by name. Tags differ by case, unlike in Obsidian.
 - The state `unindexed` depends on the files on the machine, also on git-ignored ones.
+- Open: an ignore pattern can hide other notes than in git when it has a class with a `\`, a `[:name:]` that
+  git does not know or a range that runs backwards, or a run of three or more stars.
 - Fixed: a Markdown file that is a symbolic link gave the exit code 3. Projects often link `CLAUDE.md` to
   `AGENTS.md`. `input_complete` stays false for it.
 - The stage `identities` of the Notes pack takes 16 s for 4,622 notes, more than any other stage of the

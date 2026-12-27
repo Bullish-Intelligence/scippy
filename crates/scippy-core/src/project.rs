@@ -14,8 +14,8 @@ pub(crate) trait Router {
     fn id(&self) -> &str;
     fn accepts(&self, path: &Path) -> bool;
     /// Say whether the pack hides a directory or a file from itself.
-    fn hidden(&self, relative: &str) -> bool {
-        let _ = relative;
+    fn hidden(&self, relative: &str, is_dir: bool) -> bool {
+        let _ = (relative, is_dir);
         false
     }
 }
@@ -220,7 +220,10 @@ impl Walk<'_> {
                 let relative = format!("{prefix}{n}");
                 hidden.extend(
                     (0..self.languages.len())
-                        .filter(|i| !hidden.contains(i) && self.languages[*i].hidden(&relative))
+                        .filter(|i| {
+                            !hidden.contains(i)
+                                && self.languages[*i].hidden(&relative, kind.is_dir())
+                        })
                         .collect::<Vec<_>>(),
                 );
                 if !hidden.is_empty() && hidden.len() == self.languages.len() {
@@ -505,7 +508,7 @@ mod tests {
         fn accepts(&self, path: &Path) -> bool {
             self.0.accepts(path)
         }
-        fn hidden(&self, relative: &str) -> bool {
+        fn hidden(&self, relative: &str, _: bool) -> bool {
             self.1.contains(&relative)
         }
     }

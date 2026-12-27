@@ -32,7 +32,10 @@ their members have no target. `packs/go/RESOLUTION.md` has the full list and the
 ## Notes
 
 The Notes pack is early. It reads every `.md` file and links headings, block anchors, wikilinks and
-Markdown links, also to code. It reads the ignore files of the project root for notes only.
+Markdown links, also to code. It reads `.gitignore`, `.ignore` and `.lociignore` of the project root,
+with the pattern rules of git, and in this order: the last line that matches wins. They hide notes
+only, never code. Ignore files in other folders and the global ones of git are not read. A pattern that is
+not valid matches nothing, as in git. A file of the three that exists and cannot be read fails the run.
 
 A Markdown link is a path, next to the note or from the project root. A wikilink also searches by the
 name and the aliases of a note. `Note.md#setup-1` names the second heading `Setup`, and

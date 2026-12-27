@@ -30,6 +30,7 @@ rust-version = "1.90"
 
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
 protobuf = "3"
 scip = "0.10.0"
 tempfile = "3"

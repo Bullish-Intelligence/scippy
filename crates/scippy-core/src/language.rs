@@ -45,9 +45,10 @@ pub trait LanguagePack: Send + Sync {
 /// see one configuration.
 pub trait PreparedPack: Send + Sync {
     /// Say whether the pack hides a file or a folder from the walk of the project. `path` is
-    /// relative to the project root. The rules of one pack hide nothing from the others.
-    fn hides(&self, path: &str) -> bool {
-        let _ = path;
+    /// relative to the project root. The rules of one pack hide nothing from the others. A
+    /// hidden folder hides all that is in it, and the walk asks no more about that.
+    fn hides(&self, path: &str, is_dir: bool) -> bool {
+        let _ = (path, is_dir);
         false
     }
     /// The input limits that suit the files of this pack. They apply where the user sets none,

@@ -53,6 +53,7 @@ This release reads no database of an older version. The next `scippy index` rebu
 
 ### Fixed
 
+- The ignore files of the project root hide notes by the pattern rules of git: `*.draft.md`, `out/*.md`, `**` and `!` lines work now, and `drafts/` counts at any depth. Before, some of these patterns hid nothing. Braces are plain characters, and a pattern that is not valid matches nothing. An ignore file that exists and cannot be read fails the run. `PreparedPack::hides` takes `is_dir`.
 - Python: after an `if` with an `else` whose blocks all bind a name, the earlier import or binding of the name is no longer a candidate. A parameter and an annotated binding stay.
 - Python: `:=` in a comprehension binds in the function or module around it.
 - Python: a module of the project in the nearest root above the importing file wins over a standard library module of the same name. A module that the interpreter has loaded at its start, such as `sys` and `os`, always wins.
