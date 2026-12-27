@@ -525,6 +525,8 @@ impl FileFacts {
         self.index_visible(&name);
     }
 
+    /// Index the lexical declarations of `name` by their visible ranges, for `defs_visible`. It
+    /// must run again when the declarations of the name change.
     pub(crate) fn index_visible(&mut self, name: &str) {
         let named = self.index.by_name.get(name).into_iter().flatten();
         let seen = named.filter_map(|id| match self.def(*id).reach {

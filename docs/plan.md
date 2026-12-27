@@ -546,11 +546,13 @@ format of each database and no code for an older one.
   four that changed were wrong before (`list.extend` reached `Span.extend` in `rich`).
 - Open: a class with several bases, of which one is a class that two branches declare, inherits nothing from
   that one. Each branch would give an order of its own.
-- Open: a use of a name can see all later bindings of that name in its scope, so its answer is a
-  set as large as their number. The time of many uses of one such name then grows with uses times
-  bindings. With 4,000 classes of one name, each with a use of a method, this is about 25 s. The most
-  bindings of one name in one scope found in five real projects (rich, scrapy, celery, mypy,
-  pydantic-ai) is 21, so it is left as it is.
+- Open: a use of a name reads each binding of that name that the code at its place can see, and its
+  answer can be all of them. The time of many such uses then grows with uses times bindings. With 4,000
+  classes of one name, each with a use of a method, this is about 25 s. With 8,000 times `x = 1` and `x` at
+  module level it is about 19 s (0.8.0: 39 s). The most bindings of one name in one scope found in five
+  real projects (rich, scrapy, celery, mypy, pydantic-ai) is 21, so it is left as it is.
+- Open: each `global` or `nonlocal` statement looks at every declaration of the file. 16,000 functions with `global x`
+  and `x = 1` take about 11 s, and 4,000 take 1.3 s, as with 0.8.0.
 - Open: a read of an attribute builds the list of all places that assign it, for each read. The time of a
   class with many methods that each assign and read one attribute then grows with the square of their
   number. With 16,000 such methods this is about 100 s, and 300 s with 0.8.0.

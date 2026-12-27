@@ -255,20 +255,21 @@ impl<'a> Resolver<'a> {
         def.scope == ScopeId::ROOT && !matches!(def.binding, Binding::Imported(_))
     }
 
-    /// The code at `pos`, in the scope `here`, sees the binding `def`.
+    /// The code at `pos`, in the scope `here`, sees the binding `def`. The caller gives only a
+    /// lexical binding whose visible range holds `pos`, as `defs_visible` does.
     fn sees(&self, facts: &FileFacts, def: &crate::facts::Def, here: ScopeId, pos: u32) -> bool {
         let Reach::Lexical {
-            visible,
             explicit,
             from,
             repeat,
+            ..
         } = def.reach
         else {
             return false;
         };
         let hidden = !explicit && facts.scope(def.scope).hide_from_children && def.scope != here;
         let replaced = def.hidden.iter().any(|h| h.holds(pos));
-        if !visible.holds(pos) || hidden || replaced || in_own_head(def, pos) {
+        if hidden || replaced || in_own_head(def, pos) {
             return false;
         }
         let owner = facts.scope(def.scope);

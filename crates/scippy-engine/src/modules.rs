@@ -339,11 +339,11 @@ impl Resolver<'_> {
         let facts = self.facts(file);
         let mut locals_hidden = false;
         let mut open_glob = false;
+        let visible_here = facts.defs_visible(name, at);
         for scope in facts.scope_chain(facts.scopes.span_at(at)) {
-            let mut seen: Vec<(u32, LocalDef)> = facts
-                .defs_visible(name, at)
-                .into_iter()
-                .filter_map(|id| {
+            let mut seen: Vec<(u32, LocalDef)> = visible_here
+                .iter()
+                .filter_map(|&id| {
                     let def = facts.def(id);
                     let Reach::Lexical { visible, .. } = def.reach else {
                         return None;

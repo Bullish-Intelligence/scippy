@@ -91,7 +91,8 @@ fn a_local_of_one_name_in_many_blocks_is_quick() {
     one_name_costs_what_many_names_cost("rust", "src/lib.rs", "", |i, end| {
         let body = each(|at| {
             let x = format!("x{}", end(at));
-            format!("    {{ let {x} = p; {x}; }}\n")
+            let uses = format!(" {x};").repeat(8);
+            format!("    {{ let {x} = p;{uses} }}\n")
         });
         format!("fn f{i}(p: u8) {{\n{body}}}\n")
     });
