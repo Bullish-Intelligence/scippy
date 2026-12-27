@@ -341,19 +341,18 @@ impl Resolver<'_> {
         let mut open_glob = false;
         for scope in facts.scope_chain(facts.scopes.span_at(at)) {
             let mut seen: Vec<(u32, LocalDef)> = facts
-                .defs_named(name)
-                .iter()
+                .defs_visible(name, at)
+                .into_iter()
                 .filter_map(|id| {
-                    let def = facts.def(*id);
+                    let def = facts.def(id);
                     let Reach::Lexical { visible, .. } = def.reach else {
                         return None;
                     };
                     let here = def.scope == scope
-                        && visible.holds(at)
                         && joins(namespace, def.namespace)
                         && !(def.decl().is_none() && skip == Some(def.extent))
                         && !(locals_hidden && def.is_local() && !def.is_type_parameter());
-                    here.then_some((visible.start, *id))
+                    here.then_some((visible.start, id))
                 })
                 .collect();
             // A later binding hides an earlier one of the same scope.

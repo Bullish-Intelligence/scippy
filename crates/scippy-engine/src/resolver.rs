@@ -204,9 +204,8 @@ impl<'a> Resolver<'a> {
             Reach::Member => (0, std::cmp::Reverse(0), 0),
         };
         let mut seen: Vec<LocalDef> = facts
-            .defs_named(name)
-            .iter()
-            .copied()
+            .defs_visible(name, pos)
+            .into_iter()
             .filter(|id| {
                 let def = facts.def(*id);
                 def.meets(namespace) && self.sees(facts, def, here, pos)

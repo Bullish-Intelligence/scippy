@@ -16,6 +16,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The setting `code.ignore_files` in `scippy.toml` lets the ignore files hide source code from every pack. It is off by default. An ignored folder is not walked. The patterns count also for files that git tracks.
 
+### Fixed
+
+- A file in which many scopes bind one name, such as 16,000 functions with a local `x`, no longer takes quadratic time.
+
 ## [0.8.0] - 2026-12-27
 
 This release reads no database of an older version. The next `scippy index` rebuilds an older facts database. An older identity store is refused and stays as it is: move the file away to start a new one, or keep it with the scippy that wrote it.

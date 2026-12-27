@@ -580,8 +580,6 @@ format of each database and no code for an older one.
   syntax error in the grammar (0.25.0), and the run ends with exit code 3.
 - Rust: the methods of `impl<T> S<T>` stand under `` `S<T>`# ``, and the type under `S#`. Proposal: use the
   type itself when the arguments are just the parameters of the `impl`. Not decided.
-- Speed: many functions with a local of one name in one file take quadratic time (16,000 functions: 84 s).
-  An index of the ranges for each name would fix it.
 - Memory: the rows of the store, the snapshot and the SCIP bytes are all held at the end of a run
   (prometheus: 573 MB). To write the rows while they are made would save about 100 MB.
 

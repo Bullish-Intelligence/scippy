@@ -14,7 +14,7 @@ use crate::facts::{
     LocalDef, Narrow, Reach, Ref, RefIndex, RefKind, Scope, ScopeId, Scopes, TYPES, TypeParam,
     VALUES, Written,
 };
-use crate::span::{Span, containing, disjoint};
+use crate::span::{Cover, Span, containing, disjoint};
 use crate::syntax::{DigestSpans, Tree};
 
 /// A branch of a statement that runs one of its branches at most.
@@ -227,7 +227,8 @@ fn assemble_parts(
             }
         }
     }
-    FileFacts {
+    let names: Vec<String> = index.by_name.keys().cloned().collect();
+    let mut facts = FileFacts {
         scopes,
         defs,
         refs,
@@ -244,7 +245,11 @@ fn assemble_parts(
         unit_name: drafts.unit_name.map(|s| (s, slice(text, s).to_owned())),
         syntax_error: tree.is_some_and(Tree::has_error),
         index,
+    };
+    for name in &names {
+        facts.index_visible(name);
     }
+    facts
 }
 
 impl FileFacts {
@@ -493,10 +498,14 @@ fn members_of_receivers(
     defs: &[Def],
     drafts: Vec<DefDraft>,
 ) -> Vec<Def> {
-    let mut by_name: HashMap<&str, Vec<&Def>> = HashMap::new();
+    let mut named: HashMap<&str, Vec<(Span, &Def)>> = HashMap::new();
     for def in defs {
-        by_name.entry(def.name.as_str()).or_default().push(def);
+        if let Reach::Lexical { visible, .. } = def.reach {
+            named.entry(&def.name).or_default().push((visible, def));
+        }
     }
+    let by_name: HashMap<&str, Cover<&Def>> =
+        named.into_iter().map(|(n, d)| (n, Cover::new(d))).collect();
     drafts
         .into_iter()
         .filter_map(|d| {
@@ -512,16 +521,13 @@ fn members_of_receivers(
 /// the end, as in `self = None`.
 fn receiver_class(
     scopes: &Scopes,
-    by_name: &HashMap<&str, Vec<&Def>>,
+    by_name: &HashMap<&str, Cover<&Def>>,
     name: &str,
     at: Span,
 ) -> Option<ScopeId> {
-    let seen = by_name.get(name)?.iter().filter_map(|d| match d.reach {
-        Reach::Lexical { visible, .. }
-            if visible.holds(at.start) && d.name_span.start <= at.start =>
-        {
-            Some((visible, *d))
-        }
+    let around = by_name.get(name)?.holding(at.start).into_iter();
+    let seen = around.filter_map(|d| match d.reach {
+        Reach::Lexical { visible, .. } if d.name_span.start <= at.start => Some((visible, d)),
         _ => None,
     });
     let (_, binding) = seen.max_by_key(|(visible, d)| {

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use scippy_model::DeclKind;
 
 use crate::capture::{Packing, Receiver};
-use crate::span::Span;
+use crate::span::{Cover, Span};
 use crate::syntax::BodyDigests;
 
 /// A scope of a file.
@@ -463,6 +463,8 @@ pub struct BaseSite {
 #[derive(Debug, Default)]
 pub struct Index {
     pub by_name: HashMap<String, Vec<LocalDef>>,
+    /// The lexical declarations of each name, by the code that can see them.
+    visible: HashMap<String, Cover<LocalDef>>,
     pub def_at: HashMap<Span, LocalDef>,
     /// The lexical declarations that are not imports, by the extent of the declaration.
     pub by_extent: HashMap<Span, LocalDef>,
@@ -513,8 +515,20 @@ impl FileFacts {
         if let Some(named) = self.index.by_name.get_mut(&old) {
             named.retain(|d| *d != id);
         }
-        let named = self.index.by_name.entry(name).or_default();
+        let named = self.index.by_name.entry(name.clone()).or_default();
         named.insert(named.partition_point(|d| *d < id), id);
+        self.index_visible(&old);
+        self.index_visible(&name);
+    }
+
+    pub(crate) fn index_visible(&mut self, name: &str) {
+        let named = self.index.by_name.get(name).into_iter().flatten();
+        let seen = named.filter_map(|id| match self.def(*id).reach {
+            Reach::Lexical { visible, .. } => Some((visible, *id)),
+            Reach::Member => None,
+        });
+        let cover = Cover::new(seen);
+        self.index.visible.insert(name.to_owned(), cover);
     }
 
     /// The code of the file has a syntax error, so the facts can miss names.
@@ -538,6 +552,12 @@ impl FileFacts {
 
     pub fn defs_named(&self, name: &str) -> &[LocalDef] {
         self.index.by_name.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The lexical declarations of `name` whose visible range holds `at`, in file order.
+    pub(crate) fn defs_visible(&self, name: &str, at: u32) -> Vec<LocalDef> {
+        let cover = self.index.visible.get(name);
+        cover.map_or_else(Vec::new, |c| c.holding(at))
     }
 
     pub fn ref_at(&self, span: Span) -> Option<RefIndex> {

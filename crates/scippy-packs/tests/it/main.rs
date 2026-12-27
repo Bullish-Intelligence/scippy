@@ -10,4 +10,5 @@ mod digests;
 mod go;
 mod python;
 mod rust_cycles;
+mod speed;
 mod symbols;
