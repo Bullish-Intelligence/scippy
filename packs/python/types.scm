@@ -50,6 +50,10 @@
 (class_definition name: (identifier) @name
   superclasses: (argument_list [(identifier) (attribute) (subscript)] @base)) @definition.class
 
+; A metaclass can build a constructor from the fields, as a decorator can.
+((class_definition superclasses: (argument_list (keyword_argument name: (identifier) @_key))) @built
+  (#eq? @_key "metaclass"))
+
 ; obj.x: T = v   and   obj.x = v, where obj is the receiver of a method.
 (assignment left: (attribute object: (identifier) @owner attribute: (identifier) @name @definition.field) type: (type (_) @type))
 (assignment left: (attribute object: (identifier) @owner attribute: (identifier) @name @definition.field) right: (_) @value)

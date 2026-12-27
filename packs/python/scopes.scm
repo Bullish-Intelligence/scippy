@@ -36,10 +36,14 @@
   name: (aliased_import name: (dotted_name) @import.item alias: (identifier) @import.name)) @import
 (import_from_statement module_name: (_) @import.module (wildcard_import) @import.glob) @import
 
-; An `if` with an `else` runs exactly one of its blocks.
-((if_statement consequence: (block) @choice.branch alternative: (else_clause)) @choice)
-((if_statement alternative: (elif_clause consequence: (block) @choice.branch) alternative: (else_clause)) @choice)
-((if_statement alternative: (else_clause body: (block) @choice.branch)) @choice)
+; An `if` runs one of its blocks, and an `else` runs when no other one does.
+(if_statement consequence: (block) @choice.branch) @choice
+(if_statement alternative: (elif_clause consequence: (block) @choice.branch)) @choice
+(if_statement alternative: (else_clause body: (block) @choice.default)) @choice
+
+; A class statement always binds its name. A class before it with the same name is gone. For a
+; function this is not worth a rule: two functions of one name in one block have one symbol.
+(class_definition) @rebinds
 
 ; Code that can bind nothing: code that the program can skip, and a bare annotation. A span here
 ; is never the whole of a block that is a branch above, so take the part of an expression that can

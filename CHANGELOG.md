@@ -40,8 +40,8 @@ This release reads no database of an older version. The next `scippy index` rebu
 
 - Python: after an `if` with an `else` whose blocks all bind a name, the earlier import or binding of the name is no longer a candidate. A parameter and an annotated binding stay.
 - Python: `:=` in a comprehension binds in the function or module around it.
-- Python: a module of the project that lies in a root above the importing file wins over a standard library module of the same name, also over the `typing` stubs.
-- Python: a class that a scope declares several times (two branches, `class A(A)`) is one class, and its subclasses inherit its members.
+- Python: a module of the project in the nearest root above the importing file wins over a standard library module of the same name. A module that the interpreter has loaded at its start, such as `sys` and `os`, always wins.
+- Python: a subclass of a class that two branches declare inherits the members of each of the two. A later class statement replaces an earlier binding of its name, so `class A(A)` extends the earlier class and code below it sees the new one.
 - Python: a keyword argument in a call of a model class, a `TypedDict` or a generic class such as `Item[int](value=1)` names the field.
 - Python: a member of a builtin value or class, such as `text.join` or `str.join`, has the builtin symbol. Literals, comprehensions and annotations give the builtin class. Before, `spans.extend` on a list could reach a method `extend` of the project.
 - Python: `super()` in a static method without a parameter names the member of each base class.

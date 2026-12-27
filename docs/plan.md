@@ -543,9 +543,10 @@ format of each database and no code for an older one.
 - Fixed: the eight cases where the Python engine gave less than the Stack Graphs engine. No test is left in
   a module `open`. In five projects about 7,600 references more have a target, none lost its target, and the
   four that changed were wrong before (`list.extend` reached `Span.extend` in `rich`).
-- Open: a name that an import binds and a `class` of the same name then rebinds is still ambiguous, so a
-  subclass inherits nothing. Branch declarations of a class with different bases give subclasses the bases of
-  the first one only.
+- Open: a class with several bases, of which one is a class that two branches declare, inherits nothing from
+  that one. Each branch would give an order of its own.
+- Open: the time grows with the square of the number of bindings of one name in a scope: 4,000 class
+  statements with one name take more than 100 s, as before.
 - Open: a union is that of the declared type. It does not follow every `isinstance` or `match`, so it can
   name a class that cannot occur at the place.
 - Open: the parameters of `__new__`, an alias written `X: TypeAlias = …`, a call of an alias of a generic

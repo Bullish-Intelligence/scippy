@@ -15,6 +15,7 @@ queries = ["declarations.scm", "match.scm", "scopes.scm", "types.scm"]
 # base derives from `object`.
 [names]
 root_class = "object"
+class_file = "data/builtins.py"
 
 # Names that need no declaration, by what they are. The kinds are those of the builtins stub of
 # the Stack Graphs Python crate, with every name of the stub. `True`, `False`, and `None` are
@@ -65,8 +66,9 @@ leaf = "identifier"
 #
 # A module path is looked up by the steps below, in order. The first step that decides wins.
 #   external       the first segment is a standard library module: it lies outside the project,
-#                  unless a root above the file holds a module with that name. Python finds the
-#                  module of the project there before the one of the library.
+#                  unless the nearest root above the file holds a module with that name. Python
+#                  finds the module of the project there before the one of the library, but not for
+#                  a module in `loaded`.
 #   roots          the search roots, as `roots.rs` orders them: the roots above the file first
 #                  (the nearest first), then the others.
 #   package-parent the nearest directory above the file that has no `__init__.py`, as for a
@@ -83,6 +85,13 @@ steps = ["external", "roots", "package-parent"]
 # Roots that need no declaration, relative to the project and to each folder with a manifest.
 # A root that holds no file is dropped.
 implicit_roots = ["", "src"]
+# Modules that are built into the interpreter or that its start has loaded. An import gives them,
+# whatever the project holds.
+loaded = [
+    "abc", "atexit", "builtins", "codecs", "encodings", "errno", "faulthandler", "gc", "genericpath",
+    "io", "itertools", "marshal", "os", "posix", "posixpath", "pwd", "site",
+    "stat", "sys", "time", "zipimport",
+]
 external = [
     "__future__", "abc", "aifc", "argparse", "array", "ast", "asynchat", "asyncio", "asyncore",
     "atexit", "audioop", "base64", "bdb", "binascii", "binhex", "bisect", "builtins", "bz2",

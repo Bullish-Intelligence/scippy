@@ -18,6 +18,9 @@ use crate::typing::Atom;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ancestor {
     Class(DefId),
+    /// One of these classes, such as a class that two branches declare. Only a class with one base
+    /// has one, as the last in its order.
+    Choice(Vec<DefId>),
     /// A base that the code names and the project does not declare, by the text of its name.
     Outside(String),
 }
@@ -69,13 +72,22 @@ impl Resolver<'_> {
 
     /// The C3 merge of the orders of the bases and the list of the bases.
     fn merge(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
-        let bases = self.bases_of(class)?;
+        let mut bases = self.bases_of(class)?;
         let mut lists: Vec<Vec<Ancestor>> = Vec::new();
         for base in &bases {
             lists.push(match base {
                 Ancestor::Class(c) => self.class_order(*c)?.to_vec(),
-                Ancestor::Outside(_) => vec![base.clone()],
+                Ancestor::Choice(_) | Ancestor::Outside(_) => vec![base.clone()],
             });
+        }
+        // Beside other bases, each class of a choice gives an order of its own. The engine follows
+        // none of them.
+        if bases.len() > 1 {
+            for ancestor in lists.iter_mut().flatten().chain(&mut bases) {
+                if let Ancestor::Choice(all) = ancestor {
+                    *ancestor = Ancestor::Outside(self.def(all[0]).name.clone());
+                }
+            }
         }
         lists.push(bases);
         let mut out = vec![Ancestor::Class(class)];
@@ -113,58 +125,25 @@ impl Resolver<'_> {
             return Ok(());
         }
         out.push(node.clone());
-        if let Ancestor::Class(class) = node {
-            for base in self.bases_of(class)? {
-                self.walk(base, out)?;
+        match node {
+            Ancestor::Class(class) => {
+                for base in self.bases_of(class)? {
+                    self.walk(base, out)?;
+                }
             }
+            Ancestor::Choice(all) => {
+                for class in all {
+                    self.walk(Ancestor::Class(class), out)?;
+                }
+            }
+            Ancestor::Outside(_) => {}
         }
         Ok(())
     }
 
-    /// The bases of one declaration of a class, in order. A base that names the class itself
-    /// stands for the earlier declaration: its bases take the place of the name. A base that adds
-    /// no members, such as `Generic[T]`, is out: its place never matters.
+    /// The bases that the header of a class names, in order. A base that adds no members, such as
+    /// `Generic[T]`, is out: its place never matters.
     pub(crate) fn bases_of(&self, class: DefId) -> Result<Vec<Ancestor>, Failure> {
-        let mut out: Vec<Ancestor> = Vec::new();
-        for (base, name) in self.written_bases(class)? {
-            let found = match base {
-                Some(base) if self.class_declarations(class).contains(&base) => {
-                    match self.earlier_declaration(class) {
-                        Some(earlier) => self.bases_of(earlier)?,
-                        None => vec![Ancestor::Outside(name)],
-                    }
-                }
-                Some(base) => vec![Ancestor::Class(self.class_of_name(base))],
-                None if self.adds_no_members(&name) => Vec::new(),
-                None => vec![Ancestor::Outside(name)],
-            };
-            for one in found {
-                if !out.contains(&one) {
-                    out.push(one);
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    /// The earlier declaration that a declaration of a class extends, as `class A(A)` does.
-    pub(crate) fn extended(&self, class: DefId) -> Result<Option<DefId>, Failure> {
-        let all = self.class_declarations(class);
-        let own = self
-            .written_bases(class)?
-            .iter()
-            .any(|(base, _)| base.is_some_and(|b| all.contains(&b)));
-        Ok(self.earlier_declaration(class).filter(|_| own))
-    }
-
-    fn earlier_declaration(&self, class: DefId) -> Option<DefId> {
-        let all = self.class_declarations(class);
-        all.into_iter().take_while(|d| *d != class).last()
-    }
-
-    /// The bases that the header of a class names: the class of the project, when the name
-    /// stands for one, and the last name of the text.
-    fn written_bases(&self, class: DefId) -> Result<Vec<(Option<DefId>, String)>, Failure> {
         if self.limit_hit() {
             return Err(Failure::TooDeep);
         }
@@ -174,36 +153,73 @@ impl Resolver<'_> {
             .written()
             .map(|w| w.bases.clone())
             .unwrap_or_default();
-        bases
-            .into_iter()
-            .map(|base| {
-                let head = self.base_head(file, base);
-                let ty = self.ty_of_expr(file, head);
-                if self.limit_hit() || ty.contains(&Atom::TooDeep) {
-                    return Err(Failure::TooDeep);
+        let mut out: Vec<Ancestor> = Vec::new();
+        for base in bases {
+            let head = self.base_head(file, base);
+            let ty = self.ty_of_expr(file, head);
+            if self.limit_hit() || ty.contains(&Atom::TooDeep) {
+                return Err(Failure::TooDeep);
+            }
+            let classes: Option<Vec<DefId>> = ty
+                .iter()
+                .map(|atom| match atom {
+                    Atom::Class(c) => Some(*c),
+                    _ => None,
+                })
+                .collect();
+            let found = match classes.unwrap_or_default().as_slice() {
+                [] => {
+                    let name = self.last_name(file, head);
+                    if self.adds_no_members(&name) {
+                        continue;
+                    }
+                    Ancestor::Outside(name)
                 }
-                Ok((self.one_class(&ty), self.last_name(file, head)))
-            })
-            .collect()
+                [one] => Ancestor::Class(*one),
+                several => self.choice(class, several),
+            };
+            if !out.contains(&found) {
+                out.push(found);
+            }
+        }
+        Ok(out)
     }
 
-    /// The class that every part of a type is: several declarations of one class are one.
-    fn one_class(&self, ty: &[Atom]) -> Option<DefId> {
-        let Some(Atom::Class(first)) = ty.first() else {
-            return None;
+    /// The base that can be each of several classes. The header runs before the declarations
+    /// that follow it in its scope, so those are none of them.
+    fn choice(&self, class: DefId, several: &[DefId]) -> Ancestor {
+        let own = self.def(class);
+        let before = |c: &&DefId| {
+            let def = self.def(**c);
+            c.file() != class.file()
+                || def.scope != own.scope
+                || def.name_span.start < own.name_span.start
         };
-        let all = self.class_declarations(*first);
-        ty.iter()
-            .all(|a| matches!(a, Atom::Class(c) if all.contains(c)))
-            .then_some(*first)
+        match several.iter().filter(before).copied().collect::<Vec<_>>() {
+            one if one.len() == 1 => Ancestor::Class(one[0]),
+            none if none.is_empty() => Ancestor::Choice(several.to_vec()),
+            all => Ancestor::Choice(all),
+        }
     }
 
-    /// The order holds the class, by any of its declarations.
-    pub(crate) fn holds_class(&self, order: &[Ancestor], class: DefId) -> bool {
-        let all = self.class_declarations(class);
-        order
-            .iter()
-            .any(|a| matches!(a, Ancestor::Class(c) if all.contains(c)))
+    /// The class and every class of the project that it derives from, by each way that a choice
+    /// leaves open.
+    pub(crate) fn lineage(&self, class: DefId) -> Result<Vec<DefId>, Failure> {
+        let mut out = Vec::new();
+        let mut todo = vec![class];
+        while let Some(next) = todo.pop() {
+            if out.contains(&next) {
+                continue;
+            }
+            for ancestor in self.class_order(next)?.iter() {
+                match ancestor {
+                    Ancestor::Class(c) if !out.contains(c) => out.push(*c),
+                    Ancestor::Choice(all) => todo.extend(all),
+                    Ancestor::Class(_) | Ancestor::Outside(_) => {}
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// `Base[int]` names the class `Base`.

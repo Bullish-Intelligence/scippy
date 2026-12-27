@@ -106,6 +106,8 @@ enum Capture {
     Loop,
     Choice,
     ChoiceBranch,
+    ChoiceDefault,
+    Rebinds,
     Maybe,
     Deferred,
     Literal,
@@ -114,6 +116,7 @@ enum Capture {
     Embedded,
     Dotted,
     DottedSegment,
+    Built,
     Decorated,
     DecoratedDefinition,
     ExportSource,
@@ -166,7 +169,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 73] = [
+const FIXED: [(&str, Capture); 76] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -201,6 +204,8 @@ const FIXED: [(&str, Capture); 73] = [
     ("loop", Capture::Loop),
     ("choice", Capture::Choice),
     ("choice.branch", Capture::ChoiceBranch),
+    ("choice.default", Capture::ChoiceDefault),
+    ("rebinds", Capture::Rebinds),
     ("maybe", Capture::Maybe),
     ("deferred", Capture::Deferred),
     ("literal", Capture::Literal),
@@ -209,6 +214,7 @@ const FIXED: [(&str, Capture); 73] = [
     ("embedded", Capture::Embedded),
     ("dotted", Capture::Dotted),
     ("dotted.segment", Capture::DottedSegment),
+    ("built", Capture::Built),
     ("decorated", Capture::Decorated),
     ("decorated.definition", Capture::DecoratedDefinition),
     ("exports.source", Capture::ExportSource),
@@ -320,9 +326,18 @@ pub(crate) enum Rule {
     NoDefinition(Slot),
     /// A loop: its code can run again, so a name that the loop binds is visible from all of it.
     Loop(Slot),
-    /// A branch of a statement that runs exactly one of its branches. A name that every branch
-    /// binds hides, after the statement, the bindings before it.
-    Choice { whole: Slot, branch: Slot },
+    /// A branch of a statement that runs one of its branches at most. The default branch runs when
+    /// no other one does. A name that every branch of a statement with a default binds hides, after
+    /// the statement, the bindings before it.
+    Choice {
+        whole: Slot,
+        branch: Slot,
+        default: bool,
+    },
+    /// A declaration that always binds its name: it hides, after itself, the bindings before it.
+    Rebinds(Slot),
+    /// A declaration that something in its head builds, such as a metaclass.
+    Built(Slot),
     /// Code that can bind nothing: it can be skipped, as a block can, or it only names what it
     /// declares.
     Maybe(Slot),
@@ -795,7 +810,15 @@ impl<'q> Shape<'q> {
             Anchor::Choice => Rule::Choice {
                 whole: self.required(C::Choice)?,
                 branch: self.required(C::ChoiceBranch)?,
+                default: false,
             },
+            Anchor::ChoiceDefault => Rule::Choice {
+                whole: self.required(C::Choice)?,
+                branch: self.required(C::ChoiceDefault)?,
+                default: true,
+            },
+            Anchor::Rebinds => Rule::Rebinds(self.required(C::Rebinds)?),
+            Anchor::Built => Rule::Built(self.required(C::Built)?),
             Anchor::Maybe => Rule::Maybe(self.required(C::Maybe)?),
             Anchor::Literal => Rule::Literal {
                 whole: self.required(C::Literal)?,
@@ -996,6 +1019,9 @@ enum Anchor {
     NoDefinition,
     Loop,
     Choice,
+    ChoiceDefault,
+    Rebinds,
+    Built,
     Maybe,
     Deferred,
     Literal,
@@ -1032,6 +1058,9 @@ impl Anchor {
             Capture::NoDefinition => Self::NoDefinition,
             Capture::Loop => Self::Loop,
             Capture::ChoiceBranch => Self::Choice,
+            Capture::ChoiceDefault => Self::ChoiceDefault,
+            Capture::Rebinds => Self::Rebinds,
+            Capture::Built => Self::Built,
             Capture::Maybe => Self::Maybe,
             Capture::Deferred => Self::Deferred,
             Capture::Literal => Self::Literal,

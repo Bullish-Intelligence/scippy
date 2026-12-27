@@ -45,7 +45,7 @@ pub struct PackSource {
 }
 
 impl PackSource {
-    /// Read `pack.toml`, every `.scm` file of a folder, and `data/builtins.py` when it is there.
+    /// Read `pack.toml`, every `.scm` file of a folder, and the file that `names.class_file` names.
     pub fn read_dir(dir: &Path) -> std::io::Result<Self> {
         let table = std::fs::read_to_string(dir.join("pack.toml"))?;
         let mut queries = Vec::new();
@@ -58,10 +58,12 @@ impl PackSource {
             }
         }
         queries.sort();
-        let builtins = dir.join("data/builtins.py");
-        let builtin_classes = builtins
-            .try_exists()?
-            .then(|| std::fs::read_to_string(&builtins))
+        // A table that does not parse is an error of `Pack::load`.
+        let class_file = toml::from_str::<toml::Table>(&table)
+            .ok()
+            .and_then(|t| Some(t.get("names")?.get("class_file")?.as_str()?.to_owned()));
+        let builtin_classes = class_file
+            .map(|file| std::fs::read_to_string(dir.join(file)))
             .transpose()?;
         Ok(Self {
             table,
@@ -188,6 +190,9 @@ struct RawNames {
     builtins: RawBuiltins,
     /// The built-in class that a class with no written base derives from.
     root_class: Option<String>,
+    /// The file that declares the built-in classes, for [`PackSource::read_dir`].
+    #[serde(rename = "class_file")]
+    _class_file: Option<String>,
 }
 
 /// The names that need no declaration, by what they are.

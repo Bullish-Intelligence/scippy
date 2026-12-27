@@ -401,6 +401,8 @@ pub(crate) struct RawPaths {
     #[serde(default)]
     external: Vec<String>,
     #[serde(default)]
+    loaded: Vec<String>,
+    #[serde(default)]
     implicit_roots: Vec<String>,
     #[serde(default)]
     manifests: Vec<RawManifest>,
@@ -469,6 +471,9 @@ pub(crate) struct PathTable {
     pub steps: Vec<Step>,
     /// Names that lie outside the project.
     pub external: HashSet<String>,
+    /// The external names that the runtime has loaded before the code of the project runs. No file
+    /// of the project takes their place.
+    pub loaded: HashSet<String>,
     /// Roots that need no declaration, relative to the project and to each manifest.
     pub implicit_roots: Vec<String>,
     pub manifests: Vec<ManifestSpec>,
@@ -517,6 +522,7 @@ impl TryFrom<RawPaths> for PathTable {
             package_file: raw.package_file,
             steps: raw.steps,
             external: raw.external.into_iter().collect(),
+            loaded: raw.loaded.into_iter().collect(),
             implicit_roots: raw.implicit_roots,
             manifests,
         })

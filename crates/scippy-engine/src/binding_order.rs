@@ -5,15 +5,17 @@
 //! bindings in it visible from all of it, because the next round runs them before the code above.
 //!
 //! The one rule about control flow is for a statement that runs exactly one of its branches, such
-//! as an `if` with an `else`. When every branch binds a name, the earlier bindings of the name are
-//! gone for the code that follows the statement in the same block. A parameter and a binding with
-//! a written type stay: they describe the name in all of the scope.
+//! as an `if` with an `else`, or a statement that always binds a name anew. When every branch binds
+//! a name, the earlier bindings of the name are gone for the code that follows the statement in the
+//! same block. A parameter and a binding with a written type stay: they describe the name in all
+//! of the scope.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
+use crate::assemble::Branch;
 use crate::facts::{Def, Reach, ScopeId, Scopes};
 use crate::span::{Span, containing, disjoint};
 
@@ -55,27 +57,50 @@ pub(crate) fn order_bindings(scopes: &Scopes, defs: &mut [Def], loops: &[Span]) 
     }
 }
 
+/// The code that no longer sees the bindings before a statement.
+#[derive(Clone, Copy)]
+struct Hidden {
+    /// The start of the statement.
+    from: u32,
+    code: Span,
+    /// The code is all that follows the statement in the scope.
+    whole_scope: bool,
+}
+
 /// Hide each binding from the code that follows a statement which binds its name anew on every
-/// path. `branches` pairs each such statement with one of its branches. `maybe` holds the code
-/// that can bind nothing, the branches among it: a binding that lies in such code within a branch
-/// does not count.
+/// path. `rebinds` holds the declarations that always do. `maybe` holds the code that can bind
+/// nothing, the branches among it: a binding that lies in such code within a branch does not count.
 pub(crate) fn hide_replaced(
     scopes: &Scopes,
     defs: &mut [Def],
-    branches: &[(Span, Span)],
+    branches: &[Branch],
+    rebinds: &[Span],
     maybe: &[Span],
 ) {
-    let mut statements: BTreeMap<(u32, Span), Vec<Span>> = BTreeMap::new();
-    for (whole, branch) in branches {
-        statements
-            .entry((whole.len(), *whole))
-            .or_default()
-            .push(*branch);
-    }
-    if statements.is_empty() {
-        return;
+    let mut statements: BTreeMap<(u32, Span), (Vec<Span>, bool)> = BTreeMap::new();
+    for branch in branches {
+        let statement = statements
+            .entry((branch.statement.len(), branch.statement))
+            .or_default();
+        statement.0.push(branch.span);
+        statement.1 |= branch.default;
     }
     let maybe = Nest::new(maybe);
+    // What a statement in the block hides in a scope.
+    let hidden = |scope: ScopeId, statement: Span, block: Option<Span>| {
+        let visible = scopes.get(scope).visible();
+        let inner = block.filter(|b| visible.contains(*b) && *b != visible);
+        Hidden {
+            from: statement.start,
+            code: Span {
+                start: statement.end,
+                end: inner.map_or(visible.end, |b| b.end),
+            },
+            whole_scope: inner.is_none(),
+        }
+    };
+    let rebinds: HashSet<Span> = rebinds.iter().copied().collect();
+    let mut replaced: HashMap<(ScopeId, String), Vec<Hidden>> = HashMap::new();
     // The names that the code of each block surely binds.
     let mut bound: HashMap<Option<Span>, HashSet<(ScopeId, String)>> = HashMap::new();
     for def in defs.iter() {
@@ -83,16 +108,20 @@ pub(crate) fn hide_replaced(
             explicit: false, ..
         } = def.reach
         {
-            bound
-                .entry(maybe.innermost(def.name_span))
-                .or_default()
-                .insert((def.scope, def.name.clone()));
+            let name = (def.scope, def.name.clone());
+            let block = maybe.innermost(def.name_span);
+            if rebinds.contains(&def.extent) {
+                let all = replaced.entry(name.clone()).or_default();
+                all.push(hidden(def.scope, def.extent, block));
+            }
+            bound.entry(block).or_default().insert(name);
         }
     }
-    // For each replaced name, where the statement starts and the code that no longer sees the
-    // bindings before it. Inner statements come first, so an outer one knows what they bind.
-    let mut replaced: HashMap<(ScopeId, String), Vec<(u32, Span)>> = HashMap::new();
-    for ((_, whole), branches) in statements {
+    // Inner statements come first, so an outer one knows what they bind.
+    for ((_, whole), (branches, default)) in statements {
+        if !default {
+            continue;
+        }
         let scope = scopes.at(whole.start);
         let mut names = bound.get(&Some(branches[0])).cloned().unwrap_or_default();
         names.retain(|name| {
@@ -102,31 +131,32 @@ pub(crate) fn hide_replaced(
                     .all(|b| bound.get(&Some(*b)).is_some_and(|n| n.contains(name)))
         });
         let block = maybe.innermost(whole);
-        let visible = scopes.get(scope).visible();
-        let end = block
-            .filter(|b| visible.contains(*b))
-            .map_or(visible.end, |b| b.end);
+        let after = hidden(scope, whole, block);
         for name in &names {
-            replaced.entry(name.clone()).or_default().push((
-                whole.start,
-                Span {
-                    start: whole.end,
-                    end,
-                },
-            ));
+            replaced.entry(name.clone()).or_default().push(after);
         }
         bound.entry(block).or_default().extend(names);
     }
+    for all in replaced.values_mut() {
+        all.sort_by_key(|h| h.from);
+    }
     for def in defs.iter_mut() {
-        if let Some(statements) = replaced.get(&(def.scope, def.name.clone())) {
-            // A parameter and a written type speak for the name in all of the scope.
-            if def.kind() == Some(DeclKind::Parameter)
-                || def.written().is_some_and(|w| w.ty.is_some())
-            {
-                continue;
+        let Some(all) = replaced.get(&(def.scope, def.name.clone())) else {
+            continue;
+        };
+        // A parameter and a written type speak for the name in all of the scope.
+        if def.kind() == Some(DeclKind::Parameter) || def.written().is_some_and(|w| w.ty.is_some())
+        {
+            continue;
+        }
+        let after = all.partition_point(|h| h.from <= def.name_span.start);
+        for hidden in &all[after..] {
+            def.hidden.push(hidden.code);
+            // The code of every later statement lies in this one.
+            if hidden.whole_scope {
+                def.replaced = true;
+                break;
             }
-            let before = statements.iter().filter(|s| def.name_span.start < s.0);
-            def.hidden = before.map(|s| s.1).collect();
         }
     }
 }

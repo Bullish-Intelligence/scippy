@@ -404,12 +404,12 @@ impl Resolver<'_> {
             .filter_map(|s| self.def(*s).written())
             .flat_map(|w| w.bounds.iter().copied())
             .collect();
-        let Ok(order) = self.class_order(*class) else {
+        let Ok(lineage) = self.lineage(*class) else {
             return false;
         };
         self.bound_ty(entity.sites()[0].file(), &bounds)
             .iter()
-            .any(|a| matches!(a, Atom::Inst(c, _) if self.holds_class(&order, *c)))
+            .any(|a| matches!(a, Atom::Inst(c, _) if lineage.contains(c)))
     }
 
     /// The annotation names a type variable that a call or an instance fixes later: the bound is

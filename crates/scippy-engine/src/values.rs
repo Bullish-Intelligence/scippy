@@ -128,11 +128,11 @@ impl Resolver<'_> {
             let (Atom::Inst(class, _) | Atom::Class(class)) = d else {
                 return false;
             };
-            let Ok(order) = self.class_order(*class) else {
+            let Ok(lineage) = self.lineage(*class) else {
                 return false;
             };
             tested.iter().any(|t| match t {
-                Atom::Inst(c, _) | Atom::Class(c) => self.holds_class(&order, *c),
+                Atom::Inst(c, _) | Atom::Class(c) => lineage.contains(c),
                 _ => false,
             })
         };
@@ -214,6 +214,10 @@ impl Resolver<'_> {
         for base in bases {
             match base {
                 Ancestor::Class(c) => extend_unique(&mut out, [Atom::Inst(c, Vec::new())]),
+                Ancestor::Choice(all) => {
+                    let each = all.into_iter().map(|c| Atom::Inst(c, Vec::new()));
+                    extend_unique(&mut out, each);
+                }
                 Ancestor::Outside(text) if !self.adds_no_members(&text) => {
                     extend_unique(&mut out, [Atom::Unknown]);
                 }

@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use scippy_model::DeclKind;
 
-use crate::assemble::{DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft, VisibleRange};
+use crate::assemble::{
+    Branch, DefDraft, Drafts, ExportDraft, ImportDraft, ScopeDraft, VisibleRange,
+};
 use crate::capture::{
     BindsRule, DefinitionRule, ExprRule, MemberRule, RangeRule, Rule, ScopedRule,
 };
@@ -139,9 +141,17 @@ impl<'a> Collector<'a> {
             Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
             Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
             Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
-            Rule::Choice { whole, branch } => {
-                self.drafts.branches.push((m.one(*whole), m.one(*branch)))
-            }
+            Rule::Choice {
+                whole,
+                branch,
+                default,
+            } => self.drafts.branches.push(Branch {
+                statement: m.one(*whole),
+                span: m.one(*branch),
+                default: *default,
+            }),
+            Rule::Rebinds(slot) => self.drafts.rebinds.push(m.one(*slot)),
+            Rule::Built(slot) => self.drafts.built.push(m.one(*slot)),
             Rule::Maybe(slot) => self.drafts.maybe.push(m.one(*slot)),
             Rule::Binds(r) => self.binds(r, m, text),
             Rule::NoReceiver(slot) => self.drafts.not_receivers.push(m.one(*slot)),

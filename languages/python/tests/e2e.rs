@@ -2312,7 +2312,7 @@ fn a_later_declaration_gives_the_bases_when_the_first_has_none() {
 
 #[test]
 fn a_real_failure_in_one_declaration_still_warns() {
-    // The declaration that gives the order of `Compat` has no C3 order. `Compat` and `Sub` warn.
+    // One declaration of `Compat` has no C3 order, and only it warns. `Sub` can derive from the other.
     let (_scratch, indexed) = index_files(&[(
         "m.py",
         "import sys\n\n\n\
@@ -2321,7 +2321,7 @@ fn a_real_failure_in_one_declaration_still_warns() {
          if sys.argv:\n    class Compat(A, B):\n        pass\nelse:\n    class Compat(B):\n        pass\n\n\n\
          class Sub(Compat):\n    pass\n",
     )]);
-    assert_eq!(inconsistent_classes(&indexed).len(), 2);
+    assert_eq!(inconsistent_classes(&indexed).len(), 1);
 }
 
 #[test]
@@ -2864,13 +2864,12 @@ fn the_branches_of_an_if_and_an_else_do_not_merge_their_bases() {
          if sys.argv:\n    class Compat(Mixin):\n        pass\nelse:\n    class Compat(MixinImpl):\n        pass\n\n\n\
          class Sub(Compat):\n    def k(self):\n        return self.m()\n",
     )]);
-    // Before the fix, `Compat` and `Sub` got a false `hierarchy-inconsistent` warning, and
-    // `self.m()` became a union of `Mixin#m` and `MixinImpl#m`.
+    // Before the fix, `Compat` and `Sub` got a false `hierarchy-inconsistent` warning.
     assert_eq!(inconsistent_classes(&indexed), []);
-    // The first branch that names a base gives the order: `Sub`, `Compat`, `Mixin`.
+    // `Sub` derives from one of the two, so each branch gives a member.
     assert_eq!(
         indexed.symbols_of("m.py", "return self.m()", "m"),
-        [global("m/Mixin#m().")]
+        [global("m/Mixin#m()."), global("m/MixinImpl#m().")]
     );
 }
 
@@ -2894,11 +2893,138 @@ fn a_class_that_names_its_earlier_declaration_as_a_base_has_no_cycle() {
     );
 }
 
-/// A name that a scope declares as a class several times is one class: its members are those of
-/// all declarations, for a subclass too. A method finds its own declaration first, and `super()`
-/// in a declaration that extends the class reaches the earlier one.
+/// The code after a class statement sees that class, and not one before it with the same name.
 #[test]
-fn a_class_with_several_declarations_is_one_class() {
+fn a_later_class_statement_replaces_the_class_before_it() {
+    let text = "\
+class Base:
+    def f(self): pass
+class Mix(Base):
+    def f(self): pass
+class X:
+    def m(self): pass
+class Y:
+    def m(self): pass
+
+class A(Base): pass
+class A(A, Mix): pass
+class B(A): pass
+B().f()
+
+class C(X): pass
+class C(Y): pass
+class D(C): pass
+D().m()
+
+def run():
+    class H:
+        def f(self): pass
+    class H(Base): pass
+    return H().f()
+
+class K:
+    def __init__(self):
+        self.x = 1
+class K:
+    def x(self): pass
+K().x
+";
+    let (_scratch, indexed) = index_files(&[("m.py", text)]);
+    let at = |context, word| indexed.symbols_of("m.py", context, word);
+    assert_eq!(inconsistent_classes(&indexed), []);
+    // `A(A, Mix)` has the order `A`, the earlier `A`, `Mix`, `Base`.
+    assert_eq!(at("B().f()", "f"), [global("m/Mix#f().")]);
+    assert_eq!(at("D().m()", "m"), [global("m/Y#m().")]);
+    assert_eq!(at("return H().f()", "f"), [global("m/Base#f().")]);
+    assert_eq!(at("K().x", "x"), [global("m/K#x().")]);
+}
+
+/// A class of one branch does not take the members of the class of the other branch, and each has
+/// its own bases.
+#[test]
+fn a_name_that_two_branches_declare_as_a_class_can_be_each_of_them() {
+    let text = "\
+class Base:
+    def __init__(self, a): pass
+    def f(self): pass
+    def g(self): pass
+
+if cond:
+    class A(Base):
+        def f(self): pass
+else:
+    class A:
+        def __init__(self, a, b): pass
+        def f(self): pass
+        def g(self): pass
+
+class B(A): pass
+
+A(a=1).g()
+B(a=2)
+B.g
+class M(A, Base): pass
+M.g
+";
+    let (_scratch, indexed) = index_files(&[("m.py", text)]);
+    let at = |context, word| indexed.symbols_of("m.py", context, word);
+    let both = [global("m/A#g()."), global("m/Base#g().")];
+    assert_eq!(at("A(a=1).g()", "g"), both);
+    assert_eq!(at("B.g", "g"), both);
+    // Beside another base, the engine follows no choice. It names nothing.
+    assert!(at("M.g", "g").is_empty());
+    assert!(at("A(a=1)", "a").is_empty());
+    assert_eq!(indexed.report.references_ambiguous, 4);
+}
+
+/// A block that ends where its file ends is still only a block.
+#[test]
+fn a_module_keeps_the_import_that_a_nested_statement_can_replace() {
+    let lib = "def x(): pass\n";
+    let nested = "from lib import x\n\nif d:\n    if c:\n        def x(): pass\n    else:\n        def x(): pass";
+    let (_scratch, indexed) = index_files(&[
+        ("lib.py", lib),
+        ("m.py", nested),
+        ("n.py", "from m import x\nx()\n"),
+    ]);
+    assert!(indexed.symbols_of("n.py", "x()", "x").is_empty());
+    assert_eq!(indexed.report.references_ambiguous, 2);
+}
+
+/// The start of the interpreter has loaded these modules, so no file of the project replaces them.
+#[test]
+fn a_project_file_does_not_replace_a_loaded_module() {
+    let (_scratch, indexed) = index_files(&[
+        ("sys.py", "argv = 1\n"),
+        ("os.py", "sep = 1\n"),
+        ("json.py", "def dumps(): pass\n"),
+        (
+            "m.py",
+            "import sys, os, json\nsys.argv\nos.sep\njson.dumps()\n",
+        ),
+    ]);
+    assert!(indexed.symbols_of("m.py", "sys.argv", "argv")[0].contains("python-stdlib"));
+    assert!(indexed.symbols_of("m.py", "os.sep", "sep")[0].contains("python-stdlib"));
+    assert_eq!(
+        indexed.symbols_of("m.py", "json.dumps", "dumps"),
+        [global("json/dumps().")]
+    );
+}
+
+#[test]
+fn a_metaclass_can_build_a_constructor_from_the_fields() {
+    let text = "class Meta(type): pass\nclass Model(metaclass=Meta): pass\nclass U(Model):\n    name: str\nU(name=1)\n";
+    let (_scratch, indexed) = index_files(&[("m.py", text)]);
+    assert_eq!(
+        indexed.symbols_of("m.py", "U(name", "name"),
+        [global("m/U#name.")]
+    );
+}
+
+/// Each declaration of a class is a class of its own. A subclass of a name that two branches declare
+/// has the members of both. A later declaration in the same block replaces the one before it.
+#[test]
+fn a_subclass_has_the_members_of_each_class_that_its_base_can_be() {
     let lib = "\
 class Base:
     def shared(self):
@@ -2919,7 +3045,7 @@ if cond:
 else:
     class Kind(Base):
         def second(self):
-            self.first()
+            self.first(1)
 
 
 class Sub(Kind):
@@ -2954,6 +3080,8 @@ class Doc(Doc):
     let (_scratch, indexed) = index_files(&[("lib.py", lib), ("use.py", text)]);
     let at = |context, word| indexed.symbols_of("use.py", context, word);
     assert_eq!(at("self.first()", "first"), [global("use/Kind#first().")]);
+    // The class of this branch does not have the member of the other one.
+    assert!(at("self.first(1)", "first").is_empty());
     assert_eq!(
         at("Sub().second()", "second"),
         [global("use/Kind#second().")]

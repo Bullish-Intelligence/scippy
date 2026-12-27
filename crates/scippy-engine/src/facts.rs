@@ -170,6 +170,9 @@ pub struct Decl {
     pub digests: Option<BodyDigests>,
     /// The name is not visible in the head of the declaration: the part before the body.
     pub hidden_in_head: bool,
+    /// Something outside the body builds the declaration: a decorator, or a metaclass. It can give
+    /// a class a constructor that the code does not show.
+    pub built: bool,
     pub written: Written,
 }
 
@@ -222,6 +225,8 @@ pub struct Def {
     pub reach: Reach,
     /// Parts of the reach where later bindings have replaced this one.
     pub hidden: Vec<Span>,
+    /// The binding is gone when the code of its scope has run.
+    pub replaced: bool,
     pub binding: Binding,
 }
 
@@ -239,11 +244,6 @@ impl Def {
 
     pub fn kind(&self) -> Option<DeclKind> {
         self.decl().map(|d| d.kind)
-    }
-
-    /// The binding still holds when the code of its scope has run: nothing replaced it.
-    pub(crate) fn lasts(&self, scope: &Scope) -> bool {
-        !self.hidden.iter().any(|h| h.end == scope.visible().end)
     }
 
     /// The name belongs to the code around it and not to a module or a type: a parameter, or a

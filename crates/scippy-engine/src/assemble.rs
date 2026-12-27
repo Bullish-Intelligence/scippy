@@ -17,6 +17,15 @@ use crate::facts::{
 use crate::span::{Span, containing, disjoint};
 use crate::syntax::{DigestSpans, Tree};
 
+/// A branch of a statement that runs one of its branches at most.
+#[derive(Clone, Copy, Debug)]
+pub struct Branch {
+    pub statement: Span,
+    pub span: Span,
+    /// The branch runs when no other one does, so the statement always runs one.
+    pub default: bool,
+}
+
 /// What the matches of the queries said about one file.
 #[derive(Default)]
 pub struct Drafts {
@@ -41,12 +50,16 @@ pub struct Drafts {
     pub globs: Vec<Glob>,
     /// Loops: their code can run again.
     pub loops: Vec<Span>,
-    /// The branches of the statements that run exactly one branch: the statement and the branch.
-    pub branches: Vec<(Span, Span)>,
+    /// The branches of the statements that run one branch at most.
+    pub branches: Vec<Branch>,
+    /// The declarations that always bind their name anew.
+    pub rebinds: Vec<Span>,
     /// Code that can bind nothing.
     pub maybe: Vec<Span>,
     /// A declaration with decorators: the span of the declaration, and the span with the decorators.
     pub decorated: Vec<(Span, Span)>,
+    /// The declarations that something in their head builds, such as a metaclass.
+    pub built: Vec<Span>,
     /// Code in these spans runs later than its place in the text says.
     pub deferred: Vec<Span>,
     pub exports: Vec<ExportDraft>,
@@ -165,8 +178,14 @@ fn assemble_parts(
     defs.extend(members);
     defs.sort_by_key(|d| (d.name_span, d.kind().map(|k| k.code())));
     order_bindings(&scopes, &mut defs, &drafts.loops);
-    hide_replaced(&scopes, &mut defs, &drafts.branches, &drafts.maybe);
-    summarize(&mut defs, &drafts.decorated);
+    hide_replaced(
+        &scopes,
+        &mut defs,
+        &drafts.branches,
+        &drafts.rebinds,
+        &drafts.maybe,
+    );
+    summarize(&mut defs, &drafts.decorated, &drafts.built);
     if let Some(tree) = tree {
         digest(tree, text, &mut defs);
     }
@@ -402,10 +421,12 @@ fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) 
         public: false,
         reach,
         hidden: Vec::new(),
+        replaced: false,
         binding: Binding::Declared(Decl {
             kind: d.kind,
             body: d.body,
             hidden_in_head: d.hidden_in_head,
+            built: false,
             summary: d.extent,
             digests: None,
             written: d.written,
@@ -477,6 +498,7 @@ fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
         public: false,
         reach: whole_scope(scopes, scope),
         hidden: Vec::new(),
+        replaced: false,
         binding: Binding::Imported(Import {
             module: draft.module.clone(),
             item: draft.item.map(|s| slice(text, s).to_owned()),
@@ -506,18 +528,20 @@ fn module_file(scopes: &Scopes, text: &str, name: Span, path: &Option<String>) -
         public: false,
         reach: whole_scope(scopes, scope),
         hidden: Vec::new(),
+        replaced: false,
         binding: Binding::ModuleFile { path: path.clone() },
     }
 }
 
 /// A declaration with decorators has a summary that starts at the first decorator.
-fn summarize(defs: &mut [Def], decorated: &[(Span, Span)]) {
+fn summarize(defs: &mut [Def], decorated: &[(Span, Span)], built: &[Span]) {
     let outer: HashMap<Span, Span> = decorated.iter().copied().collect();
+    let built: HashSet<Span> = built.iter().copied().collect();
     for def in defs {
-        if let Binding::Declared(decl) = &mut def.binding
-            && let Some(&whole) = outer.get(&def.extent)
-        {
-            decl.summary = whole;
+        if let Binding::Declared(decl) = &mut def.binding {
+            let whole = outer.get(&def.extent);
+            decl.summary = *whole.unwrap_or(&decl.summary);
+            decl.built = whole.is_some() || built.contains(&def.extent);
         }
     }
 }

@@ -152,7 +152,8 @@ only ones with a written specification and a Rust implementation:
 Scippy adds its own captures for what no ecosystem file covers. The full list is the table `FIXED`
 in `crates/scippy-engine/src/capture.rs`. The main groups are:
 
-- Scopes and flow: `@scope.inner`, `@choice` with `@choice.branch` (one of the blocks runs), `@maybe`
+- Scopes and flow: `@scope.inner`, `@choice` with `@choice.branch` and `@choice.default` (one
+  of the blocks runs), `@rebinds` (a declaration that replaces the binding before it), `@maybe`
   (the block can be skipped), `@loop`, `@unbind`, and settings such as `scope.in-order`,
   `scope.deferred`, `scope.expression` and `definition.outward`.
 - Imports: `@import`, `@import.module`, `@import.name`, `@import.item`, `@import.glob`, and the list
