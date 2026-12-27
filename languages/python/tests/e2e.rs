@@ -2330,7 +2330,7 @@ fn a_union_of_unrelated_classes_gets_one_occurrence_for_each_member() {
     assert_eq!(occurrences[0].symbol_roles, occurrences[1].symbol_roles);
     assert!(occurrences.iter().all(|o| !is_definition(o)));
     // The report counts them as ambiguous references that became unions.
-    assert_eq!(indexed.report.references_union, 6);
+    assert_eq!(indexed.report.references_union, 8);
     assert_eq!(indexed.report.references_ambiguous, 8);
 }
 
@@ -2351,32 +2351,50 @@ fn related_owners_are_an_override_chain_with_one_occurrence_for_each_override() 
         indexed.symbols_of("shapes.py", "return g.render()", "render"),
         base_and_child
     );
-    // An unrelated class joins the chain: no owner is a base of all the others, so the
-    // reference stays ambiguous.
-    assert!(
-        indexed
-            .symbols_of("shapes.py", "return m.render()", "render")
-            .is_empty()
+    // An unrelated class joins the chain: the value can be of any of the three classes.
+    assert_eq!(
+        indexed.symbols_of("shapes.py", "return m.render()", "render"),
+        [
+            global("shapes/Base#render()."),
+            global("shapes/Child#render()."),
+            global("shapes/Solo#render().")
+        ]
     );
 }
 
 #[test]
-fn a_set_above_the_cap_stays_ambiguous() {
+fn a_union_of_any_size_names_every_member() {
     let indexed = index("unions");
-    // Four classes are a union. Five are ambiguous, as before.
     assert_eq!(
-        indexed.symbols_of("shapes.py", "return f.size()", "size"),
+        indexed.symbols_of("shapes.py", "return v.size()", "size"),
         [
+            global("shapes/Five#size()."),
             global("shapes/Four#size()."),
             global("shapes/One#size()."),
             global("shapes/Three#size()."),
             global("shapes/Two#size().")
         ]
     );
-    assert!(
-        indexed
-            .symbols_of("shapes.py", "return v.size()", "size")
-            .is_empty()
+}
+
+#[test]
+fn related_classes_that_each_set_an_attribute_are_a_union() {
+    let text = "\
+class Base:
+    size: int = 0
+
+
+class Child(Base):
+    size: int = 1
+
+
+def use(a: Base | Child):
+    return a.size
+";
+    let (_scratch, indexed) = index_files(&[("m.py", text)]);
+    assert_eq!(
+        indexed.symbols_of("m.py", "return a.size", "size"),
+        [global("m/Base#size."), global("m/Child#size.")]
     );
 }
 
