@@ -34,6 +34,9 @@ pub(crate) struct Site<'a> {
     pub scope: ScopeId,
     pub name: &'a str,
     pub namespace: u8,
+    /// The type that a declaration outside a body names: two types of one scope can each have a
+    /// member of one name.
+    pub of: Option<&'a str>,
 }
 
 /// Sites that are not the declarations of one name in one scope.
@@ -58,6 +61,7 @@ impl Entity {
                 && s.scope == first.scope
                 && s.name == first.name
                 && s.namespace == first.namespace
+                && s.of == first.of
         };
         if !sites.iter().all(alike) {
             return Err(NotOneEntity);
@@ -70,10 +74,10 @@ impl Entity {
 
     /// The entities of these sites: one for each scope and name.
     pub(crate) fn group(sites: &[Site<'_>]) -> Vec<Self> {
-        let mut parts: BTreeMap<(FileId, ScopeId, &str, u8), Vec<Site<'_>>> = BTreeMap::new();
+        let mut parts: BTreeMap<_, Vec<Site<'_>>> = BTreeMap::new();
         for site in sites {
             parts
-                .entry((site.home, site.scope, site.name, site.namespace))
+                .entry((site.home, site.scope, site.of, site.name, site.namespace))
                 .or_default()
                 .push(*site);
         }

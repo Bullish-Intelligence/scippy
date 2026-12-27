@@ -81,6 +81,8 @@ impl Resolver<'_> {
             },
             Expr::Index { head, .. } => self.index_elem(&self.ty_of_expr(file, *head)),
             Expr::Slice { head } => self.slice_of(self.ty_of_expr(file, *head)),
+            Expr::Cast { ty } => self.ty_of_annotation(file, *ty, None),
+            Expr::Container { .. } => self.ty_of_annotation(file, span, None),
             Expr::Union(_) | Expr::Tuple(_) | Expr::Str { .. } => unknown(),
         }
     }
@@ -177,11 +179,19 @@ impl Resolver<'_> {
         if self.pack.types.super_names.iter().any(|s| s == callee_name) {
             return self.super_ty(file, call, callee);
         }
+        // A call of a written container type converts or builds a value of it.
+        if let Some(Expr::Container { .. }) = self.facts(file).exprs.get(&callee) {
+            return self.ty_of_annotation(file, callee, None);
+        }
         let mut out = Ty::new();
         for atom in self.ty_of_callee(file, callee) {
             let result = match (&atom, calling) {
                 (Atom::Class(class), Calling::Direct) => vec![Atom::Inst(*class, Vec::new())],
                 (Atom::Func(func, bound), _) => self.returned(*func, bound.as_deref(), calling),
+                (Atom::Builtin(class, args), _) if self.pack.types.call.contains_key(class) => {
+                    let out = pick(args, self.pack.types.call[class]);
+                    if out.is_empty() { unknown() } else { out }
+                }
                 (Atom::Builtin(class, _), Calling::Direct)
                     if !self.pack.types.wrapping_builtins.contains(class) =>
                 {

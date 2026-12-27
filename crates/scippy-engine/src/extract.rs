@@ -53,7 +53,7 @@ fn rank(kind: &RefKind) -> u8 {
         RefKind::Plain => 1,
         RefKind::Member => 2,
         RefKind::Qualified { .. } | RefKind::Scoped { .. } => 3,
-        RefKind::Named { .. } | RefKind::PathSegment { .. } => 4,
+        RefKind::Named { .. } | RefKind::Field { .. } | RefKind::PathSegment { .. } => 4,
     }
 }
 
@@ -83,7 +83,16 @@ impl<'a> Collector<'a> {
                 hides_locals: r.hides_locals,
                 expression: r.expression,
             }),
-            Rule::Definition(r) => self.drafts.defs.push(definition(r, m)),
+            Rule::Definition(r) => {
+                let mut draft = definition(r, m);
+                if r.element_by_position {
+                    draft.written.element = self.tree.place_among_siblings(draft.name_span);
+                }
+                if draft.also_reference || draft.redeclares {
+                    self.offer(draft.name_span, RefKind::Plain);
+                }
+                self.drafts.defs.push(draft);
+            }
             Rule::Import(r) => {
                 let module = m.one(r.module);
                 self.drafts.imports.push(ImportDraft {
@@ -133,6 +142,10 @@ impl<'a> Collector<'a> {
                 let kind = RefKind::Named {
                     callee: m.one(*callee),
                 };
+                self.offer(m.one(*name), kind);
+            }
+            Rule::Field { name, of } => {
+                let kind = RefKind::Field { of: m.one(*of) };
                 self.offer(m.one(*name), kind);
             }
             Rule::PathSegment {
@@ -366,6 +379,9 @@ impl<'a> Collector<'a> {
                 body: None,
                 visible: None,
                 owner: None,
+                member_of: None,
+                also_reference: false,
+                redeclares: false,
                 hidden_in_head: false,
                 outward: false,
                 written: Written {
@@ -450,6 +466,18 @@ impl<'a> Collector<'a> {
             ExprRule::Tuple { whole, args: a } => (*whole, Expr::Tuple(args(a))),
             ExprRule::Str { whole, text: t } => (*whole, Expr::Str { content: m.one(*t) }),
             ExprRule::None { whole } => (*whole, Expr::None),
+            ExprRule::Cast { whole, head } => (*whole, Expr::Cast { ty: m.one(*head) }),
+            ExprRule::Container {
+                whole,
+                class,
+                args: a,
+            } => (
+                *whole,
+                Expr::Container {
+                    class: class.clone(),
+                    args: args(a),
+                },
+            ),
         };
         match self.drafts.exprs.get_mut(&m.one(whole)) {
             Some(old) => absorb(old, expr),
@@ -480,15 +508,21 @@ impl<'a> Collector<'a> {
 }
 
 /// Several matches of one node name its arguments one by one. A slice says more than the index
-/// that the same node is.
+/// that the same node is, and a written type of a value says more than the call that the node is.
 fn absorb(old: &mut Expr, new: Expr) {
-    if matches!(new, Expr::Slice { .. }) {
+    if matches!(new, Expr::Slice { .. } | Expr::Cast { .. }) {
         *old = new;
         return;
     }
     let (
-        Expr::Index { args: mine, .. } | Expr::Union(mine) | Expr::Tuple(mine),
-        Expr::Index { args: theirs, .. } | Expr::Union(theirs) | Expr::Tuple(theirs),
+        Expr::Index { args: mine, .. }
+        | Expr::Container { args: mine, .. }
+        | Expr::Union(mine)
+        | Expr::Tuple(mine),
+        Expr::Index { args: theirs, .. }
+        | Expr::Container { args: theirs, .. }
+        | Expr::Union(theirs)
+        | Expr::Tuple(theirs),
     ) = (old, new)
     else {
         return;
@@ -517,6 +551,9 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
         body: first(rule.body),
         visible: first(rule.visible),
         owner: rule.owner.map(|slot| m.one(slot)),
+        member_of: first(rule.member_of),
+        also_reference: rule.also_reference,
+        redeclares: rule.redeclares,
         hidden_in_head: rule.hidden_in_head,
         outward: rule.outward,
         written: Written {

@@ -21,4 +21,5 @@ tree-sitter-language = "0.1"
 
 [dev-dependencies]
 tree-sitter-gomod-orchard.workspace = true
+tree-sitter-go.workspace = true
 tree-sitter-python.workspace = true

@@ -144,8 +144,11 @@ pub(crate) fn hide_replaced(
         let Some(all) = replaced.get(&(def.scope, def.name.clone())) else {
             continue;
         };
-        // A parameter and a written type speak for the name in all of the scope.
-        if def.kind() == Some(DeclKind::Parameter) || def.written().is_some_and(|w| w.ty.is_some())
+        // A parameter and a written type speak for the name in all of the scope. A member of a
+        // type is no binding of its scope.
+        if def.member_of.is_some()
+            || def.kind() == Some(DeclKind::Parameter)
+            || def.written().is_some_and(|w| w.ty.is_some())
         {
             continue;
         }

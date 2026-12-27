@@ -55,7 +55,8 @@ fn class_order(
             Ok(ClassOrder::Linear(Inconsistent::DepthFirst))
         }
         (RawClassOrder::DepthFirst, None) => Ok(ClassOrder::DepthFirst),
-        (RawClassOrder::DepthFirst, Some(_)) => {
+        (RawClassOrder::Breadth, None) => Ok(ClassOrder::Breadth),
+        (RawClassOrder::DepthFirst | RawClassOrder::Breadth, Some(_)) => {
             Err(bad("types.inconsistent_order needs class_order = \"c3\""))
         }
     }
@@ -100,6 +101,8 @@ pub(crate) struct RawTypes {
     iterate: BTreeMap<String, String>,
     #[serde(default)]
     index: BTreeMap<String, String>,
+    #[serde(default)]
+    call: BTreeMap<String, String>,
     packing: Option<RawPacking>,
 }
 
@@ -108,6 +111,7 @@ pub(crate) struct RawTypes {
 enum RawClassOrder {
     C3,
     DepthFirst,
+    Breadth,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -133,6 +137,8 @@ pub(crate) enum ClassOrder {
     Linear(Inconsistent),
     /// The depth-first, left-to-right order, with each class once.
     DepthFirst,
+    /// Level by level. A member at the smallest depth wins, and several at one depth compete.
+    Breadth,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +181,9 @@ pub(crate) struct TypeTable {
     pub iterate: BTreeMap<String, Pick>,
     /// Containers: the arguments that an index yields.
     pub index: BTreeMap<String, Pick>,
+    /// Containers that code calls, such as the type of a function value: the arguments that a
+    /// call yields.
+    pub call: BTreeMap<String, Pick>,
     /// Containers that hold one type for each position.
     pub tuples: Vec<String>,
     /// Members that a `with` block calls.
@@ -201,6 +210,7 @@ impl TryFrom<RawTypes> for TypeTable {
             wrapping_builtins: raw.wrapping_builtins,
             iterate: picks(raw.iterate).map_err(|e| bad(format!("types.iterate {e}")))?,
             index: picks(raw.index).map_err(|e| bad(format!("types.index {e}")))?,
+            call: picks(raw.call).map_err(|e| bad(format!("types.call {e}")))?,
             tuples: raw.tuples,
             enter: raw.enter,
             iter_methods: raw.iter_methods,

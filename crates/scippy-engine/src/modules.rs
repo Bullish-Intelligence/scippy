@@ -215,9 +215,10 @@ impl Resolver<'_> {
                 },
                 ANY,
             ),
-            RefKind::Member | RefKind::Qualified { .. } | RefKind::Named { .. } => {
-                Outcome::no(Reason::NoObject)
-            }
+            RefKind::Member
+            | RefKind::Qualified { .. }
+            | RefKind::Named { .. }
+            | RefKind::Field { .. } => Outcome::no(Reason::NoObject),
         };
         match outcome {
             Outcome::Unresolved(reason) => Answer::unresolved(reason),

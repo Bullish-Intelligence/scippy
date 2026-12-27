@@ -158,10 +158,79 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
   (the block can be skipped), `@loop`, `@unbind`, and settings such as `scope.in-order`,
   `scope.deferred`, `scope.expression` and `definition.outward`.
 - Imports: `@import`, `@import.module`, `@import.name`, `@import.item`, `@import.glob`, and the list
-  of public names (`@exports.source`, `@exports.item`).
+  of public names (`@exports.source`, `@exports.item`). An import with no `@import.name` and the
+  setting `import.name "from-target"` takes the name of its target: the name of the unit that the
+  path finds, or else the last segment of the path without its version (`paths.version_mark`).
+- Units: `@unit.name`, alone in its pattern, is the name that a file gives its unit. It is no
+  reference and no declaration.
 - Types and members: `@reference.object`, `@reference.member`, `@type`, `@value`, `@returns`,
   `@base`, `@literal` with the setting `literal.class`, `@narrow.*`, and `@expr.<part>`.
 - `@ignore` for what is no name.
+- Members outside a type body: `@member-of` in a definition pattern is the name of the type that
+  the declaration is a member of, though it stands outside the body. The name is looked up as any
+  other name is.
+- `definition.also-reference "true"`: the name of the declaration is a reference too, read by the
+  other patterns, such as a field that names its type. Such a pack keeps types and fields in
+  separate namespaces, or the reference finds the declaration itself.
+- `definition.redeclares "true"`: when the scope already has an earlier binding of the name, the
+  pattern declares nothing and the name is a reference.
+- `definition.element "by-position"`: the name is the element of the value at its place among the
+  named siblings in its list. A name that is alone takes the whole value.
+- `@reference.field` with `@reference.of`: a field of the written type at `of`, such as a key in a
+  literal. When that type surely has no such member, the name is a plain name. A literal that
+  elides its type can give a node without a written type as `of`, and then the key has no target.
+- `@expr.index` with the setting `expr.class` (no `@expr.head`): a written container type with no
+  name; `[types.iterate]`, `[types.index]`, `types.tuples` and `[types.call]` read the class. A call
+  of such a type gives a value of it, so it covers conversions and literals.
+- `@expr.cast` with `@expr.head`: a value of the written type at the head, such as a type assertion.
+- `[types.call]`: by container, the arguments that a call of a value of it yields.
+- `class_order = "breadth"`: the bases level by level. A member at the smallest depth wins, several
+  at one depth are all candidates, and a base outside the project at a depth with no member of the
+  project can hold one.
+
+Which declarations are local symbols of their file: parameters and names with a visible range of
+their own. In a pack without `symbols.rebinding` also every declaration in or below a scope with
+`scope.hides-locals` (a function body) or `scope.deferred` (a closure). The declarations of one
+name, scope and namespace there are one local symbol.
+
+### Units, manifests and module paths
+
+`[unit]` makes several files share their top-level names. Without it each file is its own unit.
+
+```toml
+[unit]
+of = "folder"                      # the files of a folder with one unit name are one unit
+not_imported = ["main", "*_test"]  # units that no import can target
+```
+
+An import of a folder means its importable unit: of the allowed units, the one with most files,
+then the first.
+
+```toml
+[paths]
+separator = "/"
+templates = []                     # a path names a folder; needs [unit]
+version_mark = "v"                 # `a/b/v2` and `a/b.v2` give the name `b`
+
+[[paths.manifests]]
+file = "go.mod"
+grammar = "gomod"                  # without grammar and query the manifest is TOML
+query = "manifest.scm"             # not listed in pack.queries
+prefix = "module"                  # key of the start of the module paths of this folder
+requirements = { list = "require", name = "name", version = "version" }
+
+[symbols]
+module = "folder"                  # one namespace: the whole module path of the folder
+```
+
+A manifest is one document of keys and values, and every key path reads it. In a manifest query a
+capture `@module` writes the key `module`; the captures with a dot of one match, such as
+`@require.name` and `@require.version`, write one table of the list `require`.
+
+A module path that equals a prefix, or continues it at a separator, names a folder or a file below
+that manifest and nothing else; the longest prefix counts. A folder below another prefix has other
+paths. `requirements` gives an outside path the package name and version of the longest
+requirement of the nearest manifest above the file.
 
 Rules:
 

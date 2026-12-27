@@ -325,6 +325,9 @@ pub struct PackReference {
     pub union: bool,
     /// The choice between the targets needs the order of a class that has none.
     pub unordered: bool,
+    /// The name declares one thing and reads another one, such as a field that names its type.
+    /// A reference at the name of a declaration otherwise names that declaration.
+    pub beside_declaration: bool,
 }
 
 impl PackReference {
@@ -339,6 +342,7 @@ impl PackReference {
             supertype_of: None,
             union: false,
             unordered: false,
+            beside_declaration: false,
         }
     }
 }

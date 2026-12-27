@@ -193,6 +193,24 @@ impl Tree {
         found
     }
 
+    /// The place of the node at `name` among the named children of its parent, comments aside.
+    /// A node that is alone has no place: it stands for the whole value.
+    pub fn place_among_siblings(&self, name: Span) -> Option<usize> {
+        let node = self
+            .0
+            .root_node()
+            .descendant_for_byte_range(name.start as usize, name.end as usize)?;
+        let parent = node.parent()?;
+        let mut cursor = parent.walk();
+        let siblings: Vec<_> = parent
+            .named_children(&mut cursor)
+            .filter(|c| !c.is_extra())
+            .collect();
+        (siblings.len() > 1)
+            .then(|| siblings.iter().position(|c| *c == node))
+            .flatten()
+    }
+
     /// The paths of an import that holds a tree of paths, such as `a::{b, c::{self, d as e}, f::*}`.
     pub fn import_tree(&self, tree: Span, kinds: &ImportTree) -> Vec<ImportPath> {
         let mut found = Vec::new();

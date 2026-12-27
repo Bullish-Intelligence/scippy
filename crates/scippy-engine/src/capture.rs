@@ -26,10 +26,11 @@ pub(crate) enum ExprKind {
     Tuple,
     Str,
     None,
+    Cast,
 }
 
 impl ExprKind {
-    const ALL: [(&'static str, ExprKind); 10] = [
+    const ALL: [(&'static str, ExprKind); 11] = [
         ("attr", Self::Attr),
         ("call", Self::Call),
         ("await", Self::Await),
@@ -40,6 +41,7 @@ impl ExprKind {
         ("tuple", Self::Tuple),
         ("str", Self::Str),
         ("none", Self::None),
+        ("cast", Self::Cast),
     ];
 
     fn from_name(name: &str) -> Option<Self> {
@@ -139,6 +141,9 @@ enum Capture {
     VisibleUntil,
     ReferenceAny,
     UnitName,
+    ReferenceField,
+    ReferenceOf,
+    MemberOf,
     Path,
     PathScope,
     PathName,
@@ -170,7 +175,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 77] = [
+const FIXED: [(&str, Capture); 80] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -248,6 +253,9 @@ const FIXED: [(&str, Capture); 77] = [
     ("extension.interface", Capture::ExtensionInterface),
     ("public", Capture::Public),
     ("unit.name", Capture::UnitName),
+    ("reference.field", Capture::ReferenceField),
+    ("reference.of", Capture::ReferenceOf),
+    ("member-of", Capture::MemberOf),
 ];
 
 impl Capture {
@@ -315,6 +323,9 @@ pub(crate) enum Rule {
     Member(MemberRule),
     /// A call with a named argument: the name is a parameter of the callee.
     Named { name: Slot, callee: Slot },
+    /// A name that is a field of a written type, such as a key in a literal of the type. When
+    /// the type surely has no such member, it is a plain name.
+    Field { name: Slot, of: Slot },
     /// A segment of a module path.
     PathSegment {
         segment: Slot,
@@ -460,6 +471,16 @@ pub(crate) struct DefinitionRule {
     /// The identifier that holds the value whose member the declaration is. The declaration is a
     /// member of the class of the method when the identifier names the receiver of the method.
     pub owner: Option<Slot>,
+    /// The name of a type. The declaration is a member of that type, though it stands outside
+    /// the body of the type.
+    pub member_of: Option<Slot>,
+    /// The name of the declaration is a reference too, such as a field that names its type.
+    pub also_reference: bool,
+    /// When the scope already has an earlier binding of the name, this declares nothing and the
+    /// name is a reference.
+    pub redeclares: bool,
+    /// The element of the value is the place of the name among its siblings.
+    pub element_by_position: bool,
     /// The name is not visible in the head of its own declaration: the part before the body.
     pub hidden_in_head: bool,
     /// The parameter stands before the marker of the positional-only parameters, so a named
@@ -540,6 +561,17 @@ pub(crate) enum ExprRule {
     },
     None {
         whole: Slot,
+    },
+    /// A value or a written type that has the written type at `head`.
+    Cast {
+        whole: Slot,
+        head: Slot,
+    },
+    /// A written container type with no name, which the pack names.
+    Container {
+        whole: Slot,
+        class: String,
+        args: Option<Slot>,
     },
 }
 
@@ -701,17 +733,6 @@ impl<'q> Shape<'q> {
             .ok_or_else(|| RuleError::new(format!("{key} does not take `{value}`")))
     }
 
-    fn number(&mut self, key: &str) -> Result<Option<usize>, RuleError> {
-        let Some(value) = self.setting(key) else {
-            return Ok(None);
-        };
-        let value = value?;
-        value
-            .parse()
-            .map(Some)
-            .map_err(|_| RuleError::new(format!("{key} is a number, not `{value}`")))
-    }
-
     /// The one rule of the pattern. Every capture and every setting must serve it.
     fn rule(&mut self) -> Result<Rule, RuleError> {
         let anchors = self.anchors();
@@ -804,6 +825,10 @@ impl<'q> Shape<'q> {
                 name: self.required(C::ReferenceNamed)?,
                 callee: self.required(C::ReferenceCallee)?,
             },
+            Anchor::Field => Rule::Field {
+                name: self.required(C::ReferenceField)?,
+                of: self.required(C::ReferenceOf)?,
+            },
             Anchor::PathSegment => Rule::PathSegment {
                 segment: self.required(C::PathSegment)?,
                 module: self.required(C::PathModule)?,
@@ -872,6 +897,17 @@ impl<'q> Shape<'q> {
 
     fn definition(&mut self, kind: DeclKind) -> Result<DefinitionRule, RuleError> {
         use Capture as C;
+        let (element_by_position, element) = match self.setting("definition.element") {
+            None => (false, None),
+            Some(Ok("by-position")) => (true, None),
+            Some(value) => {
+                let value = value?;
+                let number = value.parse().map_err(|_| {
+                    RuleError::new(format!("definition.element is a number, not `{value}`"))
+                })?;
+                (false, Some(number))
+            }
+        };
         Ok(DefinitionRule {
             kind,
             whole: self.required(C::Definition(kind))?,
@@ -886,12 +922,16 @@ impl<'q> Shape<'q> {
             returns: self.optional(C::Returns)?,
             base: self.optional(C::Base)?,
             owner: self.optional(C::Owner)?,
+            member_of: self.optional(C::MemberOf)?,
+            also_reference: self.flag("definition.also-reference")?,
+            redeclares: self.flag("definition.redeclares")?,
+            element_by_position,
             hidden_in_head: self.flag("definition.hidden-in-head")?,
             positional_only: self.flag("definition.positional")?,
             outward: self.flag("definition.outward")?,
             is_async: self.flag("definition.async")?,
             property: self.flag("definition.property")?,
-            element: self.number("definition.element")?,
+            element,
             receiver: self.choice(
                 "definition.receiver",
                 &[("instance", Receiver::Instance), ("class", Receiver::Class)],
@@ -970,6 +1010,15 @@ impl<'q> Shape<'q> {
     fn expression(&mut self, kind: ExprKind) -> Result<ExprRule, RuleError> {
         use Capture as C;
         let whole = self.required(C::Expr(kind))?;
+        if kind == ExprKind::Index
+            && let Some(class) = self.setting("expr.class")
+        {
+            return Ok(ExprRule::Container {
+                whole,
+                class: class?.to_owned(),
+                args: self.repeated(C::ExprArg),
+            });
+        }
         Ok(match kind {
             ExprKind::Attr => ExprRule::Attr {
                 whole,
@@ -1010,6 +1059,10 @@ impl<'q> Shape<'q> {
                 text: self.required(C::ExprText)?,
             },
             ExprKind::None => ExprRule::None { whole },
+            ExprKind::Cast => ExprRule::Cast {
+                whole,
+                head: self.required(C::ExprHead)?,
+            },
         })
     }
 }
@@ -1031,6 +1084,7 @@ enum Anchor {
     UnitName,
     Member,
     Named,
+    Field,
     PathSegment,
     Ignore,
     Unbind,
@@ -1071,6 +1125,7 @@ impl Anchor {
             Capture::UnitName => Self::UnitName,
             Capture::ReferenceMember => Self::Member,
             Capture::ReferenceNamed => Self::Named,
+            Capture::ReferenceField => Self::Field,
             Capture::PathSegment => Self::PathSegment,
             Capture::Ignore => Self::Ignore,
             Capture::Unbind => Self::Unbind,

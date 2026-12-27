@@ -55,11 +55,31 @@ impl Resolver<'_> {
             RefKind::Member | RefKind::Scoped { .. } => Answer::unresolved(Reason::NoObject),
             RefKind::PathSegment { prefix, .. } => self.path_segment(file, prefix),
             RefKind::Named { callee } => self.keyword(file, name, *callee),
+            RefKind::Field { of } => {
+                let ty = self.ty_of_annotation(file, *of, None);
+                self.field_or_plain(file, &ty, reference)
+            }
             RefKind::ImportName { binding } => self.import_name(file, *binding, r.namespace),
             RefKind::Qualified { object, .. } => {
                 let object_ty = self.ty_of_expr(file, *object);
                 self.member_of(file, &object_ty, name)
             }
+        }
+    }
+
+    /// A field of a written type. When the type surely has no such member, such as a container
+    /// that takes any value as a key, the name is a plain name.
+    fn field_or_plain(&self, file: FileId, ty: &Ty, reference: RefIndex) -> Answer {
+        let r = self.facts(file).reference(reference);
+        let answer = self.member_of(file, ty, &r.name);
+        if !matches!(answer.outcome, Outcome::Unresolved(Reason::MemberNotFound)) {
+            return answer;
+        }
+        let known = |a: &Atom| matches!(a, Atom::Inst(..) | Atom::Class(_) | Atom::Builtin(..));
+        if ty.iter().all(known) {
+            self.plain_ns(file, &r.name, r.span.start, r.namespace)
+        } else {
+            Answer::unresolved(Reason::ReceiverUnknown)
         }
     }
 

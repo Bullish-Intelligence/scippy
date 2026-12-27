@@ -290,7 +290,26 @@ impl Resolver<'_> {
                 }
                 ty.into_iter().flat_map(instance).collect()
             }
+            Expr::Cast { ty } => self.ty_of_annotation(file, *ty, holder),
+            Expr::Container { class, args } => {
+                let args = self.annotation_args(file, args, holder);
+                vec![Atom::Builtin(class.clone(), args)]
+            }
             Expr::Call { .. } | Expr::Await { .. } | Expr::Slice { .. } => unknown(),
+        }
+    }
+
+    /// The types of the arguments of a written type. Too large arguments are unknown.
+    fn annotation_args(&self, file: FileId, args: &[Span], holder: Option<Atom>) -> Vec<Ty> {
+        let args: Vec<Ty> = args
+            .iter()
+            .map(|a| self.ty_of_annotation(file, *a, holder.clone()))
+            .collect();
+        let mut room = MAX_ARGUMENT_ATOMS;
+        if args.iter().all(|arg| fits(arg, &mut room)) {
+            args
+        } else {
+            vec![unknown(); args.len()]
         }
     }
 
@@ -472,16 +491,7 @@ impl Resolver<'_> {
         holder: Option<Atom>,
     ) -> Ty {
         let types = &self.pack.types;
-        let args: Vec<Ty> = args
-            .iter()
-            .map(|a| self.ty_of_annotation(file, *a, holder.clone()))
-            .collect();
-        let mut room = MAX_ARGUMENT_ATOMS;
-        let args = if args.iter().all(|arg| fits(arg, &mut room)) {
-            args
-        } else {
-            vec![unknown(); args.len()]
-        };
+        let args = self.annotation_args(file, args, holder);
         let head_ty = self.ty_of_expr(file, head);
         if let [Atom::Class(class)] = head_ty.as_slice() {
             return vec![Atom::Inst(*class, args)];

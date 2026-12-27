@@ -16,7 +16,7 @@
 //!
 //! The adapter drops no input. A loss of the engine goes through [`PackOutput::lose`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use scippy_engine::{
@@ -151,6 +151,7 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
             .into_iter()
             .map(|(block, name)| (span(block), name))
             .collect();
+        let names: HashSet<Span> = linked.declarations(id).map(|d| d.name_span).collect();
         for one in linked.references(id) {
             let site = linked.site(id, one);
             let mut targets = Vec::new();
@@ -201,6 +202,7 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
                 supertype_of: site.base.and_then(|b| declarations.get(&b.class).copied()),
                 union: one.route() == Some(Route::Union),
                 unordered: one.route() == Some(Route::Unordered),
+                beside_declaration: names.contains(&site.span),
             });
         }
         output.documents.push(document);

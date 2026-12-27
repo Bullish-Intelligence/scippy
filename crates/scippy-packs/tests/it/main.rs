@@ -5,6 +5,7 @@ mod harness;
 #[path = "../../../../test-support/shared_cache.rs"]
 mod shared_cache;
 
+mod beside;
 mod digests;
 mod python;
 mod rust_cycles;

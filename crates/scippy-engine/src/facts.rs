@@ -229,6 +229,9 @@ pub struct Def {
     pub hidden: Vec<Span>,
     /// The binding is gone when the code of its scope has run.
     pub replaced: bool,
+    /// The name of the type that the declaration is a member of, when it stands outside the body
+    /// of that type.
+    pub member_of: Option<Span>,
     pub binding: Binding,
 }
 
@@ -278,6 +281,11 @@ pub enum RefKind {
     /// A call with a named argument: the name is a parameter of the callee.
     Named {
         callee: Span,
+    },
+    /// A field of the written type `of`, or a plain name when that type surely has no such
+    /// member.
+    Field {
+        of: Span,
     },
     /// A segment of a module path. `prefix` is the path up to this segment.
     PathSegment {
@@ -368,6 +376,15 @@ pub enum Expr {
     },
     Union(Vec<Span>),
     Tuple(Vec<Span>),
+    /// A value of the written type `ty`, such as a conversion.
+    Cast {
+        ty: Span,
+    },
+    /// A written container type with no name of its own.
+    Container {
+        class: String,
+        args: Vec<Span>,
+    },
     /// A string literal whose content is the span of the code that it holds, when the pack
     /// parsed that code as embedded facts.
     Str {

@@ -76,6 +76,7 @@ struct Merged<'p> {
     competing: bool,
     unordered: bool,
     supertype_of: Option<usize>,
+    beside_declaration: bool,
 }
 
 impl Facts {
@@ -255,7 +256,8 @@ impl Facts {
             declarations,
             ..
         } = &unit.documents[at];
-        // A reference at the name of a declaration names that declaration.
+        // A reference at the name of a declaration names that declaration, unless the pack reads
+        // something else there.
         let names: HashMap<(u32, u32), EntityId> = document
             .declarations
             .iter()
@@ -271,10 +273,11 @@ impl Facts {
             merged.import |= r.import;
             merged.competing |= !r.union;
             merged.unordered |= r.unordered;
+            merged.beside_declaration |= r.beside_declaration;
             merged.supertype_of = merged.supertype_of.or(r.supertype_of);
         }
         for (span, merged) in places {
-            let own = names.get(&span);
+            let own = names.get(&span).filter(|_| !merged.beside_declaration);
             let targets = match own {
                 Some(own) => Ok(vec![Target::Entity(*own)]),
                 None => self

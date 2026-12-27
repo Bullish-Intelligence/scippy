@@ -1,5 +1,7 @@
 //! Linked facts: every reference of every file has exactly one outcome.
 
+use std::collections::HashMap;
+
 use scippy_model::{DeclKind, InputLoss, LossReason, ReferenceKind, Role};
 
 use crate::facts::RefKind;
@@ -15,6 +17,8 @@ pub struct LinkedFacts<'a> {
     parsed: ParsedFiles<'a>,
     linked: Vec<Vec<Linked>>,
     unordered: Vec<DefId>,
+    /// The type of each declaration that stands outside the body of its type.
+    owners: HashMap<DefId, DefId>,
     losses: Vec<InputLoss>,
 }
 
@@ -24,12 +28,15 @@ struct Answers {
     linked: Vec<Vec<Linked>>,
     /// The classes whose bases have no consistent order.
     unordered: Vec<DefId>,
+    owners: HashMap<DefId, DefId>,
 }
 
 /// A declaration, as the encoders read it.
 #[derive(Clone, Copy, Debug)]
 pub struct Declaration<'f> {
     pub id: DefId,
+    /// The type that the declaration is a member of, when it stands outside the body of the type.
+    pub owner: Option<DefId>,
     pub name: &'f str,
     pub kind: DeclKind,
     pub name_span: Span,
@@ -145,7 +152,20 @@ fn answers_here(
     Answers {
         linked: linked.into_iter().map(Option::unwrap_or_default).collect(),
         unordered: classes.filter(|c| resolver.has_no_order(*c)).collect(),
+        owners: owners(&resolver),
     }
+}
+
+/// The first type of each declaration that names its type: two files can declare one type.
+fn owners(resolver: &Resolver<'_>) -> HashMap<DefId, DefId> {
+    let mut owners = HashMap::new();
+    for (class, members) in &resolver.outer {
+        for member in members.values().flatten() {
+            let owner = owners.entry(*member).or_insert(*class);
+            *owner = (*owner).min(*class);
+        }
+    }
+    owners
 }
 
 impl<'a> LinkedFacts<'a> {
@@ -162,7 +182,11 @@ impl<'a> LinkedFacts<'a> {
         file_order: &[FileId],
         reverse_refs: bool,
     ) -> Self {
-        let Answers { linked, unordered } = answers(&parsed, file_order, reverse_refs);
+        let Answers {
+            linked,
+            unordered,
+            owners,
+        } = answers(&parsed, file_order, reverse_refs);
         let mut losses = parsed.inventory().losses().to_vec();
         let broken = parsed.iter().filter(|f| f.facts().has_syntax_error());
         losses.extend(broken.map(|f| {
@@ -175,6 +199,7 @@ impl<'a> LinkedFacts<'a> {
             parsed,
             linked,
             unordered,
+            owners,
             losses,
         }
     }
@@ -233,7 +258,9 @@ impl<'a> LinkedFacts<'a> {
                 | RefKind::ImportName { .. }
                 | RefKind::PathSegment { .. }
                 | RefKind::Scoped { .. } => ReferenceKind::Plain,
-                RefKind::Member | RefKind::Qualified { .. } => ReferenceKind::Member,
+                RefKind::Member | RefKind::Qualified { .. } | RefKind::Field { .. } => {
+                    ReferenceKind::Member
+                }
                 RefKind::Named { .. } => ReferenceKind::Keyword,
             },
         }
@@ -285,11 +312,14 @@ impl<'a> LinkedFacts<'a> {
         extensions.chain(variants).collect()
     }
 
-    /// The local binding that the declaration belongs to, in a pack with a module tree: the place
-    /// of its first site. A name that a later one of the same scope hides is another binding.
+    /// The local binding that the declaration belongs to, in a pack where a name that two places
+    /// bind is not one entity (no `symbols.rebinding`): the place of its first site. A name that
+    /// a later one of the same scope hides is another binding.
     /// `None` for a declaration that code outside the function can name.
     pub fn local_binding(&self, id: DefId) -> Option<u32> {
-        self.inventory().pack().modules.as_ref()?;
+        if self.inventory().pack().symbols.rebinding {
+            return None;
+        }
         let facts = self.file(id.file).facts();
         let def = facts.def(id.local);
         let in_function = facts
@@ -318,6 +348,7 @@ impl<'a> LinkedFacts<'a> {
         let decl = def.decl()?;
         Some(Declaration {
             id,
+            owner: self.owners.get(&id).copied(),
             name: &def.name,
             kind: decl.kind,
             name_span: def.name_span,

@@ -1,13 +1,16 @@
 //! The members of classes: declarations in the body of a class, fields that a method sets, and the bases
-//! that the class writes.
+//! that the class writes. A declaration can also stand outside the body of its class and name it.
+
+use std::collections::HashMap;
 
 use scippy_model::DeclKind;
 
 use crate::facts::{Binding, ScopeId};
 use crate::inventory::FileId;
 use crate::order::{Ancestor, Failure};
-use crate::outcome::DefId;
+use crate::outcome::{DefId, Outcome, Target};
 use crate::resolver::Resolver;
+use crate::tables::ClassOrder;
 
 /// The members of a class by name.
 pub(crate) enum Lookup {
@@ -23,6 +26,9 @@ pub(crate) enum Lookup {
     TooDeep,
 }
 
+/// The declarations that stand outside the body of their type, by type and name.
+pub(crate) type Outer = HashMap<DefId, HashMap<String, Vec<DefId>>>;
+
 /// Where a member search starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Search {
@@ -33,6 +39,36 @@ pub(crate) enum Search {
 }
 
 impl Resolver<'_> {
+    /// Find the type that each declaration outside a body names, once, before the first
+    /// reference. The name is looked up as any other name is.
+    pub(crate) fn collect_outer_members(&self) -> Outer {
+        let mut outer = Outer::new();
+        for file in self.inventory().ids() {
+            let facts = self.facts(file);
+            for local in facts.def_ids() {
+                let def = facts.def(local);
+                let Some(at) = def.member_of else {
+                    continue;
+                };
+                self.begin_reference();
+                let name = self.file(file).slice(at);
+                let namespace = facts.ref_at(at).map_or(2, |r| facts.reference(r).namespace);
+                let found = self.plain_ns(file, name, at.start, namespace).outcome;
+                let Outcome::Resolved(Target::Entity(entity)) = found else {
+                    continue;
+                };
+                for class in entity.sites() {
+                    if self.member_scope(*class).is_some() {
+                        let members = outer.entry(*class).or_default();
+                        let named = members.entry(def.name.clone()).or_default();
+                        named.push(Self::id(file, local));
+                    }
+                }
+            }
+        }
+        outer
+    }
+
     pub fn is_callable(&self, id: DefId) -> bool {
         self.def(id).kind() == Some(DeclKind::Function)
     }
@@ -82,6 +118,9 @@ impl Resolver<'_> {
         if self.limit_hit() {
             return Lookup::TooDeep;
         }
+        if self.pack.types.class_order == ClassOrder::Breadth {
+            return self.members_by_level(class, name, search);
+        }
         let order = match self.class_order(class) {
             Ok(order) => order,
             Err(Failure::NoOrder) => return self.without_order(class, name, search),
@@ -110,6 +149,27 @@ impl Resolver<'_> {
             };
             if !found.is_empty() {
                 return Lookup::Found(found);
+            }
+        }
+        Lookup::Missing
+    }
+
+    /// The members at the smallest depth that declares the name. Several classes of one depth
+    /// that declare it all count. A base outside the project at a depth with no member of the
+    /// project can hold one.
+    fn members_by_level(&self, class: DefId, name: &str, search: Search) -> Lookup {
+        let Ok(levels) = self.levels(class) else {
+            return Lookup::TooDeep;
+        };
+        let skip = usize::from(search == Search::BasesOnly);
+        for level in levels.iter().skip(skip) {
+            let classes = level.iter().flat_map(Ancestor::classes);
+            let found: Vec<DefId> = classes.flat_map(|c| self.own_members(*c, name)).collect();
+            if !found.is_empty() {
+                return Lookup::Found(found);
+            }
+            if level.iter().any(|a| matches!(a, Ancestor::Outside(_))) {
+                return Lookup::Poison;
             }
         }
         Lookup::Missing
@@ -150,7 +210,8 @@ impl Resolver<'_> {
         self.pack.types.ignore_bases.iter().any(|b| b == last)
     }
 
-    /// The declarations of `name` in the body of the class.
+    /// The declarations of `name` in the body of the class, and those outside it that name the
+    /// class.
     fn own_members(&self, class: DefId, name: &str) -> Vec<DefId> {
         let facts = self.facts(class.file());
         let Some(scope) = self.member_scope(class) else {
@@ -164,6 +225,14 @@ impl Resolver<'_> {
                 def.scope == scope && !def.replaced && matches!(def.binding, Binding::Declared(_))
             })
             .map(|l| Self::id(class.file(), *l))
+            .chain(
+                self.outer
+                    .get(&class)
+                    .and_then(|members| members.get(name))
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            )
             .collect()
     }
 }

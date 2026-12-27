@@ -107,6 +107,9 @@ pub struct DefDraft {
     pub body: Option<Span>,
     pub visible: Option<Span>,
     pub owner: Option<Span>,
+    pub member_of: Option<Span>,
+    pub also_reference: bool,
+    pub redeclares: bool,
     pub hidden_in_head: bool,
     /// The name binds in the nearest scope around it that is no part of an expression.
     pub outward: bool,
@@ -154,7 +157,14 @@ fn assemble_parts(
     ))
     .into_iter()
     .partition(|d| d.owner.is_some());
+    let spans = |wanted: fn(&DefDraft) -> bool| -> HashSet<Span> {
+        let drafts = plain.iter().filter(|d| wanted(d));
+        drafts.map(|d| d.name_span).collect()
+    };
+    let redeclaring = spans(|d| d.redeclares);
+    let also_references = spans(|d| d.also_reference);
     let mut defs = declared(&scopes, text, plain, separate_types);
+    drop_redeclared(&mut defs, &redeclaring);
     defs.extend(drafts.imports.iter().map(|i| imported(&scopes, text, i)));
     // One pattern reads the name, and another one the path that the code gives.
     drafts
@@ -201,6 +211,7 @@ fn assemble_parts(
         &defs,
         &drafts.imports,
         &drafts.module_files,
+        &also_references,
     );
     let mut index = index_of(&scopes, &defs, &refs);
     index.bases = base_sites(&defs, &drafts.exprs);
@@ -339,6 +350,9 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     into.body = into.body.or(other.body);
     into.visible = into.visible.or(other.visible);
     into.owner = into.owner.or(other.owner);
+    into.member_of = into.member_of.or(other.member_of);
+    into.also_reference |= other.also_reference;
+    into.redeclares |= other.redeclares;
     into.hidden_in_head |= other.hidden_in_head;
     into.outward |= other.outward;
     // Of several places after which the name is visible, the first one counts.
@@ -383,7 +397,8 @@ fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>, separate_types: 
             visible.end = visible.end.min(d.range.until.unwrap_or(u32::MAX));
             let ranged = d.range.from.is_some() || d.range.until.is_some();
             let explicit = d.visible.is_some() || ranged;
-            let reach = if scopes.get(scope).qualified && !explicit {
+            let member = d.member_of.is_some() || scopes.get(scope).qualified && !explicit;
+            let reach = if member {
                 Reach::Member
             } else {
                 Reach::Lexical {
@@ -427,6 +442,7 @@ fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) 
         reach,
         hidden: Vec::new(),
         replaced: false,
+        member_of: d.member_of,
         binding: Binding::Declared(Decl {
             kind: d.kind,
             body: d.body,
@@ -437,6 +453,26 @@ fn def_of(text: &str, d: DefDraft, scope: ScopeId, reach: Reach, namespace: u8) 
             written: d.written,
         }),
     }
+}
+
+/// A declaration that only declares when its scope has no earlier binding of the name. The
+/// reference that stays at its name reads the earlier one.
+fn drop_redeclared(defs: &mut Vec<Def>, redeclaring: &HashSet<Span>) {
+    if redeclaring.is_empty() {
+        return;
+    }
+    let mut first: HashMap<(ScopeId, u8, String), u32> = HashMap::new();
+    // A member of a type is no binding of its scope.
+    for def in defs.iter().filter(|d| d.member_of.is_none()) {
+        let key = (def.scope, def.namespace, def.name.clone());
+        let at = first.entry(key).or_insert(def.name_span.start);
+        *at = (*at).min(def.name_span.start);
+    }
+    defs.retain(|def| {
+        let key = (def.scope, def.namespace, def.name.clone());
+        !redeclaring.contains(&def.name_span)
+            || first.get(&key).is_none_or(|at| *at == def.name_span.start)
+    });
 }
 
 /// The members that methods declare through their receiver. The identifier of a declaration
@@ -504,6 +540,7 @@ fn imported(scopes: &Scopes, text: &str, draft: &ImportDraft) -> Def {
         reach: whole_scope(scopes, scope),
         hidden: Vec::new(),
         replaced: false,
+        member_of: None,
         binding: Binding::Imported(Import {
             module: draft.module.clone(),
             item: draft.item.map(|s| slice(text, s).to_owned()),
@@ -535,6 +572,7 @@ fn module_file(scopes: &Scopes, text: &str, name: Span, path: &Option<String>) -
         reach: whole_scope(scopes, scope),
         hidden: Vec::new(),
         replaced: false,
+        member_of: None,
         binding: Binding::ModuleFile { path: path.clone() },
     }
 }
@@ -621,9 +659,9 @@ fn imported_paths(refs: &[Ref], imports: &[ImportDraft]) -> HashSet<String> {
         .collect()
 }
 
-/// The references: no declaration site, nothing inside an ignored span, and the name of each
-/// import as a reference to what it imports. An import that a `global`-like statement cancels
-/// binds nothing, so its name stays a plain reference.
+/// The references: no declaration site, unless the declaration is a reference too, nothing inside
+/// an ignored span, and the name of each import as a reference to what it imports. An import that
+/// a `global`-like statement cancels binds nothing, so its name stays a plain reference.
 fn references(
     text: &str,
     drafts: Vec<Ref>,
@@ -631,6 +669,7 @@ fn references(
     defs: &[Def],
     imports: &[ImportDraft],
     module_files: &[(Span, Option<String>)],
+    also_references: &HashSet<Span>,
 ) -> Vec<Ref> {
     let sites: HashMap<Span, LocalDef> = defs
         .iter()
@@ -649,7 +688,8 @@ fn references(
     let ignored = disjoint(ignore);
     let mut refs: Vec<Ref> = drafts
         .into_iter()
-        .filter(|r| !sites.contains_key(&r.span) && !import_refs.contains_key(&r.span))
+        .filter(|r| !sites.contains_key(&r.span) || also_references.contains(&r.span))
+        .filter(|r| !import_refs.contains_key(&r.span))
         .filter(|r| {
             let exempt = matches!(r.kind, RefKind::Named { .. } | RefKind::PathSegment { .. });
             exempt || containing(&ignored, r.span).is_none()
@@ -680,7 +720,8 @@ fn index_of(scopes: &Scopes, defs: &[Def], refs: &[Ref]) -> Index {
         if d.kind() == Some(DeclKind::Parameter) {
             index.parameters.entry(d.scope).or_default().push(id);
         }
-        if d.decl().is_some() && matches!(d.reach, Reach::Lexical { .. }) {
+        let lexical = matches!(d.reach, Reach::Lexical { .. });
+        if d.decl().is_some() && (lexical || d.member_of.is_some()) {
             index.by_extent.insert(d.extent, id);
         }
     }

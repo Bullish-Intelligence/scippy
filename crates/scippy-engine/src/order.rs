@@ -25,6 +25,17 @@ pub(crate) enum Ancestor {
     Outside(String),
 }
 
+impl Ancestor {
+    /// The classes of the project that it can be.
+    pub(crate) fn classes(&self) -> &[DefId] {
+        match self {
+            Self::Class(class) => std::slice::from_ref(class),
+            Self::Choice(all) => all,
+            Self::Outside(_) => &[],
+        }
+    }
+}
+
 /// Why a class has no order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -61,6 +72,7 @@ impl Resolver<'_> {
     pub(crate) fn compute_order(&self, class: DefId) -> Result<Rc<[Ancestor]>, Failure> {
         match self.pack.types.class_order {
             ClassOrder::DepthFirst => self.depth_first(class),
+            ClassOrder::Breadth => Ok(self.levels(class)?.concat().into()),
             ClassOrder::Linear(on_inconsistent) => match self.merge(class) {
                 Err(Failure::NoOrder) if on_inconsistent == Inconsistent::DepthFirst => {
                     self.depth_first(class)
@@ -108,6 +120,34 @@ impl Resolver<'_> {
                 }
             }
             out.push(head);
+        }
+    }
+
+    /// The class, then its bases, then theirs: each at the smallest depth that reaches it. In a
+    /// level the classes of the project come before the bases outside it.
+    pub(crate) fn levels(&self, class: DefId) -> Result<Vec<Vec<Ancestor>>, Failure> {
+        let mut seen = vec![Ancestor::Class(class)];
+        let mut levels = vec![seen.clone()];
+        loop {
+            if self.limit_hit() {
+                return Err(Failure::TooDeep);
+            }
+            let mut next = Vec::new();
+            for ancestor in levels.iter().next_back().into_iter().flatten() {
+                for class in ancestor.classes() {
+                    for base in self.bases_of(*class)? {
+                        if !seen.contains(&base) {
+                            seen.push(base.clone());
+                            next.push(base);
+                        }
+                    }
+                }
+            }
+            if next.is_empty() {
+                return Ok(levels);
+            }
+            next.sort_by_key(|a| matches!(a, Ancestor::Outside(_)));
+            levels.push(next);
         }
     }
 

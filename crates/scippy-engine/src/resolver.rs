@@ -9,6 +9,7 @@ use crate::facts::{Binding, FileFacts, LocalDef, Reach, ScopeId};
 use scippy_model::Candidates;
 
 use crate::inventory::{FileId, Inventory};
+use crate::members::Outer;
 use crate::modules::Tree;
 use crate::names::Names;
 use crate::order::{Ancestor, Failure};
@@ -79,6 +80,8 @@ pub(crate) struct Resolver<'a> {
     tree: Tree,
     paths: Option<Paths<'a>>,
     pub(crate) units: Option<&'a Units>,
+    /// The declarations that name the type whose members they are.
+    pub(crate) outer: Outer,
     pub(crate) names: Names,
     pub(crate) queries: QueryStore<QueryKey, QueryValue>,
 }
@@ -92,6 +95,7 @@ impl<'a> Resolver<'a> {
             tree: Tree::default(),
             paths: Paths::new(parsed.inventory()),
             units: parsed.units.as_ref(),
+            outer: Outer::new(),
             names: RefCell::default(),
             queries: QueryStore::new(),
         };
@@ -99,6 +103,11 @@ impl<'a> Resolver<'a> {
             resolver.tree = Tree::build(&resolver, table);
             resolver.collect_blocks();
             // These answers did not know the extensions.
+            resolver.queries = QueryStore::new();
+        }
+        resolver.outer = resolver.collect_outer_members();
+        if !resolver.outer.is_empty() {
+            // These answers did not know the members.
             resolver.queries = QueryStore::new();
         }
         resolver
@@ -312,6 +321,7 @@ impl<'a> Resolver<'a> {
             scope: def.scope,
             name: &def.name,
             namespace: def.namespace,
+            of: def.member_of.map(|at| self.file(id.file).slice(at)),
         }
     }
 

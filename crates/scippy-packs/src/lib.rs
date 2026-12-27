@@ -19,6 +19,7 @@ mod embedded {
 /// The grammars that are compiled in, by the name that `pack.toml` uses.
 pub fn grammars() -> Grammars {
     Grammars::new()
+        .with("go", Grammar::new(tree_sitter_go::LANGUAGE))
         .with(
             "python",
             Grammar::new(tree_sitter_python::LANGUAGE).with_repair(python_syntax::repair),
