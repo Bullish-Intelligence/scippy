@@ -40,13 +40,6 @@ fn pack_embed(manifest: &Path, out: &Path) {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    for rel in [
-        "../../packs/python/data/builtins.py",
-        "../../packs/python/data/stubs/typing.py",
-        "../../packs/python/data/stubs/collections/abc.py",
-    ] {
-        println!("cargo:rerun-if-changed={rel}");
-    }
     let manifest =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set"));

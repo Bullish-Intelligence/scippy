@@ -278,14 +278,9 @@ fn front_matter(text: &str) -> Front {
                 continue;
             }
             key = k.to_owned();
-            if in_loci {
-                if k == "id" {
-                    front.id = Some(unquote(v));
-                }
-                continue;
-            }
             match k {
                 // The id of the `loci` block wins, wherever it stands.
+                "id" if in_loci => front.id = Some(unquote(v)),
                 "id" if !v.is_empty() => {
                     front.id.get_or_insert_with(|| unquote(v));
                 }
@@ -296,6 +291,8 @@ fn front_matter(text: &str) -> Front {
             }
         }
     }
+    front.aliases.retain(|a| !a.is_empty());
+    front.tags.retain(|t| !t.is_empty());
     // `loci: { id: "x" }` on one line.
     if front.id.is_none() {
         for line in lines.iter().take(end_line + 1).skip(1) {
@@ -889,13 +886,13 @@ mod tests {
     }
 
     #[test]
-    fn a_key_below_the_loci_block_counts() {
+    fn the_loci_block_changes_only_which_id_counts() {
         let front = front_matter(
-            "---\nloci:\n  id: a\n  tags: [x]\nid: b\naliases: [Foo, \"Bar\"]\ntags: [t]\n---\n",
+            "---\nloci:\n  id: a\n  tags: [s]\nid: b\naliases: [Foo, \"Bar\"]\ntags:\n- t\n- \"\"\n---\n",
         );
         assert_eq!(front.id.as_deref(), Some("a"));
         assert_eq!(front.aliases, ["Foo", "Bar"]);
-        assert_eq!(front.tags, ["t"]);
+        assert_eq!(front.tags, ["s", "t"]);
     }
 
     #[test]

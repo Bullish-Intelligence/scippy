@@ -47,7 +47,8 @@ This release reads no database of an older version. The next `scippy index` rebu
 - Python: `super()` in a static method without a parameter names the member of each base class.
 - A member that several classes of a union have is a union for any number of classes, and for related classes too. Before, more than four gave no occurrence.
 - A member reference that needs the order of a class without one keeps the members that compete, and has `unordered: true`.
-- Notes: `aliases: [..]`, `tags: [..]` and other keys below a `loci:` block in the front matter count. Before, only the lists with one entry for each line did.
+- Notes: `aliases: [..]` and `tags: [..]` in and below a `loci:` block of the front matter count. Before, only the lists with one entry for each line did.
+- Notes: `[a]( http://x)` is no link, and `[[see](b.md)` is a Markdown link. The reason `note-link-invalid` is gone.
 - A base class that adds no members, such as `Generic[T]`, no longer breaks the order of the class. Before, the members of many generic classes had no target: in `mypy` 6,021 references more resolve now.
 - A file that a pack cannot analyze has a row with the reason in the facts. Before, it had none.
 - The crates of the library, which no release has yet: `Indexed::scip_bytes` gives the bytes of the command line, `Snapshot::canonicalize` keeps the relations on their files, and a Rust project can be published.

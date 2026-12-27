@@ -863,7 +863,6 @@ dependencies = [
  "rusqlite",
  "scip",
  "scippy-core",
- "scippy-engine",
  "scippy-model",
  "scippy-notes",
  "scippy-python",
@@ -945,7 +944,6 @@ dependencies = [
  "scippy-model",
  "tempfile",
  "toml",
- "tree-sitter",
  "tree-sitter-python",
 ]
 
@@ -955,7 +953,6 @@ version = "0.7.0"
 dependencies = [
  "scippy-core",
  "scippy-engine",
- "tree-sitter",
  "tree-sitter-rust",
 ]
 
