@@ -1463,17 +1463,17 @@ mod limits {
 
     /// A name with thousands of declarations. Each use before them can mean all of them, so the
     /// time grows with uses times declarations, and no faster. It took minutes when each
-    /// declaration was compared with each other one. The limit is far above the time that a debug
+    /// declaration was compared with each other one. The limit is well above the time that a debug
     /// build takes. The answers are read without [`run`], which writes each of them as text.
     #[test]
     fn a_name_of_thousands_of_classes_resolves_in_time() {
         let class = "class A:\n    def m(self): ...\n";
-        let code = [class, &"A().m\n".repeat(100), &class.repeat(3000)].concat();
+        let code = [class, &"A().m\n".repeat(50), &class.repeat(3000)].concat();
         let start = std::time::Instant::now();
         let inventory = Inventory::new(pack(), raw(&[("m.py", &code)])).expect("one path");
         let linked = LinkedFacts::link(inventory.parse().expect("the file parses"));
         let time = start.elapsed();
-        assert!(time < std::time::Duration::from_secs(60), "{time:?}");
+        assert!(time < std::time::Duration::from_secs(20), "{time:?}");
         let file = inventory.ids().next().expect("one file");
         let members: Vec<usize> = linked
             .references(file)
@@ -1484,7 +1484,7 @@ mod limits {
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(members, [3001; 100]);
+        assert_eq!(members, [3001; 50]);
     }
 
     #[test]

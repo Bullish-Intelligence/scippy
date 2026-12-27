@@ -548,7 +548,9 @@ format of each database and no code for an older one.
   that one. Each branch would give an order of its own.
 - Open: a use of a name can see all later bindings of that name in its scope, so its answer is a
   set as large as their number. The time of many uses of one such name then grows with uses times
-  bindings. With 4,000 classes of one name, each with a use of a method, this is more than a minute.
+  bindings. With 4,000 classes of one name, each with a use of a method, this is about 25 s. The most
+  bindings of one name in one scope found in five real projects (rich, scrapy, celery, mypy,
+  pydantic-ai) is 21, so it is left as it is.
 - Open: a union is that of the declared type. It does not follow every `isinstance` or `match`, so it can
   name a class that cannot occur at the place.
 - Open: the parameters of `__new__`, an alias written `X: TypeAlias = …`, a call of an alias of a generic
