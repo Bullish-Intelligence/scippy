@@ -180,7 +180,7 @@ fn an_ignored_folder_that_cannot_be_read_is_no_loss() {
 }
 
 #[test]
-fn a_link_to_ignored_code_is_unindexed_and_an_ignored_manifest_is_not_used() {
+fn a_link_to_ignored_code_is_unindexed_and_an_ignored_manifest_is_no_input() {
     let project = Project::new(&[
         (".gitignore", "gone/\n"),
         ("scippy.toml", ON),
@@ -207,6 +207,9 @@ fn a_wrong_table_or_key_of_the_settings_fails_the_run() {
         "[python]\nx = 1\n",
         "[unknown]\n",
         "code = 1\n",
+        "code = []\n",
+        "code = [true]\n",
+        "[[code]]\n",
         "notes = 1\n",
     ] {
         let project = Project::new(&[("scippy.toml", wrong), ("app.py", "x = 1\n")]);
@@ -220,6 +223,12 @@ fn a_wrong_table_or_key_of_the_settings_fails_the_run() {
         assert_eq!(output.status.code(), Some(1), "{wrong}: {output:?}");
         let message = String::from_utf8_lossy(&output.stderr);
         assert!(message.contains("scippy.toml"), "{wrong}: {message}");
+        if wrong.contains("code = ") || wrong.contains("[[code]]") {
+            assert!(
+                message.contains("`code` must be a table"),
+                "{wrong}: {message}"
+            );
+        }
     }
 }
 
@@ -297,6 +306,29 @@ fn check_discover_reads_the_settings_of_the_run() {
         ("app.py", "x = 1\n"),
         ("gone/a.py", "x = 1\n"),
     ]);
+    project.index();
+    project.assert_fresh();
+}
+
+/// What is no regular file, such as the null device, holds no patterns that `check` can compare.
+#[cfg(unix)]
+#[test]
+fn the_null_device_as_the_global_ignore_file_leaves_the_index_fresh() {
+    let project = Project::new(&[("app.py", "x = 1\n")]);
+    let config = project.dir.path().join("home/.gitconfig");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(config, "[core]\n\texcludesFile = /dev/null\n").unwrap();
+    project.index();
+    project.assert_fresh();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ignore_file_that_links_to_the_null_device_leaves_the_index_fresh() {
+    let project = Project::new(&[("app.py", "x = 1\n"), ("sub/b.py", "x = 1\n")]);
+    for name in [".gitignore", "sub/.gitignore"] {
+        std::os::unix::fs::symlink("/dev/null", project.root().join(name)).unwrap();
+    }
     project.index();
     project.assert_fresh();
 }

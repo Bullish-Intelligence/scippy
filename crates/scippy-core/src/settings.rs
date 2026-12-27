@@ -44,19 +44,24 @@ impl Settings {
         let text = std::str::from_utf8(bytes.as_deref().unwrap_or_default());
         let text = text.map_err(|e| fail(e.to_string()))?;
         let mut tables: toml::Table = toml::from_str(text).map_err(|e| fail(e.to_string()))?;
+        // Serde reads an array as a struct too, so the kind of the value is checked first.
+        let table_only = |name: &str, value: &toml::Value| match value.is_table() {
+            true => Ok(()),
+            false => Err(fail(format!("`{name}` must be a table"))),
+        };
         let code = match tables.remove("code") {
-            Some(code) => code
-                .try_into()
-                .map_err(|e: toml::de::Error| fail(format!("[code]: {e}")))?,
+            Some(code) => {
+                table_only("code", &code)?;
+                code.try_into()
+                    .map_err(|e: toml::de::Error| fail(format!("[code]: {e}")))?
+            }
             None => Code::default(),
         };
         for (name, value) in &tables {
             if !packs.contains(&name.as_str()) {
                 return Err(fail(format!("unknown table or key `{name}`")));
             }
-            if !value.is_table() {
-                return Err(fail(format!("`{name}` must be a table")));
-            }
+            table_only(name, value)?;
         }
         Ok(Self {
             ignore_files: code.ignore_files,

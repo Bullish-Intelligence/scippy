@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `metalayer check` reports a stale index after an ignore file was edited, removed or added. With `--discover` it also lists a new ignore file below the project root as `new`.
+- On a database of 0.8.0, `metalayer check --discover` lists the present ignore files as `new` until the next index.
 - The core reads `scippy.toml` and the ignore files. `LanguagePack::prepare` gets the table of the pack in place of the project root, `LanguagePack` has `ignore_files_by_default`, `PreparedPack::hides` takes a path and returns `bool`, and `discover_files` returns `Discovered`. `ScippyError::Config` reports a file that cannot be used.
 - A table of `scippy.toml` for a data pack, such as `[python]`, fails the run when it has a key.
 

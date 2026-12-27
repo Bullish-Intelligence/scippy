@@ -34,8 +34,9 @@ pub(crate) struct Ignores {
     /// asks for the first path in it, so nothing reads a folder that the walk does not enter.
     folders: HashMap<String, Gitignore>,
     /// The hash of the bytes of each file that was read, by its path below the root, or the full
-    /// path of the file of the user. `None`: the file is absent, and its appearance counts. Only
-    /// the places at the root are kept when they are absent.
+    /// path of the file of the user. `None`: no regular file is there, and the appearance of one
+    /// counts. Only the places at the root are kept without a hash. A path that is not UTF-8 is
+    /// read and obeyed, and it is not kept.
     seen: BTreeMap<String, Option<String>>,
 }
 
@@ -54,8 +55,10 @@ impl Ignores {
         };
         // A relative path counts from the working folder, not from the root.
         let global = global.map(|file| std::path::absolute(&file).unwrap_or(file));
-        let global = global.map(|file| file.to_string_lossy().into_owned());
-        for file in [Some(OWN_EXCLUDE.to_owned()), global].into_iter().flatten() {
+        for file in [Some(PathBuf::from(OWN_EXCLUDE)), global]
+            .into_iter()
+            .flatten()
+        {
             let patterns = ignores.read(&[file], true)?;
             ignores.outside.push(patterns);
         }
@@ -90,19 +93,25 @@ impl Ignores {
 
     fn folder(&mut self, path: &str) -> Result<&Gitignore, ScippyError> {
         if !self.folders.contains_key(path) {
-            let files = IGNORE_FILES.map(|name| match path {
-                "" => name.to_owned(),
-                _ => format!("{path}/{name}"),
-            });
+            let files = IGNORE_FILES.map(|name| Path::new(path).join(name));
             let patterns = self.read(&files, path.is_empty())?;
             self.folders.insert(path.to_owned(), patterns);
         }
         Ok(&self.folders[path])
     }
 
+    /// Keep what was found at the path of a file. See `seen`.
+    fn record(&mut self, file: &Path, sha256: Option<String>, keep_absent: bool) {
+        if let Some(path) = file.to_str()
+            && (sha256.is_some() || keep_absent)
+        {
+            self.seen.insert(path.to_owned(), sha256);
+        }
+    }
+
     /// Read ignore files into one matcher. A file that exists and cannot be read fails the run:
     /// without it, a file that its author wants to keep out would get into the index.
-    fn read(&mut self, files: &[String], keep_absent: bool) -> Result<Gitignore, ScippyError> {
+    fn read(&mut self, files: &[PathBuf], keep_absent: bool) -> Result<Gitignore, ScippyError> {
         // Each path is asked for relative to the folder of its patterns. With the root `.`, the
         // matcher takes it as it is.
         let mut builder = GitignoreBuilder::new(".");
@@ -110,13 +119,14 @@ impl Ignores {
         builder.allow_unclosed_class(false);
         for file in files {
             let disk = self.root.join(file);
+            // `check` compares regular files only, so anything else is absent in the record,
+            // such as the null device.
+            let regular = disk.is_file();
             let bytes = match std::fs::read(&disk) {
                 Ok(bytes) => bytes,
                 // The `.git` of a worktree is a file, with no `info` below it.
                 Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                    if keep_absent {
-                        self.seen.insert(file.clone(), None);
-                    }
+                    self.record(file, None, keep_absent);
                     continue;
                 }
                 Err(e) => {
@@ -124,7 +134,7 @@ impl Ignores {
                     return Err(ScippyError::Config(message));
                 }
             };
-            self.seen.insert(file.clone(), Some(sha256_hex(&bytes)));
+            self.record(file, regular.then(|| sha256_hex(&bytes)), keep_absent);
             // A line that is not UTF-8 matches no path of the index, with or without the loss.
             let text = String::from_utf8_lossy(&bytes);
             for line in text.strip_prefix('\u{feff}').unwrap_or(&text).lines() {
@@ -258,6 +268,26 @@ mod tests {
                 row(global.to_str().unwrap(), false),
                 row("sub/.ignore", true),
             ]
+        );
+    }
+
+    /// A path of the machine that is no text is read all the same, and no record holds it.
+    #[cfg(unix)]
+    #[test]
+    fn a_global_file_at_a_path_that_is_not_utf8_counts() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = &dir.path().join("project");
+        let home = dir.path().join(std::ffi::OsStr::from_bytes(b"home\xff"));
+        write(&home, "ignore", "private.md\n");
+        std::fs::create_dir_all(root).unwrap();
+        let mut ignores = Ignores::with_global(root, Some(home.join("ignore"))).unwrap();
+        assert!(ignores.hide("private.md", false).unwrap());
+        let inputs = ignores.inputs();
+        assert!(
+            inputs.iter().all(|i| !i.path.starts_with('/')),
+            "{inputs:?}"
         );
     }
 }

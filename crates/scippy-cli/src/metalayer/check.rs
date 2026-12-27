@@ -4,7 +4,8 @@
 //! same for the support files, such as `pyproject.toml`, and it looks again for the paths that
 //! links name and no pack indexes. The support files include the settings and the ignore files.
 //! It can also compare the SCIP file (`--scip`) and look for new files and new ignore files
-//! (`--discover`). It exits 3 when the index is stale. It ignores `--limit`: a list of this value is never cut.
+//! (`--discover`). It exits 3 when the index is stale. It ignores `--limit`: a list of this value
+//! is never cut.
 //!
 //! With `--strict-scope`, it also checks that the revision lost no input inside a selection of
 //! path prefixes. It exits 3 when it did.
