@@ -429,9 +429,11 @@ impl Resolver<'_> {
                     };
                     self.class_member_ty(atom, *class, name, search)
                 }
-                Atom::Ext(..) | Atom::None => vec![Atom::Ext(name.to_owned(), Vec::new())],
-                // The file of the built-in classes writes no types.
-                Atom::Builtin(..) => unknown(),
+                // The file of the built-in classes writes no types, so a member of one is a
+                // name outside the project too.
+                Atom::Ext(..) | Atom::Builtin(..) | Atom::None => {
+                    vec![Atom::Ext(name.to_owned(), Vec::new())]
+                }
                 Atom::Func(..) | Atom::Unknown => unknown(),
                 Atom::TooDeep => too_deep(),
             };
