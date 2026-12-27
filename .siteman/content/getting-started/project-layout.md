@@ -11,10 +11,10 @@ The repository is a Rust workspace. Its main areas are:
 - `crates/scippy-model`: shared model and record types.
 - `crates/scippy-engine`: the data-driven engine.
 - `crates/scippy-core`: indexing pipeline and SCIP output.
-- `crates/scippy-metalayer`: SQLite store, queries and annotations.
 - `crates/scippy-cli`: command line interface.
-- `crates/scippy`, `crates/scippy-scip`, `crates/scippy-store`: a new library facade, encoder and
-  store. They are not ready for use.
+- `crates/scippy`: the library: index a project and publish it.
+- `crates/scippy-store`: SQLite store, queries and annotations.
+- `crates/scippy-scip`: SCIP encoder.
 - `languages/python`, `languages/rust`, `languages/notes`: the code of the packs.
 - `packs`: the data of the packs.
 

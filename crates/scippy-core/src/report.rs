@@ -49,34 +49,12 @@ pub struct BoundedCounts {
     pub failed: usize,
 }
 
-/// What the run did with the saved output of one shard (`IndexRequest::reuse_unchanged_roots`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RootReuse {
-    /// The folder of the shard, or `.` for the files that belong to no shard.
-    pub shard: String,
-    /// True when the run took the saved output. False when the run indexed the shard.
-    pub reused: bool,
-}
-
 /// Counts and diagnostics from one indexing run.
 ///
 /// The reference counts are per unique location in a document.
 /// A location holds one or more reference nodes of the engine.
 #[derive(Clone, Debug, Default)]
 pub struct IndexReport {
-    /// The run had a graph cache (`IndexRequest::graph_cache`).
-    pub graph_cache_enabled: bool,
-    /// File graphs loaded from the cache.
-    pub graph_cache_hits: usize,
-    /// File graphs built while the cache was enabled.
-    pub graph_cache_misses: usize,
-    /// Cache failures in the run, such as a lock timeout. The first failure turns the cache
-    /// off. Each failure waits at most the cache timeout.
-    pub graph_cache_failures: usize,
-    /// The run asked to reuse the saved output of unchanged shards.
-    pub root_reuse_enabled: bool,
-    /// The outcome for each shard of the former Stack Graphs packs. Kept empty for now.
-    pub root_reuse: Vec<RootReuse>,
     pub files_discovered: usize,
     /// Files that became documents.
     pub files_indexed: usize,
@@ -131,12 +109,6 @@ impl IndexReport {
     pub(crate) fn merge(&mut self, other: IndexReport) {
         // The pattern names every field, so a new field fails to compile until it is merged.
         let IndexReport {
-            graph_cache_enabled,
-            graph_cache_hits,
-            graph_cache_misses,
-            graph_cache_failures,
-            root_reuse_enabled,
-            root_reuse,
             files_discovered,
             files_indexed,
             files_skipped,
@@ -160,12 +132,6 @@ impl IndexReport {
             losses,
             stale_files,
         } = other;
-        self.graph_cache_enabled |= graph_cache_enabled;
-        self.graph_cache_hits += graph_cache_hits;
-        self.graph_cache_misses += graph_cache_misses;
-        self.graph_cache_failures += graph_cache_failures;
-        self.root_reuse_enabled |= root_reuse_enabled;
-        self.root_reuse.extend(root_reuse);
         self.files_discovered += files_discovered;
         self.files_indexed += files_indexed;
         self.files_skipped += files_skipped;
@@ -214,21 +180,11 @@ impl IndexReport {
         self.diagnostics.push(diagnostic);
         self.losses.push(loss);
     }
-
-    /// The number of shards that the run took from the saved output.
-    pub fn root_reuse_hits(&self) -> usize {
-        self.root_reuse.iter().filter(|r| r.reused).count()
-    }
-
-    /// The number of shards that the run indexed while root reuse was on.
-    pub fn root_reuse_misses(&self) -> usize {
-        self.root_reuse.iter().filter(|r| !r.reused).count()
-    }
 }
 
 impl fmt::Display for IndexReport {
-    /// The text summary of the run: counts, the multi-target line, and the cache line. It ends
-    /// with no new line. It holds no diagnostics: print each [`Diagnostic`] on its own.
+    /// The text summary of the run: counts and the multi-target line. It ends with no new
+    /// line. It holds no diagnostics: print each [`Diagnostic`] on its own.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "files discovered: {}", self.files_discovered)?;
         writeln!(f, "files indexed: {}", self.files_indexed)?;
@@ -269,25 +225,6 @@ impl fmt::Display for IndexReport {
         for (kind, n) in &self.unjoined_end_kinds {
             write!(f, "\nunjoined end {kind}: {n}")?;
         }
-        if self.graph_cache_enabled {
-            write!(
-                f,
-                "\nfile graphs: {} cached, {} built",
-                self.graph_cache_hits, self.graph_cache_misses
-            )?;
-        }
-        if self.root_reuse_enabled {
-            write!(
-                f,
-                "\nroots: {} reused, {} indexed",
-                self.root_reuse_hits(),
-                self.root_reuse_misses()
-            )?;
-            for root in &self.root_reuse {
-                let outcome = if root.reused { "reused" } else { "indexed" };
-                write!(f, "\nroot {}: {outcome}", root.shard)?;
-            }
-        }
         Ok(())
     }
 }
@@ -312,14 +249,6 @@ mod tests {
         assert!(lines[12].starts_with("multi-target: raw 0 -> shadow-filtered 0"));
         assert!(lines[13].starts_with("bounded by kind: work 0"));
         assert_eq!(lines[14], "unresolved no-definition: 4");
-        assert!(!text.contains("file graphs"));
         assert!(!text.ends_with('\n'));
-        report.graph_cache_enabled = true;
-        report.graph_cache_hits = 1;
-        assert!(
-            report
-                .to_string()
-                .ends_with("file graphs: 1 cached, 0 built")
-        );
     }
 }

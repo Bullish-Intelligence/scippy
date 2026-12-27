@@ -56,12 +56,6 @@
         "bounded": 0
       }
     },
-    "graph_cache": {
-      "enabled": false,
-      "hits": 0,
-      "misses": 0,
-      "failures": 0
-    },
     "lost_files": [],
     "project_root_only": false,
     "roots_links_only": false,

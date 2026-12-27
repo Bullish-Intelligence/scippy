@@ -906,7 +906,6 @@ dependencies = [
  "scippy-core",
  "scippy-notes",
  "scippy-python",
- "serde",
  "serde_json",
  "tempfile",
 ]

@@ -284,22 +284,21 @@ facts, and any differences from the step 1 corpus are explained.
    facts schema. Check both projections before removing the old result paths.
    Inspect the standalone store dependency tree to verify the model boundary
    in design section 7.
-4. **Prove rebinding and migrate annotations.** Adapt
+4. **Prove rebinding.** Adapt
    [the existing identity scenarios](../crates/scippy-cli/tests/it/identity_scenarios.rs)
    before settling the schema. Attach annotations to the starting entities.
    Check that a code move and a note rename with an explicit ID retain the
    durable ID and annotation, and that two equally good candidates keep the
    annotation available for review. Use fixture facts for notes until the
-   Markdown pack is ready. Run the migration on a copy of an old identity
-   database and check its annotations and outcomes after reopening. Migrate
-   identity separately from rebuilding the facts database.
+   Markdown pack is ready. There is one format of
+   the identity database and no migration.
 5. **Switch public entry points.** Update `ast-summary` alongside changes to its
    facts export or retain a temporary adapter until it can migrate. Repeat the
    step 1 smoke check. Resolve configuration once, put printing and environment
    reads at the CLI, and use `Scippy::open(root).index()` as the library facade.
 
 Done when SCIP and the store consume the fact set directly, the crate graph
-matches design section 7, the identity cases and migration pass, and the
+matches design section 7, the identity cases pass, and the
 consumer smoke check passes against the new projection.
 
 ## Step 5: generalise
@@ -379,8 +378,8 @@ measurement it prevented.
   dependency tree shows that the Stack Graphs fork has been removed.
 - The three built-in packs meet their documented tiers. The mixed-project
   fixture proves note-to-code links and explicit ambiguity or missing targets.
-- Facts and SCIP come from the canonical result. The annotation rebind and
-  migration tests pass, and `ast-summary` indexes and exports a fresh project.
+- Facts and SCIP come from the canonical result. The annotation rebind
+  tests pass, and `ast-summary` indexes and exports a fresh project.
 - Temporary shims have been removed or have a named consumer and removal step.
   The full gate passes, and the final comparisons and measurements are recorded.
 
@@ -473,7 +472,7 @@ format of each database and no code for an older one.
 - The facts database holds the `Snapshot` itself, one JSON text for each value, in place of 20 tables with
   views, publish keys and incremental deletes. A read command loads the snapshot and asks it. For
   `pydantic-ai`, the largest project of the corpora, that takes 0.7 s; `check`, `show` and `files` took
-  0.02 to 0.2 s before. The other commands take as long as before.
+  0.02 to 0.2 s before. `relations` and `export` take as long as before.
 - A run writes the facts, commits the identity, and commits the facts, under one lock.
 - Fixed: the first binder moved annotations to unrelated declarations, never read the vetoes, and lost
   annotations on normal moves. It is gone. `crates/scippy-store/src/identity/rebind/` has the tiers of
@@ -485,6 +484,9 @@ format of each database and no code for an older one.
   both changed. A review keeps its candidates until they are gone, taken or rejected.
 - An equal address is no proof either when the content at it belonged to another declaration. Two functions
   or two notes that swap names keep their annotations with their content, and the store flags the move.
+  When only the old text has a new place and other text has the old name, it can be a rename or a copy with
+  an edit, so the annotation waits for review with both places as candidates. The same holds when two
+  texts of less than 10 words changed places. A deleted text with a new one of the same name is an edit.
 - An independent review attacked the store with about 350 random histories. It found nine ways to attach an
   annotation to something else and two ways to strand one. Seven of the nine are fixed, and both of the two;
   `crates/scippy/tests/it/annotations.rs` has a test for each. Two stay, by choice. A function that is defined
@@ -590,8 +592,7 @@ Left over from the deleted path:
 
 - `order_by_mro` in `pipeline/finish.rs`, `Selection` in `inherit.rs`, and `reconcile`
   and `group_ends` in `reconcile.rs` have no caller in the native path.
-- `report.rs` and `result.rs` keep the fields of the graph cache, root reuse and bounds, empty,
-  so that the report keeps its shape.
+- `report.rs` and `result.rs` keep the counts of the search bounds, always 0.
 - `Engine` has one variant, and `ExtraFiles`, `--project-root-only` and `--roots-links-only` have no pack
   that uses them.
 - `languages/python/build.rs` and `languages/rust/build.rs` embed the pack folders.

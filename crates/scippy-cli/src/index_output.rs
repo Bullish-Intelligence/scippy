@@ -150,12 +150,6 @@ pub fn envelope(run: &IndexRun, output: &Path, database: Option<&Path>) -> Value
                 "bounded": m.bounded,
             },
         },
-        "graph_cache": {
-            "enabled": r.graph_cache_enabled,
-            "hits": r.graph_cache_hits,
-            "misses": r.graph_cache_misses,
-            "failures": r.graph_cache_failures,
-        },
         "lost_files": lost,
         "project_root_only": snapshot.run.root_mode.is_project_only(),
         "roots_links_only": snapshot.run.root_mode.is_links_only(),
@@ -163,17 +157,6 @@ pub fn envelope(run: &IndexRun, output: &Path, database: Option<&Path>) -> Value
         "diagnostics": r.diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
         "metalayer": metalayer,
     });
-    // The key appears only when the run reuses roots, so other envelopes stay as they were.
-    if r.root_reuse_enabled {
-        value["root_reuse"] = json!({
-            "reused": r.root_reuse_hits(),
-            "indexed": r.root_reuse_misses(),
-            "roots": r.root_reuse.iter().map(|root| json!({
-                "root": root.shard,
-                "reused": root.reused,
-            })).collect::<Vec<_>>(),
-        });
-    }
     // The key exists only for a run with `--strict-scope`, so the contract of a plain run
     // does not change.
     if let (Some(scope), Some(object)) = (&run.strict_scope, value.as_object_mut()) {

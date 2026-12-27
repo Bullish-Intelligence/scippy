@@ -57,7 +57,7 @@ pub use language::{
 };
 pub use pipeline::{PreparedWorkspace, analyze, discover_files};
 pub use project::{ExtraFile, InputLimits, LimitOverrides, ProjectFile};
-pub use report::{BoundedCounts, IndexReport, MultiTargetStats, RootReuse};
+pub use report::{BoundedCounts, IndexReport, MultiTargetStats};
 pub use result::AnalysisResult;
 #[cfg(feature = "test-support")]
 pub use result::encode_calls;

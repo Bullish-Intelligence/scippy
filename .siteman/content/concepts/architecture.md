@@ -18,8 +18,8 @@ Python, Rust and Notes are the built-in packs. A pack never resolves its own ref
 
 ## Store
 
-The optional metalayer stores file, symbol, occurrence, reference, edge and diagnostic facts in
-SQLite. It stores no source text. Its view reads one revision in a transaction. The identity store
+The optional metalayer stores the fact set in SQLite: files, entities, references, edges and
+diagnostics. It stores no source text. A read command loads the last revision and queries it. The identity store
 keeps entity IDs across supported edits and moves, and annotations attach to entities.
 
 ## Index output

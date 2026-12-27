@@ -52,12 +52,21 @@ impl Format {
         StoreError::Format(format!("{} is not a Scippy {}", path.display(), self.name))
     }
 
-    /// Open the database for reading. It never writes, creates, or rebuilds the file.
-    pub(crate) fn open_read_only(&self, path: &Path) -> Result<Connection, StoreError> {
+    /// Open an existing file with no right to write, and read its header.
+    fn look(&self, path: &Path) -> Result<(Connection, Header), StoreError> {
+        if path.is_dir() {
+            return Err(self.foreign(path));
+        }
         let db =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
         db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
-        let found = self.header(&db, path)?;
+        let header = self.header(&db, path)?;
+        Ok((db, header))
+    }
+
+    /// Open the database for reading. It never writes, creates, or rebuilds the file.
+    pub(crate) fn open_read_only(&self, path: &Path) -> Result<Connection, StoreError> {
+        let (db, found) = self.look(path)?;
         if found.application_id != self.application_id {
             return Err(self.foreign(path));
         }
@@ -72,10 +81,7 @@ impl Format {
         // Look at the file through a reader first. A writer can change the bytes of a file that it
         // refuses: it folds the WAL of a foreign database into the file when it closes.
         if path.exists() {
-            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(storage)?;
-            db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
-            self.accept(&self.header(&db, path)?, path)?;
+            self.accept(&self.look(path)?.1, path)?;
         }
         let mut db = Connection::open(path).map_err(storage)?;
         db.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;

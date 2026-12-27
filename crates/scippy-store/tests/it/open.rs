@@ -156,6 +156,12 @@ fn a_file_that_is_no_database_is_refused_and_left_alone() {
     let path = dir.path().join("notes.txt");
     std::fs::write(&path, "text, not SQLite\n".repeat(20)).unwrap();
     assert_foreign(&path);
+    for opened in [
+        FactsStore::open(dir.path()),
+        FactsStore::open_read_only(dir.path()),
+    ] {
+        assert!(refusal(opened).contains("not a Scippy"));
+    }
 }
 
 #[test]

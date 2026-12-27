@@ -8,7 +8,8 @@ the spike sources are in [spikes/](spikes/README.md).
 
 Output formats, store schemas, flags, crate names and symbol strings may all
 change. Changes to the facts consumed by `ast-summary` include a verified
-consumer transition. Durable annotations migrate with the identity store.
+consumer transition. Annotations live in the identity store,
+which no rebuild of the facts touches.
 
 ## 1. Concept
 
@@ -424,6 +425,10 @@ id with the headings.
 - An exact key binds, also after an edit. The entity stays `matched`. It does not bind when
   the content belonged to another entity in the last run, or when the entity was lost before
   and the content is another one.
+- When the content of an entity has a new place and other content is at its key, nobody can
+  tell a rename from a copy with an edit. The annotation waits for review with both places.
+- Content of less than 10 tokens is equal in many places. It counts only when two entities
+  exchanged their contents, and that waits for review too.
 - Else the tiers look for a move or a rename, by name and by content. A pair binds
   only when it is the only one and the content does not speak against it. It is
   then `moved`, until somebody accepts or rejects it.

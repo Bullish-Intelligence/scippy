@@ -9,8 +9,7 @@ name = "scippy_core"
 path = "src/lib.rs"
 
 [features]
-# Test seams for the tests of other crates: a synthetic result with editable parts, and a count
-# of the SCIP encoder calls. A product build leaves it off.
+# A test seam for the tests of other crates: a count of the SCIP encoder calls. A product build leaves it off.
 test-support = []
 
 [dependencies]

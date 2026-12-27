@@ -4,7 +4,7 @@
   "title": "The value of `scippy index --json`",
   "type": "object",
   "required": [
-    "output", "files", "declarations", "occurrences", "references", "graph_cache",
+    "output", "files", "declarations", "occurrences", "references",
     "lost_files", "project_root_only", "roots_links_only", "stale_files", "diagnostics", "metalayer"
   ],
   "properties": {
@@ -130,36 +130,6 @@
             "ambiguous": {"type": "integer", "minimum": 0},
             "unresolved": {"type": "integer", "minimum": 0},
             "bounded": {"type": "integer", "minimum": 0}
-          }
-        }
-      }
-    },
-    "graph_cache": {
-      "type": "object",
-      "required": ["enabled", "hits", "misses", "failures"],
-      "properties": {
-        "enabled": {"type": "boolean"},
-        "hits": {"type": "integer", "minimum": 0},
-        "misses": {"type": "integer", "minimum": 0},
-        "failures": {"type": "integer", "minimum": 0}
-      }
-    },
-    "root_reuse": {
-      "description": "Present only when the run reused unchanged roots, which needs the graph cache. `--no-reuse-unchanged-roots` turns it off. The outcome of each root shard.",
-      "type": "object",
-      "required": ["reused", "indexed", "roots"],
-      "properties": {
-        "reused": {"type": "integer", "minimum": 0},
-        "indexed": {"type": "integer", "minimum": 0},
-        "roots": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["root", "reused"],
-            "properties": {
-              "root": {"type": "string", "description": "The folder of the root, or `.` for the files outside every root."},
-              "reused": {"type": "boolean"}
-            }
           }
         }
       }

@@ -1052,6 +1052,63 @@ fn an_edit_that_makes_two_functions_equal_keeps_the_annotation() {
     );
 }
 
+/// The old text has a new place, and other text has the old name. It can be a rename and a new
+/// declaration, or a copy and an edit. Both places are candidates.
+#[test]
+fn text_that_leaves_its_name_to_other_text_waits_for_review() {
+    let p = Project::annotated(&[("a.py", &function("alpha"))], &["a.py::alpha"]);
+    p.write(
+        "a.py",
+        &format!("{}\n\n{}", other_alpha(), function("beta")),
+    );
+    for _ in 0..2 {
+        p.publish();
+        assert_eq!(p.place("a.py::alpha"), "ambiguous:T1 a.py alpha");
+        assert_eq!(p.candidates("a.py::alpha").len(), 2);
+    }
+
+    let long = |word: &str| format!("{word} ").repeat(12);
+    let sections = |list: &[(&str, String)]| {
+        let all: Vec<String> = list
+            .iter()
+            .map(|(h, t)| format!("## {h}\n\n{t}\n"))
+            .collect();
+        format!("# Doc\n\n{}", all.join("\n"))
+    };
+    let before = sections(&[("One", long("first")), ("Two", long("second"))]);
+    let p = Project::annotated(&[("n.md", &before)], &["n.md#Doc/One", "n.md#Doc/Two"]);
+    p.write(
+        "n.md",
+        &sections(&[
+            ("Uno", long("first")),
+            ("One", long("new")),
+            ("Two", long("edited")),
+        ]),
+    );
+    p.publish();
+    assert_eq!(p.place("n.md#Doc/One"), "ambiguous:T1 n.md Doc/One");
+    assert_eq!(p.candidates("n.md#Doc/One").len(), 2);
+    assert_eq!(p.place("n.md#Doc/Two"), "matched n.md Doc/Two");
+
+    // A text that is too short for a match by content, exchanged between two names.
+    let short = |one: &str, two: &str| sections(&[("One", one.into()), ("Two", two.into())]);
+    let p = Project::annotated(
+        &[("n.md", &short("buy milk", "call home"))],
+        &["n.md#Doc/One"],
+    );
+    p.write("n.md", &short("call home", "buy milk"));
+    p.publish();
+    assert_eq!(p.place("n.md#Doc/One"), "ambiguous:T1 n.md Doc/One");
+    // One edit that makes a short text equal to another one is no exchange.
+    let p = Project::annotated(
+        &[("n.md", &short("buy milk", "call home"))],
+        &["n.md#Doc/One"],
+    );
+    p.write("n.md", &short("call home", "call home"));
+    p.publish();
+    assert_eq!(p.place("n.md#Doc/One"), "matched n.md Doc/One");
+}
+
 #[test]
 fn a_second_file_with_the_same_module_name_takes_nothing() {
     let p = Project::annotated(

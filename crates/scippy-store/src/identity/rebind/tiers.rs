@@ -331,12 +331,84 @@ impl<'a> Pool<'a> {
         }
     }
 
+    /// The old entities whose content is now at a new place, while other content is at their address.
+    /// It can be a rename with a new declaration of the old name, or a copy with an edit of the
+    /// original. Nobody can tell, so both places are candidates for review. The values are the items.
+    ///
+    /// A short content is equal in many places, so it counts only when two entities exchanged their
+    /// contents. A note or a module stays at its path. A heading or a block counts in its own note.
+    fn split(&self) -> HashMap<usize, BTreeSet<usize>> {
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        for (n, item) in self.items.iter().enumerate() {
+            if item.is_child() == self.children {
+                at.insert(item.key.as_str(), n);
+            }
+        }
+        let now = |n: usize| content(self.item(n).kind, &self.item(n).body_digest);
+        let mut before: HashMap<&str, Option<Content>> = HashMap::new();
+        for old in &self.olds {
+            if old.is_child() == self.children && !old.lost() {
+                before.insert(
+                    old.cur.key.as_str(),
+                    content(old.kind, &old.cur.body_digest),
+                );
+            }
+        }
+        // The items with a content that was not at their address before.
+        let mut fresh: HashMap<Content, Vec<usize>> = HashMap::new();
+        for (&key, &n) in &at {
+            if let Some(content) = now(n).filter(|c| before.get(key) != Some(&Some(c.clone()))) {
+                fresh.entry(content).or_default().push(n);
+            }
+        }
+        let mut out = HashMap::new();
+        for (o, old) in self.olds.iter().enumerate() {
+            let fixed = matches!(old.kind, EntityKind::Note | EntityKind::Module);
+            let Some(own) = before.get(old.cur.key.as_str()).cloned().flatten() else {
+                continue;
+            };
+            let Some(&here) = at.get(old.cur.key.as_str()) else {
+                continue;
+            };
+            if fixed || old.is_child() != self.children || agrees(old, self.item(here)) {
+                continue;
+            }
+            let short = old.cur.body_tokens.is_none_or(|t| t < self.min_tokens);
+            let mut places: BTreeSet<usize> =
+                fresh.get(&own).into_iter().flatten().copied().collect();
+            places.retain(|&n| {
+                let was = before.get(self.item(n).key.as_str()).cloned().flatten();
+                let exchanged = was.is_some() && was == now(here);
+                (!self.children || self.item(n).path == self.item(here).path)
+                    && (!short || exchanged)
+                    && !self.vetoed(old, self.item(n))
+            });
+            if !places.is_empty() {
+                places.insert(here);
+                out.insert(o, places);
+            }
+        }
+        out
+    }
+
     /// T1: the same address. An edit in place changes the content, and the entity stays. It does not
     /// stay in two cases, and the later tiers look for it. The content at the address is
     /// [`foreign`](Self::foreign). Or the entity was lost before, and other content is now at its
-    /// address.
+    /// address. An entity that is [`split`](Self::split) waits for review.
     fn run_address_tier(&mut self, same_file: bool) {
         let foreign = self.foreign();
+        let at: HashMap<&str, &Item> = self.items.iter().map(|i| (i.key.as_str(), i)).collect();
+        let mut split = self.split();
+        split.retain(|&o, _| {
+            let old = &self.olds[o];
+            self.old_bound[o].is_none()
+                && !self.old_frozen[o]
+                && !foreign(old, at[old.cur.key.as_str()])
+        });
+        for (o, places) in split {
+            self.hints[o] = Some((Tier::T1, places));
+            self.old_frozen[o] = true;
+        }
         // A symbol can go to another file: `a/__init__.py` takes the module name of `a.py`.
         let elsewhere = |o: &Old, i: &Item| same_file && o.cur.path != i.path && !agrees(o, i);
         for lost in [false, true] {
@@ -655,6 +727,7 @@ impl<'a> Pool<'a> {
             })
         };
         let foreign = self.foreign();
+        let split = self.split();
         for (group, mut olds) in old_groups {
             let Some(mut news) = new_groups.remove(&group) else {
                 continue;
@@ -701,7 +774,7 @@ impl<'a> Pool<'a> {
                 && olds.len() == 1
                 && self.olds[olds[0]].cur.key == self.item(news[0]).key;
             let foreign = one_place && foreign(&self.olds[olds[0]], self.item(news[0]));
-            if unchanged || one_place && !foreign {
+            if unchanged || one_place && !foreign && !split.contains_key(&olds[0]) {
                 for (&o, &n) in olds.iter().zip(&news) {
                     if !self.vetoed(&self.olds[o], self.item(n)) {
                         pairs.push((o, n));
@@ -724,7 +797,9 @@ impl<'a> Pool<'a> {
                 .collect();
             for &o in &all_olds {
                 if self.old_bound[o].is_none() && !left.is_empty() {
-                    self.hints[o] = Some((Tier::M5, left.clone()));
+                    let mut places = left.clone();
+                    places.extend(split.get(&o).into_iter().flatten());
+                    self.hints[o] = Some((Tier::M5, places));
                 }
                 self.old_frozen[o] = true;
             }
