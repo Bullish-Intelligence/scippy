@@ -357,6 +357,10 @@ pub enum Expr {
         head: Span,
         args: Vec<Span>,
     },
+    /// A part of a container, such as `items[1:]`.
+    Slice {
+        head: Span,
+    },
     Wrap {
         head: Span,
     },

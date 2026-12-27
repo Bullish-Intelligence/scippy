@@ -118,6 +118,7 @@
 (call function: (_) @expr.head) @expr.call
 (await (_) @expr.head) @expr.await
 (subscript value: (_) @expr.head subscript: (_) @expr.arg) @expr.index
+(subscript value: (_) @expr.head subscript: (slice)) @expr.slice
 (generic_type (_) @expr.head (type_parameter (type (_) @expr.arg))) @expr.index
 (parenthesized_expression (_) @expr.head) @expr.wrap
 (binary_operator left: (_) @expr.arg operator: "|" right: (_) @expr.arg) @expr.union

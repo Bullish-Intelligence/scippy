@@ -20,6 +20,7 @@ pub(crate) enum ExprKind {
     Call,
     Await,
     Index,
+    Slice,
     Wrap,
     Union,
     Tuple,
@@ -28,11 +29,12 @@ pub(crate) enum ExprKind {
 }
 
 impl ExprKind {
-    const ALL: [(&'static str, ExprKind); 9] = [
+    const ALL: [(&'static str, ExprKind); 10] = [
         ("attr", Self::Attr),
         ("call", Self::Call),
         ("await", Self::Await),
         ("index", Self::Index),
+        ("slice", Self::Slice),
         ("wrap", Self::Wrap),
         ("union", Self::Union),
         ("tuple", Self::Tuple),
@@ -491,6 +493,10 @@ pub(crate) enum ExprRule {
         whole: Slot,
         head: Slot,
     },
+    Slice {
+        whole: Slot,
+        head: Slot,
+    },
     Index {
         whole: Slot,
         head: Slot,
@@ -939,6 +945,10 @@ impl<'q> Shape<'q> {
                 head: self.required(C::ExprHead)?,
             },
             ExprKind::Wrap => ExprRule::Wrap {
+                whole,
+                head: self.required(C::ExprHead)?,
+            },
+            ExprKind::Slice => ExprRule::Slice {
                 whole,
                 head: self.required(C::ExprHead)?,
             },

@@ -412,6 +412,7 @@ impl<'a> Collector<'a> {
             ExprRule::Call { whole, head } => (*whole, Expr::Call { head: m.one(*head) }),
             ExprRule::Await { whole, head } => (*whole, Expr::Await { head: m.one(*head) }),
             ExprRule::Wrap { whole, head } => (*whole, Expr::Wrap { head: m.one(*head) }),
+            ExprRule::Slice { whole, head } => (*whole, Expr::Slice { head: m.one(*head) }),
             ExprRule::Index {
                 whole,
                 head,
@@ -456,8 +457,13 @@ impl<'a> Collector<'a> {
     }
 }
 
-/// Several matches of one node name its arguments one by one.
+/// Several matches of one node name its arguments one by one. A slice says more than the index
+/// that the same node is.
 fn absorb(old: &mut Expr, new: Expr) {
+    if matches!(new, Expr::Slice { .. }) {
+        *old = new;
+        return;
+    }
     let (
         Expr::Index { args: mine, .. } | Expr::Union(mine) | Expr::Tuple(mine),
         Expr::Index { args: theirs, .. } | Expr::Union(theirs) | Expr::Tuple(theirs),

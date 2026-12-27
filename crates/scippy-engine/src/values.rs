@@ -80,6 +80,7 @@ impl Resolver<'_> {
                 _ => unknown(),
             },
             Expr::Index { head, .. } => self.index_elem(&self.ty_of_expr(file, *head)),
+            Expr::Slice { head } => self.slice_of(self.ty_of_expr(file, *head)),
             Expr::Union(_) | Expr::Tuple(_) | Expr::Str { .. } => unknown(),
         }
     }
@@ -391,6 +392,20 @@ impl Resolver<'_> {
                 other => unknown_after(other),
             };
             extend_unique(&mut out, element);
+        }
+        out
+    }
+
+    /// A part of a container: a slice of a built-in value, or of one outside the project, is of
+    /// the same type. What a class of the project gives, its code decides.
+    fn slice_of(&self, ty: Ty) -> Ty {
+        let mut out = Ty::new();
+        for atom in ty {
+            let part = match atom {
+                Atom::Builtin(..) | Atom::Ext(..) | Atom::None | Atom::TooDeep => vec![atom],
+                _ => unknown(),
+            };
+            extend_unique(&mut out, part);
         }
         out
     }

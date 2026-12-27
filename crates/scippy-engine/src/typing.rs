@@ -290,7 +290,7 @@ impl Resolver<'_> {
                 }
                 ty.into_iter().flat_map(instance).collect()
             }
-            Expr::Call { .. } | Expr::Await { .. } => unknown(),
+            Expr::Call { .. } | Expr::Await { .. } | Expr::Slice { .. } => unknown(),
         }
     }
 

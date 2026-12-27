@@ -843,6 +843,8 @@ def use(names: list[str], **rest: int):
     empty.append(joined)
     set(names).add(joined)
     (1).real
+    names[1:].count(joined)
+    {}.setdefault(joined, [])
 ";
     let (_scratch, indexed) = index_files(&[("m.py", text)]);
     let at = |context, word| indexed.symbols_of("m.py", context, word);
@@ -852,6 +854,10 @@ def use(names: list[str], **rest: int):
     assert_eq!(at("empty.append", "append"), [builtin("list#append().")]);
     assert_eq!(at(".add(", "add"), [builtin("set#add().")]);
     assert_eq!(at("(1).real", "real"), [builtin("int#real().")]);
+    // A part of a list is a list, not one of its elements.
+    assert_eq!(at("[1:].count", "count"), [builtin("list#count().")]);
+    // What typeshed declares only on a class of `typing` is in the data too.
+    assert_eq!(at("{}.setdefault", "setdefault"), [builtin("dict#setdefault().")]);
 }
 
 #[test]
