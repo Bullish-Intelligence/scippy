@@ -32,6 +32,11 @@
 ; A type without a name holds its members. A named one does so through its `type_spec`.
 [
   (composite_literal type: [(struct_type) (interface_type)] @scope)
+  (type_case [(struct_type) (interface_type)] @scope)
+  (type_elem [(struct_type) (interface_type)] @scope)
+  (function_declaration result: [(struct_type) (interface_type)] @scope)
+  (method_declaration result: [(struct_type) (interface_type)] @scope)
+  (func_literal result: [(struct_type) (interface_type)] @scope)
   (slice_type element: [(struct_type) (interface_type)] @scope)
   (array_type element: [(struct_type) (interface_type)] @scope)
   (implicit_length_array_type element: [(struct_type) (interface_type)] @scope)

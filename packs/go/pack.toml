@@ -63,7 +63,7 @@ class_order = "breadth"
 tuples = ["tuple"]
 ignore_bases = ["any", "comparable", "error"]
 # A dot import brings the exported names only.
-glob_capitalized = true
+capitalized_exports = true
 
 # The arguments that a loop yields as its first variable: the key of a map, the value of a
 # channel. The first variable of a slice is an index.

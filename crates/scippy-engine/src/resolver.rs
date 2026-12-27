@@ -402,13 +402,13 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn is_private(&self, name: &str) -> bool {
+    pub(crate) fn is_private(&self, name: &str) -> bool {
         let types = &self.pack.types;
         let prefixed = types
             .glob_private
             .as_ref()
             .is_some_and(|prefix| name.starts_with(prefix.as_str()));
-        prefixed || types.glob_capitalized && !name.starts_with(char::is_uppercase)
+        prefixed || types.capitalized_exports && !name.starts_with(char::is_uppercase)
     }
 
     /// An import of a folder, or of a name from a folder: a file below it is a module, and a folder

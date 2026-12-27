@@ -60,7 +60,7 @@ const QUERY: &str = r##"
   (#set! definition.namespace "field"))
 ((type_spec name: (type_identifier) @name type: (struct_type) @body) @definition.class
   (#set! definition.namespace "any"))
-((type_spec name: (type_identifier) @name type: [(slice_type) (map_type) (function_type)] @body)
+((type_spec name: (type_identifier) @name type: [(slice_type) (map_type) (function_type)] @body @type)
   @definition.class (#set! definition.namespace "any"))
 (field_declaration name: (field_identifier) @name type: (_) @type) @definition.field
 ((field_declaration !name type: (type_identifier) @name @type) @definition.field
@@ -109,6 +109,23 @@ const QUERY: &str = r##"
 
 (composite_literal type: (_) @reference.of
   body: (literal_value (keyed_element key: (literal_element (identifier) @reference.field))))
+; A value in a literal can elide its type: it is an element of the literal around it.
+(composite_literal type: (_) @expr.head body: (literal_value) @expr.wrap)
+(literal_value [(literal_element (literal_value) @expr.element)
+  (keyed_element (literal_element) . (literal_element (literal_value) @expr.element))
+]) @expr.head
+(literal_value (keyed_element . (literal_element (literal_value) @expr.key))) @expr.head
+(literal_value [
+  (literal_element (literal_value (keyed_element . (literal_element (identifier) @reference.field))) @reference.of)
+  (keyed_element (literal_element) . (literal_element (literal_value
+    (keyed_element . (literal_element (identifier) @reference.field))) @reference.of))
+  (keyed_element . (literal_element (literal_value
+    (keyed_element . (literal_element (identifier) @reference.field))) @reference.of))])
+(generic_type type: (_) @expr.head) @expr.wrap
+(generic_type type: (type_identifier) @reference.any)
+((labeled_statement label: (label_name) @name @definition.variable)
+  (#set! definition.namespace "label"))
+(continue_statement (label_name) @reference.label)
 
 (identifier) @reference
 (type_identifier) @reference.type
@@ -781,4 +798,108 @@ fn a_method_of_an_unknown_type_hides_deeper_members_of_its_name() {
     assert_eq!(found(&rows, "a/a.go", 11, "M"), ["a/a.go:M@3"]);
     // Another unit has no such method.
     assert_eq!(found(&rows, "c/c.go", 6, "M"), ["c/c.go:M@3"]);
+}
+
+#[test]
+fn a_literal_that_elides_its_type_is_an_element_of_the_literal_around_it() {
+    let code = "\
+package m
+type T struct{ name string }
+type List []T
+type Table map[string]List
+type Keys map[T]int
+func use(name string) {
+	Keys{{name: name}: 1}
+	List{{name: name}}
+	[][]T{{{name: name}}}
+	Table{\"a\": {{name: name}}}
+	Elsewhere{{name: 1}}
+}
+";
+    let r = answers(code);
+    for line in [7, 8, 9, 10] {
+        assert_eq!(r.on(line, "name"), "name@2", "line {line}");
+    }
+    assert_eq!(r.on(11, "name"), "receiver-unknown");
+}
+
+#[test]
+fn a_label_and_a_value_of_one_name_are_apart() {
+    let code = "\
+package m
+func use(out int) {
+out:
+	for {
+		out = 1
+		continue out
+	}
+	continue gone
+}
+";
+    let r = answers(code);
+    assert_eq!(r.on(5, "out"), "out@2");
+    assert_eq!(r.on(6, "out"), "out@3");
+    assert_eq!(r.on(8, "gone"), "no-binding");
+}
+
+/// A grammar can read `f[A](x)` as a call of an element, and `f[A, B](x)` as a conversion.
+#[test]
+fn a_function_with_type_arguments_is_called() {
+    let code = "\
+package m
+type T struct{ v int }
+func one() *T {}
+func use() {
+	one[int]().v
+	a := one[int, int](1)
+	a.v
+}
+";
+    let r = answers(code);
+    assert_eq!(r.on(5, "v"), "v@2");
+    assert_eq!(r.on(7, "v"), "v@2");
+}
+
+/// Two files that a build chooses between can declare one name as two kinds of type.
+#[test]
+fn every_class_of_a_name_counts() {
+    let code = "\
+package m
+type T []int
+type T struct{ v int }
+func use(t T) {
+	t.v
+}
+";
+    assert_eq!(answers(code).on(5, "v"), "v@3");
+}
+
+#[test]
+fn a_key_that_stays_in_its_module_is_no_field_of_an_outside_type() {
+    let table = TABLE.replace("[types]\n", "[types]\ncapitalized_exports = true\n");
+    let code = "\
+package m
+import \"example.com/out\"
+var key int
+func use() {
+	out.Set{key: 1}
+	out.Set{Key: 1}
+}
+";
+    let r = answers_with(&table, code);
+    assert_eq!(r.on(5, "key"), "key@3");
+    assert_eq!(r.on(6, "Key"), "receiver-unknown");
+}
+
+#[test]
+fn a_value_of_a_named_function_type_is_called() {
+    let code = "\
+package m
+type T struct{ v int }
+type Make func() *T
+func use(m Make) {
+	m().v
+}
+";
+    assert_eq!(answers(code).on(5, "v"), "v@2");
 }

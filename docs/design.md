@@ -193,9 +193,19 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
   name; `[types.iterate]`, `[types.index]`, `types.tuples` and `[types.call]` read the class. A call
   of such a type gives a value of it, so it covers conversions and literals. A list of one type
   in a class of `types.tuples`, such as one result in parentheses, is that type.
-- `types.glob_capitalized`: a star import brings only the names that start with an uppercase
-  letter.
+- `types.capitalized_exports`: only the names that start with an uppercase letter leave their
+  module. A key of another name in a literal of a type outside the project is a plain name, and a
+  star import brings no other name.
 - `@expr.cast` with `@expr.head`: a value of the written type at the head, such as a type assertion.
+  A conversion to the name of a function is a call of it, because a grammar can read `f[A, B](x)`
+  as a conversion. A class or a function that is indexed and called, `f[A](x)`, is the callee.
+- `@expr.element` and `@expr.key` with `@expr.head`: a part of the container that the head writes,
+  which does not write its type, such as a value or a key in a literal. It has the type that an
+  index of the container yields, or the type that a loop over it yields first.
+- `@reference.label`: the name of a label. A declaration with `definition.namespace "label"` is
+  one, and only such a reference finds it.
+- A call of a value of a class that is declared as a container of `[types.call]`, such as a name
+  for a function type, is a call of the container.
 - `[types.call]`: by container, the arguments that a call of a value of it yields.
 - `class_order = "breadth"`: the bases level by level. A member at the smallest depth wins, several
   at one depth are all candidates, and a base outside the project at a depth with no member of the

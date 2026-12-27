@@ -14,7 +14,8 @@ use crate::capture::{
     BindsRule, DefinitionRule, ExprRule, MemberRule, RangeRule, Rule, ScopedRule,
 };
 use crate::facts::{
-    ANY, Expr, Extension, FIELDS, Glob, Narrow, Ref, RefKind, TYPES, TypeParam, VALUES, Written,
+    ANY, Expr, Extension, FIELDS, Glob, LABELS, Narrow, Ref, RefKind, TYPES, TypeParam, VALUES,
+    Written,
 };
 use crate::pack::Pack;
 use crate::span::Span;
@@ -137,6 +138,7 @@ impl<'a> Collector<'a> {
             Rule::Plain(slot) => self.offer(m.one(*slot), RefKind::Plain),
             Rule::PlainType(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, TYPES),
             Rule::PlainAny(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, ANY),
+            Rule::PlainLabel(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, LABELS),
             Rule::Member(r) => self.member(r, m),
             Rule::Named { name, callee } => {
                 let kind = RefKind::Named {
@@ -452,6 +454,13 @@ impl<'a> Collector<'a> {
             ExprRule::Await { whole, head } => (*whole, Expr::Await { head: m.one(*head) }),
             ExprRule::Wrap { whole, head } => (*whole, Expr::Wrap { head: m.one(*head) }),
             ExprRule::Slice { whole, head } => (*whole, Expr::Slice { head: m.one(*head) }),
+            ExprRule::Element { whole, head, key } => (
+                *whole,
+                Expr::Element {
+                    head: m.one(*head),
+                    key: *key,
+                },
+            ),
             ExprRule::Index {
                 whole,
                 head,

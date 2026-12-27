@@ -5,7 +5,7 @@
   (#not-eq? @name "_"))
 ((var_spec name: (identifier) @name @definition.variable type: (_) @type)
   (#not-eq? @name "_"))
-((const_spec name: (identifier) @name @definition.variable type: (_) @type)
+((const_spec (identifier) @name @definition.variable type: (_) @type)
   (#not-eq? @name "_"))
 
 ; One name takes the whole value.
@@ -14,6 +14,8 @@
   (#not-eq? @name "_"))
 ((short_var_declaration left: (expression_list . (identifier) @name @definition.variable .)
   right: (expression_list . (_) @value .))
+  (#not-eq? @name "_"))
+((const_spec . (identifier) @name @definition.variable . value: (expression_list . (_) @value .))
   (#not-eq? @name "_"))
 ; Several names of one call take its results in order.
 ((short_var_declaration
@@ -69,7 +71,7 @@
   value: (_) @value)
   (#not-eq? @name "_"))
 (type_switch_statement alias: (expression_list (identifier) @narrow.name)
-  (type_case . (_) @narrow.type . (statement_list) @narrow.range))
+  (type_case . (_) @narrow.type . (comment)* . (statement_list) @narrow.range))
 
 ((function_declaration name: (identifier) @name result: (_) @returns) @definition.function
   (#not-eq? @name "_"))
@@ -83,13 +85,26 @@
 ; Expressions.
 (selector_expression operand: (_) @expr.head field: (field_identifier) @expr.member) @expr.attr
 (qualified_type package: (package_identifier) @expr.head name: (type_identifier) @expr.member) @expr.attr
-(call_expression function: (_) @expr.head) @expr.call
+((call_expression function: (_) @expr.head) @expr.call
+  (#not-eq? @expr.head "append"))
+; `append(s, x)` is a value of the type of `s`.
+((call_expression function: (identifier) @_function
+  arguments: (argument_list . (_) @expr.head)) @expr.wrap
+  (#eq? @_function "append"))
 ; `new(T)` and `make(T, n)` give a value of the written type.
 ((call_expression function: (identifier) @_function
   arguments: (argument_list . (_) @expr.head)) @expr.cast
   (#any-of? @_function "new" "make"))
-; `T{...}` is a value of T.
-(composite_literal type: (_) @expr.head) @expr.call
+; `T{...}` is a value of the written type T, also when T is written where it stands.
+(composite_literal type: (_) @expr.head) @expr.cast
+; A value in a literal can elide its type: it is an element of the literal around it. A key of a
+; map can too, and it is a key of that literal.
+(composite_literal type: (_) @expr.head body: (literal_value) @expr.wrap)
+(literal_value [
+  (literal_element (literal_value) @expr.element)
+  (keyed_element (literal_element) . (literal_element (literal_value) @expr.element))
+]) @expr.head
+(literal_value (keyed_element . (literal_element (literal_value) @expr.key))) @expr.head
 (pointer_type (_) @expr.head) @expr.wrap
 (parenthesized_type (_) @expr.head) @expr.wrap
 (unary_expression operator: "&" operand: (_) @expr.head) @expr.wrap
@@ -98,6 +113,7 @@
 (parenthesized_expression (_) @expr.head) @expr.wrap
 (slice_expression operand: (_) @expr.head) @expr.wrap
 (generic_type type: (_) @expr.head) @expr.wrap
+(type_instantiation_expression type: (_) @expr.head) @expr.wrap
 (index_expression operand: (_) @expr.head) @expr.index
 (type_assertion_expression type: (_) @expr.head) @expr.cast
 (type_conversion_expression type: (_) @expr.head) @expr.cast

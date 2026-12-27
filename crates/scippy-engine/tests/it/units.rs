@@ -299,7 +299,7 @@ fn a_star_import_can_bring_the_capitalized_names_only() {
             "global app\nstar(\"lib\")\nx = Big\ny = small\n",
         ),
     ];
-    let table = format!("{TABLE}\n[types]\nglob_capitalized = true\n");
+    let table = format!("{TABLE}\n[types]\ncapitalized_exports = true\n");
     let rows = rows(&inventory_of(&table, &files), false);
     assert_eq!(at(&rows, "app/a.py", "Big"), ["lib/a.py:Big"]);
     assert_eq!(at(&rows, "app/a.py", "small"), ["glob-import-in-file"]);

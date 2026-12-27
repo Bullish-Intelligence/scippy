@@ -10,7 +10,7 @@ use std::fmt;
 
 use scippy_model::DeclKind;
 
-use crate::facts::{ANY, FIELDS, TYPES, VALUES};
+use crate::facts::{ANY, FIELDS, LABELS, TYPES, VALUES};
 use crate::syntax::{Presence, Query, Slot};
 
 /// The kind of an expression node that a pattern names.
@@ -22,6 +22,8 @@ pub(crate) enum ExprKind {
     Index,
     Slice,
     Wrap,
+    Element,
+    Key,
     Union,
     Tuple,
     Str,
@@ -30,13 +32,15 @@ pub(crate) enum ExprKind {
 }
 
 impl ExprKind {
-    const ALL: [(&'static str, ExprKind); 11] = [
+    const ALL: [(&'static str, ExprKind); 13] = [
         ("attr", Self::Attr),
         ("call", Self::Call),
         ("await", Self::Await),
         ("index", Self::Index),
         ("slice", Self::Slice),
         ("wrap", Self::Wrap),
+        ("element", Self::Element),
+        ("key", Self::Key),
         ("union", Self::Union),
         ("tuple", Self::Tuple),
         ("str", Self::Str),
@@ -140,6 +144,7 @@ enum Capture {
     VisibleAfter,
     VisibleUntil,
     ReferenceAny,
+    ReferenceLabel,
     UnitName,
     ReferenceField,
     ReferenceOf,
@@ -175,7 +180,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 80] = [
+const FIXED: [(&str, Capture); 81] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -241,6 +246,7 @@ const FIXED: [(&str, Capture); 80] = [
     ("visible.after", Capture::VisibleAfter),
     ("visible.until", Capture::VisibleUntil),
     ("reference.any", Capture::ReferenceAny),
+    ("reference.label", Capture::ReferenceLabel),
     ("path", Capture::Path),
     ("path.scope", Capture::PathScope),
     ("path.name", Capture::PathName),
@@ -302,6 +308,8 @@ pub(crate) enum Rule {
     PlainType(Slot),
     /// A name that can stand for a type or a value, such as a name in the text of a macro call.
     PlainAny(Slot),
+    /// The name of a label, which only a label declares.
+    PlainLabel(Slot),
     /// The last name of a path of names, in what the names before it stand for.
     Scoped(ScopedRule),
     /// An import that holds a tree of paths. `[import-tree]` of the pack names its nodes.
@@ -550,6 +558,11 @@ pub(crate) enum ExprRule {
     Wrap {
         whole: Slot,
         head: Slot,
+    },
+    Element {
+        whole: Slot,
+        head: Slot,
+        key: bool,
     },
     Union {
         whole: Slot,
@@ -802,6 +815,7 @@ impl<'q> Shape<'q> {
             Anchor::Plain => Rule::Plain(self.required(C::Reference)?),
             Anchor::PlainType => Rule::PlainType(self.required(C::ReferenceType)?),
             Anchor::PlainAny => Rule::PlainAny(self.required(C::ReferenceAny)?),
+            Anchor::PlainLabel => Rule::PlainLabel(self.required(C::ReferenceLabel)?),
             Anchor::Scoped => Rule::Scoped(ScopedRule {
                 whole: self.optional(C::Path)?,
                 scope: self.optional(C::PathScope)?,
@@ -968,6 +982,7 @@ impl<'q> Shape<'q> {
                 ("type", TYPES),
                 ("any", ANY),
                 ("field", FIELDS),
+                ("label", LABELS),
             ],
         )
     }
@@ -1042,6 +1057,11 @@ impl<'q> Shape<'q> {
                 whole,
                 head: self.required(C::ExprHead)?,
             },
+            ExprKind::Element | ExprKind::Key => ExprRule::Element {
+                whole,
+                head: self.required(C::ExprHead)?,
+                key: kind == ExprKind::Key,
+            },
             ExprKind::Slice => ExprRule::Slice {
                 whole,
                 head: self.required(C::ExprHead)?,
@@ -1081,6 +1101,7 @@ enum Anchor {
     Plain,
     PlainType,
     PlainAny,
+    PlainLabel,
     Scoped,
     ImportTree,
     ModuleFile,
@@ -1122,6 +1143,7 @@ impl Anchor {
             Capture::Reference => Self::Plain,
             Capture::ReferenceType => Self::PlainType,
             Capture::ReferenceAny => Self::PlainAny,
+            Capture::ReferenceLabel => Self::PlainLabel,
             Capture::PathName => Self::Scoped,
             Capture::ImportTree => Self::ImportTree,
             Capture::ModuleFile => Self::ModuleFile,

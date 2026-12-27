@@ -81,10 +81,26 @@ impl Resolver<'_> {
             },
             Expr::Index { head, .. } => self.index_elem(&self.ty_of_expr(file, *head)),
             Expr::Slice { head } => self.slice_of(self.ty_of_expr(file, *head)),
-            Expr::Cast { ty } => self.ty_of_annotation(file, *ty, None),
-            Expr::Container { .. } => self.ty_of_annotation(file, span, None),
+            Expr::Cast { ty } => self.converted(self.ty_of_annotation(file, *ty, None)),
+            Expr::Element { .. } | Expr::Container { .. } => {
+                self.ty_of_annotation(file, span, None)
+            }
             Expr::Union(_) | Expr::Tuple(_) | Expr::Str { .. } => unknown(),
         }
+    }
+
+    /// The value of a conversion to `ty`. A grammar can read a call of a function with type
+    /// arguments, `f[A, B](x)`, as a conversion: a conversion to a function is a call of it.
+    fn converted(&self, ty: Ty) -> Ty {
+        let mut out = Ty::new();
+        for atom in ty {
+            let value = match &atom {
+                Atom::Func(func, bound) => self.returned(*func, bound.as_deref(), Calling::Direct),
+                _ => vec![atom],
+            };
+            extend_unique(&mut out, value);
+        }
+        out
     }
 
     /// A plain name: the type that a test narrows it to, or the type of its declaration.
@@ -185,6 +201,15 @@ impl Resolver<'_> {
         }
         let mut out = Ty::new();
         for atom in self.ty_of_callee(file, callee) {
+            // A value of a class that names another type, such as a name for a function type, is
+            // called as a value of that type.
+            let atom = match &atom {
+                Atom::Inst(class, _) => match self.written_as(*class).as_deref() {
+                    Some([called @ Atom::Builtin(..)]) => called.clone(),
+                    _ => atom,
+                },
+                _ => atom,
+            };
             let result = match (&atom, calling) {
                 (Atom::Class(class), Calling::Direct) => vec![Atom::Inst(*class, Vec::new())],
                 (Atom::Func(func, bound), _) => self.returned(*func, bound.as_deref(), calling),
@@ -250,11 +275,11 @@ impl Resolver<'_> {
             .is_some_and(|scope| facts.index.parameters.contains_key(&scope))
     }
 
-    /// The type of the called expression. A class with type arguments, `Box[int]()`, calls the
-    /// class.
+    /// The type of the called expression. A class or a function with type arguments,
+    /// `Box[int]()`, calls the class or the function.
     pub(crate) fn ty_of_callee(&self, file: FileId, callee: Span) -> Ty {
         if let Some(Expr::Index { head, .. }) = self.facts(file).exprs.get(&callee)
-            && let ty @ [Atom::Class(_)] = self.ty_of_expr(file, *head).as_slice()
+            && let ty @ [Atom::Class(_) | Atom::Func(..)] = self.ty_of_expr(file, *head).as_slice()
         {
             return ty.to_vec();
         }

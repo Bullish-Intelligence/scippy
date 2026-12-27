@@ -118,14 +118,17 @@ impl Resolver<'_> {
         }
     }
 
-    /// The type of a name that several declarations bind. A written type wins.
+    /// The type of a name that several declarations bind. A written type wins, unless it is
+    /// that of a class, which is a type of its own beside the other classes of the name, such as
+    /// in two files that a build chooses between.
     fn defs_ty(&self, ids: &[DefId]) -> Ty {
         let written: Vec<DefId> = ids
             .iter()
             .copied()
             .filter(|id| self.def(*id).written().is_some_and(|w| w.ty.is_some()))
             .collect();
-        let used = if written.is_empty() { ids } else { &written };
+        let classes_only = written.iter().all(|id| self.member_scope(*id).is_some());
+        let used = if classes_only { ids } else { &written };
         let mut out = Ty::new();
         for id in used {
             extend_unique(&mut out, self.def_ty(*id));
@@ -294,6 +297,14 @@ impl Resolver<'_> {
                 ty.into_iter().flat_map(instance).collect()
             }
             Expr::Cast { ty } => self.ty_of_annotation(file, *ty, holder),
+            Expr::Element { head, key } => {
+                let container = self.ty_of_annotation(file, *head, holder);
+                if *key {
+                    self.iter_elem(&container)
+                } else {
+                    self.index_elem(&container)
+                }
+            }
             Expr::Container { class, args } => {
                 let mut args = self.annotation_args(file, args, holder);
                 // A list of one type with no name, such as one result in parentheses, is no

@@ -72,6 +72,12 @@ impl Resolver<'_> {
     /// a key, the name is a plain name.
     fn field_or_plain(&self, file: FileId, ty: &Ty, reference: RefIndex) -> Answer {
         let r = self.facts(file).reference(reference);
+        // A name that its module keeps to itself is no field of a type outside the project: no
+        // code here could write it as one.
+        let outside = |a: &Atom| matches!(a, Atom::Ext(..));
+        if self.is_private(&r.name) && !ty.is_empty() && ty.iter().all(outside) {
+            return self.plain_ns(file, &r.name, r.span.start, r.namespace);
+        }
         let answer = self.member_of(file, ty, &r.name);
         let field = |entity: &Entity| {
             let mut kinds = entity.sites().iter().map(|s| self.def(*s).kind());

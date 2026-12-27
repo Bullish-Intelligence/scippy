@@ -92,7 +92,7 @@ pub(crate) struct RawTypes {
     iter_methods: Vec<String>,
     glob_private: Option<String>,
     #[serde(default)]
-    glob_capitalized: bool,
+    capitalized_exports: bool,
     class_order: Option<RawClassOrder>,
     inconsistent_order: Option<RawInconsistent>,
     #[serde(default)]
@@ -194,8 +194,9 @@ pub(crate) struct TypeTable {
     pub iter_methods: Vec<String>,
     /// A star import skips names that start with this text.
     pub glob_private: Option<String>,
-    /// A star import brings only the names that start with an uppercase letter.
-    pub glob_capitalized: bool,
+    /// Only the names that start with an uppercase letter leave their module: a star import
+    /// brings no other, and no other module names a field of such a name.
+    pub capitalized_exports: bool,
     pub class_order: ClassOrder,
     pub packing: Option<PackingNames>,
 }
@@ -219,7 +220,7 @@ impl TryFrom<RawTypes> for TypeTable {
             enter: raw.enter,
             iter_methods: raw.iter_methods,
             glob_private: raw.glob_private,
-            glob_capitalized: raw.glob_capitalized,
+            capitalized_exports: raw.capitalized_exports,
             class_order: class_order(raw.class_order, raw.inconsistent_order)?,
             packing: raw.packing.map(|p| PackingNames {
                 positional: p.positional,

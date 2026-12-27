@@ -7,3 +7,6 @@ func Error(err error) string {
 	}
 	return err.Error()
 }
+
+// Style is how to write.
+type Style int

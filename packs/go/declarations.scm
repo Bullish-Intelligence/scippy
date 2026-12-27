@@ -41,6 +41,11 @@
 ; own, and a value of it has them.
 ([
   (composite_literal type: [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
+  (type_case [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
+  (type_elem [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
+  (function_declaration result: [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
+  (method_declaration result: [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
+  (func_literal result: [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
   (slice_type element: [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
   (array_type element: [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
   (implicit_length_array_type element: [(struct_type "struct" @name) (interface_type "interface" @name)] @definition.class @body)
@@ -69,6 +74,12 @@
   (#set! definition.also-reference "true")
   (#not-eq? @name "_"))
 
+; A defined type has the fields of the type that it is written as, and the methods of an
+; interface. It has not the methods of another type, which code that compiles never names.
+((type_spec name: (type_identifier) @name
+  type: [(type_identifier) (qualified_type) (generic_type)] @base) @definition.class
+  (#not-eq? @name "_"))
+
 ; Embedded types of structs and interfaces bring their members.
 ((type_spec name: (type_identifier) @name type: (struct_type (field_declaration_list
   (field_declaration !name type: [(type_identifier) (qualified_type) (generic_type)] @base)))) @definition.class
@@ -77,8 +88,9 @@
   (type_elem . [(type_identifier) (qualified_type) (generic_type)] @base .))) @definition.interface
   (#not-eq? @name "_"))
 
-; Constants and variables. A name "_" declares nothing.
-((const_spec name: (identifier) @name @definition.variable)
+; Constants and variables. A name "_" declares nothing. The grammar gives only the first name of a
+; constant the field `name`, so the patterns take each name that stands in the spec itself.
+((const_spec (identifier) @name @definition.variable)
   (#not-eq? @name "_"))
 ((var_spec name: (identifier) @name @definition.variable)
   (#not-eq? @name "_"))
@@ -94,12 +106,17 @@
 ((type_switch_statement alias: (expression_list (identifier) @name @definition.variable))
   (#not-eq? @name "_"))
 
-; A local variable is bound only after its declaration: `x := x + 1` reads the outer `x`.
+; A local variable or constant is bound only after its declaration: `x := x + 1` reads the
+; outer `x`.
+((statement_list (const_declaration
+  (const_spec (identifier) @name @definition.variable) @visible.after))
+  (#not-eq? @name "_"))
 ((statement_list (short_var_declaration
   left: (expression_list (identifier) @name @definition.variable)) @visible.after)
   (#not-eq? @name "_"))
-((statement_list (var_declaration
-  (var_spec name: (identifier) @name @definition.variable) @visible.after))
+((statement_list (var_declaration [
+  (var_spec name: (identifier) @name @definition.variable) @visible.after
+  (var_spec_list (var_spec name: (identifier) @name @definition.variable) @visible.after)]))
   (#not-eq? @name "_"))
 
 ; Parameters, receivers and named results.
@@ -122,16 +139,48 @@
   body: (block) @visible)
   (#not-eq? @name "_"))
 
+; A signature with no body, such as a function type, has names that nothing sees: in
+; `func(labels labels.Labels)` the type names the package.
+([(function_type parameters: (parameter_list [
+    (parameter_declaration name: (identifier) @name @definition.parameter @visible)
+    (variadic_parameter_declaration name: (identifier) @name @definition.parameter @visible)]))
+  (function_type result: (parameter_list
+    (parameter_declaration name: (identifier) @name @definition.parameter @visible)))
+  (method_elem parameters: (parameter_list [
+    (parameter_declaration name: (identifier) @name @definition.parameter @visible)
+    (variadic_parameter_declaration name: (identifier) @name @definition.parameter @visible)]))
+  (method_elem result: (parameter_list
+    (parameter_declaration name: (identifier) @name @definition.parameter @visible)))]
+  (#not-eq? @name "_"))
+((function_declaration !body parameters: (parameter_list [
+    (parameter_declaration name: (identifier) @name @definition.parameter @visible)
+    (variadic_parameter_declaration name: (identifier) @name @definition.parameter @visible)]))
+  (#not-eq? @name "_"))
+
 ; Type parameters, and those that a generic receiver declares: func (s *Stack[T]) Push(v T).
 ((type_parameter_declaration name: (identifier) @name @definition.type_parameter)
   (#set! definition.namespace "any")
   (#not-eq? @name "_"))
+; A value of a type parameter has the methods of its constraint. `any` and `comparable` have
+; none. A result that names such a type parameter has no known type.
+((function_declaration
+  type_parameters: (type_parameter_list (type_parameter_declaration
+    name: (identifier) @type-param.name
+    type: (type_constraint . [(type_identifier) (qualified_type) (generic_type)] @type-param.bound .)))) @type-param.range
+  (#not-any-of? @type-param.bound "any" "comparable"))
 ((method_declaration receiver: (parameter_list (parameter_declaration type: [
     (generic_type type_arguments: (type_arguments (type_elem (type_identifier) @name @definition.type_parameter)))
     (pointer_type (generic_type type_arguments: (type_arguments (type_elem (type_identifier) @name @definition.type_parameter))))
   ])))
   (#set! definition.namespace "any")
   (#not-eq? @name "_"))
+
+; Labels have names of their own. `break`, `continue` and `goto` name one.
+((labeled_statement label: (label_name) @name @definition.variable)
+  (#set! definition.namespace "label"))
+(break_statement (label_name) @reference.label)
+(continue_statement (label_name) @reference.label)
+(goto_statement (label_name) @reference.label)
 
 ; References.
 (identifier) @reference
@@ -141,8 +190,11 @@
 (import_spec name: (package_identifier) @ignore)
 
 ; The grammar reads `fs[i](x)`, a call of an element of a list of functions, as a conversion
-; to a generic type. Both names can be a value or a type.
+; to a generic type, and `f[A, B]`, a function with its type arguments, as a generic type. A name
+; in these places can be a value or a type.
 (type_conversion_expression type: (generic_type type: (type_identifier) @reference.any))
+(argument_list (generic_type type: (type_identifier) @reference.any))
+(type_instantiation_expression type: (type_identifier) @reference.any)
 (type_conversion_expression type: (generic_type
   type_arguments: (type_arguments (type_elem (type_identifier) @reference.any))))
 
@@ -156,34 +208,15 @@
 (qualified_type package: (package_identifier) @reference)
 
 ; The key of a composite literal of a struct is a field of its type. A key of another type,
-; such as a map, is a plain name. An element can elide its type: the element type of the slice,
-; array or map is then the type of its keys.
+; such as a map, is a plain name.
 (composite_literal type: (_) @reference.of
   body: (literal_value (keyed_element . (literal_element (identifier) @reference.field))))
-(composite_literal
-  type: [(slice_type element: (_) @reference.of) (array_type element: (_) @reference.of)
-    (implicit_length_array_type element: (_) @reference.of)]
-  body: (literal_value [
-    (literal_element (literal_value (keyed_element . (literal_element (identifier) @reference.field))))
-    (keyed_element (literal_element) . (literal_element (literal_value
-      (keyed_element . (literal_element (identifier) @reference.field)))))
-  ]))
-(composite_literal
-  type: (map_type key: (_) @reference.of)
-  body: (literal_value (keyed_element . (literal_element (literal_value
-    (keyed_element . (literal_element (identifier) @reference.field)))))))
-(composite_literal
-  type: (map_type value: (_) @reference.of)
-  body: (literal_value (keyed_element (literal_element) . (literal_element (literal_value
-    (keyed_element . (literal_element (identifier) @reference.field)))))))
-; The type that an elided literal has stands elsewhere, such as in the declaration of a named
-; slice. Its keys get no target.
-(composite_literal
-  type: [(type_identifier) (qualified_type) (generic_type)]
-  body: (literal_value [
-    (literal_element (literal_value (keyed_element . (literal_element (identifier) @reference.field))) @reference.of)
-    (keyed_element (literal_element) . (literal_element (literal_value
-      (keyed_element . (literal_element (identifier) @reference.field))) @reference.of))
-  ]))
-; Two levels down, the type is not followed either.
-(literal_value [(literal_element (literal_value [(literal_element (literal_value (keyed_element . (literal_element (identifier) @reference.field))) @reference.of) (keyed_element (literal_element (literal_value (keyed_element . (literal_element (identifier) @reference.field))) @reference.of))])) (keyed_element (literal_element (literal_value [(literal_element (literal_value (keyed_element . (literal_element (identifier) @reference.field))) @reference.of) (keyed_element (literal_element (literal_value (keyed_element . (literal_element (identifier) @reference.field))) @reference.of))])))])
+; An element can elide its type: the element of the literal around it is then the type of its
+; keys (`types.scm`).
+(literal_value [
+  (literal_element (literal_value (keyed_element . (literal_element (identifier) @reference.field))) @reference.of)
+  (keyed_element (literal_element) . (literal_element (literal_value
+    (keyed_element . (literal_element (identifier) @reference.field))) @reference.of))
+  (keyed_element . (literal_element (literal_value
+    (keyed_element . (literal_element (identifier) @reference.field))) @reference.of))
+])

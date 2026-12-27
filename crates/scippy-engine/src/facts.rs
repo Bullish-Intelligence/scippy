@@ -206,10 +206,15 @@ pub const TYPES: u8 = 1;
 pub const ANY: u8 = 2;
 /// The fields of a type: only a value or a literal of the type reaches them.
 pub const FIELDS: u8 = 3;
+/// Labels: only a jump names them.
+pub const LABELS: u8 = 4;
 
 /// A reference in one namespace can name a declaration in the other one.
 pub(crate) fn joins(reference: u8, declaration: u8) -> bool {
-    if reference == FIELDS || declaration == FIELDS {
+    if [reference, declaration]
+        .iter()
+        .any(|n| *n == FIELDS || *n == LABELS)
+    {
         reference == declaration
     } else {
         reference == ANY || declaration == ANY || reference == declaration
@@ -238,9 +243,12 @@ pub struct Def {
 }
 
 impl Def {
-    /// A reference in `namespace` can name the declaration. Namespace 2 is any.
+    /// A reference in `namespace` can name the declaration. Unlike `joins`, a reference to
+    /// either a value or a type finds a field too. Only a jump finds a label.
     pub(crate) fn meets(&self, namespace: u8) -> bool {
-        namespace == 2 || self.namespace == 2 || self.namespace == namespace
+        self.namespace == namespace
+            || [namespace, self.namespace].contains(&ANY)
+                && ![namespace, self.namespace].contains(&LABELS)
     }
 
     pub fn decl(&self) -> Option<&Decl> {
@@ -380,6 +388,13 @@ pub enum Expr {
     },
     Wrap {
         head: Span,
+    },
+    /// A part of the container at `head` that does not write its type, such as a value or a key
+    /// in a literal. Where a type is read, it is the type of that part: what an index of the
+    /// container yields, or with `key` what a loop over it yields first.
+    Element {
+        head: Span,
+        key: bool,
     },
     Union(Vec<Span>),
     Tuple(Vec<Span>),

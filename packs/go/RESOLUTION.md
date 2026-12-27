@@ -27,35 +27,65 @@ does no type inference beyond them, and it does not guess. A name that it cannot
   clauses. `a, err := f()` declares only what the scope does not hold yet. A receiver, a parameter
   and a result are visible in the body only.
 - **Members.** Methods of a type in any file of its package, also of generic types. The fields and
-  methods of embedded types, the smallest depth first. The keys of a struct literal, also when an
-  element of a slice, an array or a map elides its type. Struct and interface types without a name.
+  methods of embedded types, the smallest depth first. A defined type has the fields of the type
+  that it is written as, and the methods of an interface. A value of a type parameter of a
+  function has the methods of its constraint. The keys of a struct literal, also when the literal
+  elides its type, at any depth. A key that starts lowercase in a literal of a type outside the
+  project is a plain name. Struct and interface types without a name.
 - **Types.** Written types of variables, fields, parameters and results, several results, `range`,
-  index, receive, type assertions, type switches, conversions, `new` and `make`, and named types of
-  slices, maps and channels.
+  index, receive, type assertions, type switches, conversions, `new`, `make` and `append`, calls of
+  function values also through a named function type, instantiations such as `New[int]()`, and
+  named types of slices, maps and channels.
+- **Labels.** `break`, `continue` and `goto` find their label.
 - **The go tool's ignores.** `vendor`, `testdata`, and files and folders whose name starts with `_` or
   `.`. Also `node_modules`.
 
 ## Not resolved
 
-- A type that needs inference: the result of a generic function, the elements of a generic
-  container, a function value that no type is written for, and `append`, `min` or `max`.
-- A field of a literal that elides its type more than one level down (`[][]T{{{X: 1}}}`), or whose
-  type is named elsewhere (`Things{{X: 1}}`).
+- A type that needs inference: a result that names a type parameter, such as `Pool[T].Get() T` or
+  the `*Res` of a generic stream, the elements of a generic container, and a result of `min` or
+  `max`.
+- A constant that repeats the type of the line before it (`iota`): its methods are not found.
+- A result of a function of a type parameter that has a constraint, also when only an argument of
+  the result names it, such as `*Box[T]`.
 - A range over a function (iterators).
-- Methods that the standard library or a dependency declares: their members are not read.
-- Labels.
-- Build tags have no meaning: the files of every build are indexed.
+- Methods that the standard library or a dependency declares: their members are not read. So a
+  method of a project interface that a dependency's alias names is not found.
+- Build tags have no meaning: the files of every build are indexed. A name that two of them declare
+  has two targets.
+- A function of the project that is named `append` is read as the builtin one.
 
 ## Measured
 
 Compared with `scip-go` 0.2.7 on 2026-12-27, for the references that it links to a declaration in the
-project.
+project. `scip-go` indexes one build for each module.
 
-| Project | Links | Right | Wrong |
+**First scores on unseen projects**, with the pack as it was before these projects were looked at
+(prometheus is one release behind the newest, for the Go release here):
+
+| Project | Files | Links | Right | Wrong | Missing |
+|---|---|---|---|---|---|
+| lo v1.53.0 | 46 | 16,127 | 98.80% | 0 | 193 |
+| fsnotify v1.10.1 | 17 | 4,541 | 99.96% | 0 | 2 |
+| gin v1.13.0 | 99 | 24,668 | 99.74% | 0 | 63 |
+| zap v1.28.0 | 141 | 21,748 | 99.78% | 0 | 47 |
+| grpc-go v1.86.0 | 1,075 | 360,238 | 99.49% | 0 | 1,830 |
+| prometheus v3.16.0 | 710 | 464,159 | 99.46% | 6 | 2,491 |
+
+After the fixes that they showed:
+
+| Project | Right | Wrong | Missing |
 |---|---|---|---|
-| chi v5.2.3 | 8,290 | 100% | none |
-| toml v1.5.0 | 8,205 | 99.95% (4 keys of nested elided literals) | none |
-| cobra v1.9.1 | 14,189 | 99.97% (4 labels) | none |
+| lo | 99.51% | 0 | 79 |
+| fsnotify | 100% | 0 | 0 |
+| gin | 99.83% | 0 | 43 |
+| zap | 99.83% | 0 | 37 |
+| grpc-go | 99.77% | 0 | 837 |
+| prometheus | 99.97% | 0 | 148 |
 
-The rules follow the specification, and these three projects showed what was missing, so another
-project can give lower numbers.
+The first projects that the pack was written with, chi v5.2.3, toml v1.5.0 and cobra v1.9.1, have
+every link right. A project that the pack was not fixed on can give lower numbers than the second
+table.
+
+What is left: most are types that need inference or a dependency. `scip-go` also counts the
+declaration of a type parameter of a receiver as a use of it, which Scippy does not.

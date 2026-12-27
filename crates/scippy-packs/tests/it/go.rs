@@ -118,6 +118,7 @@ fn skipped_files_are_not_indexed_and_no_two_units_share_a_symbol() {
             "examples/b/main.go",
             "examples/b/util/util.go",
             "format/format.go",
+            "forms/forms.go",
             "shape/build_linux.go",
             "shape/build_windows.go",
             "shape/init.go",
