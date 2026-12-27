@@ -413,6 +413,8 @@ pub(crate) struct ScopeRule {
     pub qualified: bool,
     pub isolated: bool,
     pub hides_locals: bool,
+    /// The scope is a part of an expression.
+    pub expression: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -438,6 +440,8 @@ pub(crate) struct DefinitionRule {
     /// The parameter stands before the marker of the positional-only parameters, so a named
     /// argument never names it.
     pub positional_only: bool,
+    /// The name binds in the nearest scope around it that is no part of an expression.
+    pub outward: bool,
     pub is_async: bool,
     pub property: bool,
     pub element: Option<usize>,
@@ -736,6 +740,7 @@ impl<'q> Shape<'q> {
                 qualified: self.flag("scope.qualified")?,
                 isolated: self.flag("scope.isolated")?,
                 hides_locals: self.flag("scope.hides-locals")?,
+                expression: self.flag("scope.expression")?,
             }),
             Anchor::Definition(kind) => Rule::Definition(self.definition(kind)?),
             Anchor::Import => self.import()?,
@@ -837,6 +842,7 @@ impl<'q> Shape<'q> {
             owner: self.optional(C::Owner)?,
             hidden_in_head: self.flag("definition.hidden-in-head")?,
             positional_only: self.flag("definition.positional")?,
+            outward: self.flag("definition.outward")?,
             is_async: self.flag("definition.async")?,
             property: self.flag("definition.property")?,
             element: self.number("definition.element")?,

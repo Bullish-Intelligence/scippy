@@ -79,6 +79,7 @@ impl<'a> Collector<'a> {
                 qualified: r.qualified,
                 isolated: r.isolated,
                 hides_locals: r.hides_locals,
+                expression: r.expression,
             }),
             Rule::Definition(r) => self.drafts.defs.push(definition(r, m)),
             Rule::Import(r) => self.drafts.imports.push(ImportDraft {
@@ -341,6 +342,7 @@ impl<'a> Collector<'a> {
                 visible: None,
                 owner: None,
                 hidden_in_head: false,
+                outward: false,
                 written: Written {
                     values: rule.value.and_then(|v| m.first(v)).into_iter().collect(),
                     ..Written::default()
@@ -485,6 +487,7 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
         visible: first(rule.visible),
         owner: rule.owner.map(|slot| m.one(slot)),
         hidden_in_head: rule.hidden_in_head,
+        outward: rule.outward,
         written: Written {
             ty: first(rule.ty),
             values: first(rule.value).into_iter().collect(),

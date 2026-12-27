@@ -9,10 +9,11 @@
   (#set! scope.deferred "true"))
 ((lambda body: (_) @scope.inner) @scope
   (#set! scope.deferred "true"))
-(list_comprehension) @scope
-(set_comprehension) @scope
-(dictionary_comprehension) @scope
-(generator_expression) @scope
+; A comprehension is a loop inside an expression. `:=` in it binds in the function or the module
+; around it.
+([(list_comprehension) (set_comprehension) (dictionary_comprehension) (generator_expression)] @scope
+  (#set! scope.expression "true"))
+[(list_comprehension) (set_comprehension) (dictionary_comprehension) (generator_expression)] @loop
 
 ; A class body binds names for its own code. Its methods do not see them. The bases and the
 ; keywords of the class read the scope around it.

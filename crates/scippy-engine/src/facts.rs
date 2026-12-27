@@ -47,6 +47,8 @@ pub struct Scope {
     pub isolated: bool,
     /// Code inside the scope does not see the local names around it, as in a nested function.
     pub hides_locals: bool,
+    /// The scope is a part of an expression.
+    pub expression: bool,
 }
 
 /// The scopes of a file, sorted by start, then by end with the longest first. The first scope is

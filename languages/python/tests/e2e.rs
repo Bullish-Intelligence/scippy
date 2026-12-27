@@ -2541,6 +2541,53 @@ K().f()
     );
 }
 
+#[test]
+fn an_assignment_expression_binds_in_the_enclosing_function() {
+    let indexed = shared("syntax");
+    let at = |context, word| indexed.find("walrus.py", context, word);
+    let defined = at("(found :=", "found");
+    assert_eq!(defined.len(), 1);
+    assert!(is_definition(defined[0]));
+    assert_eq!(at("return found", "found")[0].symbol, defined[0].symbol);
+    // A comprehension binds the name in the function around it.
+    let kept = at("(y :=", "y");
+    assert!(is_definition(kept[0]));
+    assert_eq!(at("return kept, y", "y")[0].symbol, kept[0].symbol);
+    assert_eq!(at("x + total", "total")[0].symbol, global("walrus/total."));
+}
+
+/// `:=` in a comprehension binds in the function or the module around it, through several
+/// comprehensions, and before the element that reads it. A lambda keeps its own names.
+#[test]
+fn an_assignment_expression_leaves_every_comprehension_and_no_lambda() {
+    let text = "\
+items = []
+kept = [first for x in items if (first := x)]
+use(first)
+nested = [[second for y in x if (second := y)] for x in items]
+use(second)
+lazy = (lambda: (third := 1))
+use(third)
+
+
+def run():
+    global fourth
+    [fourth for x in items if (fourth := x)]
+
+
+use(fourth)
+fourth = 0
+";
+    let (_scratch, indexed) = index_files(&[("use.py", text)]);
+    let at = |context, word| indexed.symbols_of("use.py", context, word);
+    assert_eq!(at("use(first)", "first"), [global("use/first.")]);
+    assert_eq!(at("[first for", "first"), [global("use/first.")]);
+    assert_eq!(at("use(second)", "second"), [global("use/second.")]);
+    assert_eq!(at("[second for", "second"), [global("use/second.")]);
+    assert!(at("use(third)", "third").is_empty());
+    assert_eq!(at("[fourth for", "fourth"), [global("use/fourth.")]);
+}
+
 /// What the engine does not do yet, or does wrong. Each test states the wanted answer and fails
 /// today, so no task runs this module. `docs/plan.md` lists the gaps ("Review", step 6).
 /// To see them, run `cargo nextest run -p scippy-python --run-ignored only -E 'test(/^open::/)'`.
@@ -2568,22 +2615,6 @@ mod open {
         assert_eq!(at("level=1", "level"), [global("lib/MoreOpts#level.")]);
         // A class that derives from a class that is no model class takes no field.
         assert!(at("NotModel(own", "own").is_empty());
-    }
-
-    #[test]
-    #[ignore = "open: `:=` in a comprehension does not bind in the function around it"]
-    fn an_assignment_expression_binds_in_the_enclosing_function() {
-        let indexed = shared("syntax");
-        let at = |context, word| indexed.find("walrus.py", context, word);
-        let defined = at("(found :=", "found");
-        assert_eq!(defined.len(), 1);
-        assert!(is_definition(defined[0]));
-        assert_eq!(at("return found", "found")[0].symbol, defined[0].symbol);
-        // A comprehension binds the name in the function around it.
-        let kept = at("(y :=", "y");
-        assert!(is_definition(kept[0]));
-        assert_eq!(at("return kept, y", "y")[0].symbol, kept[0].symbol);
-        assert_eq!(at("x + total", "total")[0].symbol, global("walrus/total."));
     }
 
     #[test]

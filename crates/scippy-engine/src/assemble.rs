@@ -65,6 +65,7 @@ pub struct ScopeDraft {
     pub qualified: bool,
     pub isolated: bool,
     pub hides_locals: bool,
+    pub expression: bool,
 }
 
 /// The part of its scope in which a name is visible, when it is not the whole scope.
@@ -90,6 +91,8 @@ pub struct DefDraft {
     pub visible: Option<Span>,
     pub owner: Option<Span>,
     pub hidden_in_head: bool,
+    /// The name binds in the nearest scope around it that is no part of an expression.
+    pub outward: bool,
     pub written: Written,
     pub range: VisibleRange,
     /// The namespace, when it is not the one of the kind.
@@ -224,6 +227,7 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
         qualified: false,
         isolated: false,
         hides_locals: false,
+        expression: false,
     });
     drafts.sort_by_key(|s| (s.span.start, std::cmp::Reverse(s.span.end)));
     drafts.dedup_by(|b, a| {
@@ -237,6 +241,7 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
             a.qualified |= b.qualified;
             a.isolated |= b.isolated;
             a.hides_locals |= b.hides_locals;
+            a.expression |= b.expression;
         }
         same
     });
@@ -260,6 +265,7 @@ fn scopes_of(mut drafts: Vec<ScopeDraft>, len: usize) -> Scopes {
             qualified: d.qualified,
             isolated: d.isolated,
             hides_locals: d.hides_locals,
+            expression: d.expression,
         });
         open.push(i);
     }
@@ -307,6 +313,7 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     into.visible = into.visible.or(other.visible);
     into.owner = into.owner.or(other.owner);
     into.hidden_in_head |= other.hidden_in_head;
+    into.outward |= other.outward;
     // Of several places after which the name is visible, the first one counts.
     into.range.from = into.range.from.into_iter().chain(other.range.from).min();
     into.range.until = into.range.until.or(other.range.until);
@@ -337,7 +344,13 @@ fn declared(scopes: &Scopes, text: &str, drafts: Vec<DefDraft>, separate_types: 
     drafts
         .into_iter()
         .map(|d| {
-            let scope = scopes.enclosing(d.extent);
+            let mut scope = scopes.enclosing(d.extent);
+            if d.outward {
+                let mut around = scopes.chain(scope);
+                scope = around
+                    .find(|s| !scopes.get(*s).expression)
+                    .unwrap_or(ScopeId::ROOT);
+            }
             let mut visible = d.visible.unwrap_or(scopes.get(scope).visible());
             visible.start = visible.start.max(d.range.from.unwrap_or(0));
             visible.end = visible.end.min(d.range.until.unwrap_or(u32::MAX));

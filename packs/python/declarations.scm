@@ -16,7 +16,8 @@
 
 ; Names that code binds: assignment, loop, with, except, walrus.
 (pattern/identifier) @name @definition.variable
-(named_expression name: (identifier) @name @definition.variable)
+((named_expression name: (identifier) @name @definition.variable)
+  (#set! definition.outward "true"))
 (as_pattern alias: (as_pattern_target (identifier) @name @definition.variable))
 ; A target that holds several names: `with f() as (host, port)`.
 (as_pattern alias: (as_pattern_target) @binds)
