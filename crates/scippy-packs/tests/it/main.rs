@@ -8,3 +8,4 @@ mod shared_cache;
 mod digests;
 mod python;
 mod rust_cycles;
+mod symbols;

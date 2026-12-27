@@ -22,6 +22,7 @@ This release reads no database of an older version. The next `scippy index` rebu
 - A language pack has one contract, `LanguagePack` with `PreparedPack`. A pack names the target of a reference by its document and declaration, not by a position in a text. `Engine`, `NativeAnalysis` and the `Native*` types are gone: the types are `PackInput`, `PackOutput`, `PackDocument`, `PackDeclaration`, `PackReference` and `PackLink`. A pack without analysis is not possible any more.
 - The crates `scippy-python` and `scippy-rust` are gone. `scippy_packs::python()` and `scippy_packs::rust()` replace `PythonScippyPack` and `RustPack`, and `EngineLanguage` is gone. `LanguagePack::id` and `scip_language` return borrowed text.
 - A Rust function inside a type or a trait has the symbol kind `Method`, and a type parameter is a local symbol.
+- A name outside a Rust project has the symbol kind `Unspecified` (it was `Variable`), and the symbol of a module outside has the last part of its path as display name (it was empty).
 - A trace line has three columns: the place, the outcome, and the targets or the reason.
 - `SCIPPY_SHARD_LOG` is `SCIPPY_STAGE_LOG`. The stage of the warning `hierarchy-inconsistent` is `Resolve`.
 - The tests build with the `dev` profile. The `gate` profile is gone. The new profile `fast` is an incremental optimized build for the edit loop.

@@ -25,7 +25,7 @@ file type.
 | Noun | Meaning |
 | --- | --- |
 | Project | A root folder plus optional extra roots. It is the input set. Every file that was not read in full is recorded as a loss. |
-| Pack | A data folder that teaches Scippy one file type: a manifest, tree-sitter queries, and the names of the grammars it needs. It turns one file into file facts. |
+| Pack | A data folder that teaches Scippy one file type: a manifest, tree-sitter queries, and the name of its grammar. It turns one file into file facts. |
 | File facts | The unresolved facts of one file: scopes, definitions, references, expressions and edges. They are a pure function of the pack and the file content. |
 | Kernel | The one resolver. It reads the file facts of all packs and gives every reference exactly one outcome. |
 | Fact set | The canonical typed result of a run: files with status, entities, definition sites, references with outcomes, and relations. |
@@ -82,10 +82,10 @@ A pack is a directory. It needs no Rust crate.
 ```
 packs/python/
   pack.toml
-  tags.scm        # tier 0: definitions with kinds and names (upstream naming)
-  scopes.scm      # tier 1: scopes, bindings, imports, exports
-  types.scm       # tier 2: members and light type flow
-  injections.scm  # optional: other grammars inside this file type
+  declarations.scm  # definitions and plain references
+  scopes.scm        # scopes, bindings, imports, exports
+  match.scm         # the names that a `match` pattern binds
+  types.scm         # members and light type flow
 ```
 
 ```toml
@@ -94,7 +94,7 @@ id = "python"
 name = "Python"
 grammar = "python"         # a name in the list of compiled-in grammars
 extensions = [".py"]
-queries = ["declarations.scm", "scopes.scm", "types.scm"]
+queries = ["declarations.scm", "match.scm", "scopes.scm", "types.scm"]
 
 [paths]
 separator = "."
@@ -127,7 +127,8 @@ files exists once, in `pack.toml`.
 
 ### Precision tiers
 
-A pack states its tier. Below its tier, a reference gets an honest unresolved
+A tier says how far a pack resolves. The pack does not declare it: it follows from
+the queries and tables of the pack. Past them, a reference gets an honest unresolved
 reason such as `needs-types`.
 
 | Tier | What resolves | What a pack author writes |
@@ -190,7 +191,7 @@ Rules:
   2. Parsers are made only inside the syntax module.
   3. The registry owns process-wide state, not each grammar.
   4. The grammar's native type never appears outside the grammar constructor.
-  5. A pack holds a map from names to grammars, not exactly one.
+  5. A pack names its grammar by text, so it can name more than one for layers.
   6. Packs are read as data from a directory.
 
 ### Layers and several packs
@@ -527,8 +528,6 @@ What was run, and what is judgment. Sources are in [spikes/](spikes/README.md).
   hand-written producer to extract the same unresolved file facts. If the
   lookup semantics themselves fail to fit, revisit the shared lookup model
   using the step 5 fixture.
-- Whether Python's symbol naming reduces to the `[symbols]` table or needs the
-  `name` hook for its sibling rules.
 - Whether the kernel generalisations hold for a second language. The design is
   abandoned in favour of explicit scope edges as data if a TypeScript-like pack
   needs more than about 300 lines of new kernel Rust after the path cascade, or

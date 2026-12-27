@@ -1,6 +1,6 @@
 //! The Notes pack, tier 1: Markdown files, headings and blocks, front-matter aliases, tags and
-//! links to notes or code. The data folder is `packs/notes`; a hand-written producer extracts
-//! file facts because Markdown link spans are simpler to read reliably than grammar nodes.
+//! links to notes or code. A hand-written producer extracts file facts because Markdown link spans
+//! are simpler to read reliably than grammar nodes.
 
 mod reference;
 mod tags;

@@ -497,7 +497,7 @@ format of each database and no code for an older one.
 - Fixed: the SCIP output of the facade made one global symbol of the local names of different files (`scip
   lint`: 5,208 errors on rich). The second encoder is gone. The facade gives the same bytes as the command
   line. `scip lint` finds no error in them, apart from one that comes and goes between runs on one file.
-- Open: nothing reads `[symbols]` of a pack.
+- Fixed: nothing read `[symbols]` of a pack. It now names the symbols.
 - Open: `a.md` with the heading `# b` beside `a/b.md` stops a run with a symbol collision, in the command
   line too.
 - Open: groups of very many declarations with an equal signature or body still take quadratic time. 500
@@ -562,14 +562,15 @@ format of each database and no code for an older one.
 - The inventory test of `ast-summary` (`tests/test_fixture.py`, only with `AST_SUMMARY_SCIPPY`) fails with the
   new Scippy. `pong.pong(n - 1)` and `ping.ping(n)` now resolve to the functions. Both links are right, and
   the inventory has to change when the new Scippy is installed.
-- `packs/notes/pack.toml` and `tags.scm` have no reader.
 
 ## Shims left behind
 
 No old path is left. Python and Rust are data (2026-12-26): one generic pack, `DataPack`, reads the
 `[symbols]` table, and `crates/scippy-packs` embeds the folders. The SCIP files of five Python projects are
 the same bytes as before. In three Rust projects every place and target is the same, and a function in a type
-now has the kind `Method`. The Python code that looked for the package folders of a project is gone: no
+now has the kind `Method`. A name outside a Rust project
+has the kind `Unspecified` (it was `Variable`), and a module outside has the last part of its path as display
+name (it was empty). The Python code that looked for the package folders of a project is gone: no
 symbol depended on it.
 
 Not built, and not hidden behind a shim: layers with included ranges and `injections.scm`, and the split of

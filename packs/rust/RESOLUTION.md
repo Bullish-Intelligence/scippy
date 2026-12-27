@@ -11,7 +11,6 @@ rules of the language for names, and it does not guess. A name that it cannot pl
 - `declarations.scm`: declarations, patterns, parameters, visibility, and plain references.
 - `paths.scm`: paths, fields of literals, `self.x`, the text of macro calls, and `use`.
 - `scopes.scm`: scopes, modules, and `impl` blocks.
-- `languages/rust/src/lib.rs`: loads the pack and names the symbols.
 
 The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports, types) and
 `packages.rs` (crates). They hold no language name: any pack with a `[modules]` table gets them.

@@ -4,4 +4,5 @@ mod cycles;
 mod engine;
 mod hand_facts;
 mod memo_order;
+mod symbols;
 mod units;

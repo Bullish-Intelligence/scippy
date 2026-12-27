@@ -6,7 +6,7 @@ use scippy_model::Target;
 use scippy_store::{BindOptions, FixedIds, IdentityStore};
 
 fn fixture() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/notes/fixtures/golden")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../languages/notes/fixtures/golden")
 }
 
 #[test]
