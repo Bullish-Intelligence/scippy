@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, HashMap};
 use scippy_model::{
     BaseKind, Code, DeclKind, Declaration, Digests, Entity, EntityId, EntityKey, EntityOriginKey,
     FileIx, KeyPart, Kind, OutlineRecord, Package, ProjectRelativePath, Scope, Site, Span,
-    SymbolId, SymbolKind,
+    SymbolId, SymbolKind, sha256_hex,
 };
 use scippy_scip::{Descriptor, global_symbol};
 
 use crate::error::ScippyError;
-use crate::language::{Identity, PackDeclaration, PackDocument, ProjectModel, Reach};
+use crate::language::{
+    Identity, Owner, PackDeclaration, PackDocument, PackUnit, ProjectModel, Reach,
+};
 
 /// The entities and the sites of one document. An id counts from the first entity of the document.
 pub(crate) struct Declared {
@@ -98,7 +100,7 @@ struct Holder {
 }
 
 /// The holders of a document. The declarations come first.
-fn holders(document: &PackDocument) -> Vec<Holder> {
+fn holders_of(document: &PackDocument) -> Vec<Holder> {
     let declared = document.declarations.iter().enumerate();
     let declared = declared
         .filter(|(_, d)| d.kind.is_container())
@@ -152,29 +154,42 @@ fn scopes_of(holders: &[&Holder]) -> Vec<Scope> {
 /// The scopes of the types that declarations outside their type belong to.
 struct Owners<'d> {
     documents: &'d [PackDocument],
+    /// The holders of each document that has a type, made once.
+    holders: HashMap<usize, Vec<Holder>>,
     /// By document and declaration: the scopes around the type, and the type.
     found: HashMap<(usize, usize), Vec<Scope>>,
 }
 
 impl Owners<'_> {
-    fn scopes(&mut self, owner: (usize, usize)) -> &[Scope] {
-        self.found.entry(owner).or_insert_with(|| {
-            let document = &self.documents[owner.0];
-            let class = &document.declarations[owner.1];
-            let all = holders(document);
-            let mut scopes = scopes_of(&enclosing(&all, owner.1, class.whole));
+    fn scopes(&mut self, owner: &Owner) -> Vec<Scope> {
+        let (document, at) = match owner {
+            Owner::Declared(document, at) => (*document, *at),
+            Owner::Written(name) => {
+                return vec![Scope {
+                    kind: DeclKind::Class,
+                    name: name.clone(),
+                }];
+            }
+        };
+        let documents = self.documents;
+        let found = self.found.entry((document, at)).or_insert_with(|| {
+            let holders = self.holders.entry(document);
+            let all = holders.or_insert_with(|| holders_of(&documents[document]));
+            let class = &documents[document].declarations[at];
+            let mut scopes = scopes_of(&enclosing(all, at, class.whole));
             scopes.push(scope_of(class));
             scopes
-        })
+        });
+        found.clone()
     }
 
     /// The scopes of the declaration `at`, from the outermost to the innermost. `around` holds
     /// what holds its text. A declaration with an owner is inside its owner, and so is every
     /// declaration inside it.
     fn around(&mut self, document: &PackDocument, at: usize, around: &[&Holder]) -> Vec<Scope> {
-        let owner = |i: usize| document.declarations[i].owner;
+        let owner = |i: usize| document.declarations[i].owner.as_ref();
         if let Some(own) = owner(at) {
-            return self.scopes(own).to_vec();
+            return self.scopes(own);
         }
         let moved = around.iter().enumerate().rev().find_map(|(n, h)| {
             let own = owner(h.declaration?)?;
@@ -182,7 +197,7 @@ impl Owners<'_> {
         });
         match moved {
             Some((n, own)) => {
-                let mut scopes = self.scopes(own).to_vec();
+                let mut scopes = self.scopes(own);
                 scopes.extend(scopes_of(&around[n..]));
                 scopes
             }
@@ -219,7 +234,7 @@ impl Declarer<'_> {
         let document = &documents[position];
         let path = &document.path;
         let count = document.declarations.len();
-        let all = holders(document);
+        let all = holders_of(document);
         let mut drafts: Vec<Draft> = Vec::new();
         let mut by_symbol: HashMap<SymbolId, usize> = HashMap::new();
         let mut sites: Vec<Site> = Vec::with_capacity(count + 1);
@@ -229,7 +244,8 @@ impl Declarer<'_> {
             Some(identity) => {
                 let symbol = global_symbol(self.package, &identity.descriptors)?;
                 let record = record(Vec::new(), &document.outline);
-                let draft = Draft::new(symbol, identity, Some(record), None);
+                let digests = document.unit.as_ref().map(unit_digests);
+                let draft = Draft::new(symbol, identity, Some(record), digests);
                 sites.push(Site {
                     entity: EntityId(0),
                     kind: DeclKind::Module,
@@ -263,6 +279,7 @@ impl Declarer<'_> {
         let mut methods = Vec::new();
         let mut owners = Owners {
             documents,
+            holders: HashMap::new(),
             found: HashMap::new(),
         };
         let identities =
@@ -326,14 +343,18 @@ impl Declarer<'_> {
             });
             let in_class = scopes.last().is_some_and(|s| s.kind.is_class_like());
             if in_class && d.kind == DeclKind::Function && global(i) {
-                let class = d.owner.or_else(|| {
-                    let classes = around[i]
-                        .iter()
-                        .copied()
-                        .filter(|h| h.declaration.is_some() && h.scope.kind.is_class_like());
-                    let class = innermost(classes).and_then(|h| h.declaration);
-                    class.filter(|c| global(*c)).map(|c| (position, c))
-                });
+                let class = match &d.owner {
+                    Some(Owner::Declared(document, at)) => Some((*document, *at)),
+                    Some(Owner::Written(_)) => None,
+                    None => {
+                        let classes = around[i]
+                            .iter()
+                            .copied()
+                            .filter(|h| h.declaration.is_some() && h.scope.kind.is_class_like());
+                        let class = innermost(classes).and_then(|h| h.declaration);
+                        class.filter(|c| global(*c)).map(|c| (position, c))
+                    }
+                };
                 if let Some(class) = class {
                     methods.push((class, i));
                 }
@@ -445,6 +466,17 @@ impl Draft {
             record,
             digests,
         }
+    }
+}
+
+/// The digests of the module of a unit: its name is its content. So the store does not take the
+/// module of another unit for it, when that one gets its symbol.
+fn unit_digests(unit: &PackUnit) -> Digests {
+    let name = unit.name.as_ref().map_or("", |(_, name)| name);
+    Digests {
+        signature: None,
+        body: Some(sha256_hex(name.as_bytes())),
+        body_tokens: Some(1),
     }
 }
 

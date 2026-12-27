@@ -28,7 +28,7 @@ use scippy_model::{
 
 use crate::data_pack::{builtin_identity, outside_identity};
 use crate::language::{
-    OutsideIdentity, PackDeclaration, PackDocument, PackInput, PackOutput, PackReference,
+    OutsideIdentity, Owner, PackDeclaration, PackDocument, PackInput, PackOutput, PackReference,
     PackTarget, PackUnit,
 };
 
@@ -160,7 +160,11 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
                 outline: None,
                 owner: d
                     .owner
-                    .and_then(|o| Some((documents[&o.file()], *declarations.get(&o)?))),
+                    .and_then(|o| {
+                        let at = *declarations.get(&o)?;
+                        Some(Owner::Declared(documents[&o.file()], at))
+                    })
+                    .or_else(|| d.member_of.map(|name| Owner::Written(name.to_owned()))),
                 local: linked.local_binding(d.id),
             })
             .collect();

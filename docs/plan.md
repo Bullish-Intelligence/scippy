@@ -571,6 +571,8 @@ format of each database and no code for an older one.
   its other files: the identity store keeps one path for each entity.
 - A declaration that changes its file and its text in one step waits for review. So does the
   annotation of a build variant when the file that the store holds goes and the other text differs.
+- A name that one file declares twice has the digests of its first declaration only (as in Python), so a
+  change of the second one is not seen. Across the files of a unit the digests are combined.
 
 ## Shims left behind
 

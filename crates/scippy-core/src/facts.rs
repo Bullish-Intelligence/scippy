@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use scippy_model::{
-    AmbiguityKind, Candidates, Diagnostic, Edge, EdgeKind, Entity, EntityId, FileFacts, FileIx,
-    IdentityFamily, Link, Outcome, OutsideEntity, OutsideId, Package, PathProbe,
+    AmbiguityKind, Candidates, Diagnostic, Digests, Edge, EdgeKind, Entity, EntityId, FileFacts,
+    FileIx, IdentityFamily, Link, Outcome, OutsideEntity, OutsideId, Package, PathProbe,
     ProjectRelativePath, Reference, ReferenceKind, ReferenceUse, Severity, Span, Stage, Target,
+    sha256_hex,
 };
 use scippy_scip::global_symbol;
 
@@ -64,6 +65,8 @@ pub(crate) struct Facts {
     outside_ids: HashMap<String, OutsideId>,
     hierarchy: Hierarchy,
     units: Vec<Unit>,
+    /// The digests of each entity whose files declare it with different content.
+    variants: HashMap<EntityId, BTreeSet<Digests>>,
 }
 
 /// What the references at one place give together.
@@ -111,6 +114,9 @@ impl Facts {
         for (document, (file, declared)) in output.documents.into_iter().zip(declared) {
             methods.push(declared.methods.clone());
             documents.push(self.place(file, document, declared)?);
+        }
+        for (id, variants) in std::mem::take(&mut self.variants) {
+            self.entities[id.0 as usize].digests = Some(combined(&variants));
         }
         // A class can stand in a later document, so the methods come after every document.
         for (document, methods) in methods.into_iter().enumerate() {
@@ -221,7 +227,15 @@ impl Facts {
                     have.declaration = entity.declaration;
                     have.digests = entity.digests;
                 }
-                Some(_) => {}
+                Some(have) => {
+                    if let (Some(first), Some(other)) = (&have.digests, entity.digests)
+                        && *first != other
+                    {
+                        let all = self.variants.entry(id(local));
+                        let all = all.or_insert_with(|| BTreeSet::from([first.clone()]));
+                        all.insert(other);
+                    }
+                }
             }
         }
         let declarations: Vec<EntityId> = declared.declarations.into_iter().map(id).collect();
@@ -531,6 +545,20 @@ impl Facts {
             });
             self.push_reference(file, link.span, usage, Some(ReferenceKind::Plain), outcome);
         }
+    }
+}
+
+/// The digests of an entity with several contents, such as files that a build chooses between: a
+/// change of any of them changes these. They do not depend on the names or the order of the files.
+fn combined(variants: &BTreeSet<Digests>) -> Digests {
+    let join = |part: fn(&Digests) -> &Option<String>| {
+        let parts: Vec<&str> = variants.iter().filter_map(|d| part(d).as_deref()).collect();
+        (!parts.is_empty()).then(|| sha256_hex(parts.join("\n").as_bytes()))
+    };
+    Digests {
+        signature: join(|d| &d.signature),
+        body: join(|d| &d.body),
+        body_tokens: variants.iter().filter_map(|d| d.body_tokens).max(),
     }
 }
 

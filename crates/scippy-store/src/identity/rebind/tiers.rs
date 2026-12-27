@@ -108,6 +108,10 @@ fn agrees(o: &Old, i: &Item) -> bool {
     i.body_digest.is_none() || o.cur.body_digest == i.body_digest
 }
 
+fn dir_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
 /// The content of a declaration that left its address: the kind and the digest.
 type Content = (&'static str, String);
 
@@ -331,12 +335,51 @@ impl<'a> Pool<'a> {
         }
     }
 
+    /// Whether another old entity stands in the folder of the item, with its name, kind, container
+    /// and content, and the entity that returns does not. The item is then that one, and an address
+    /// that an entity had before does not take it: copies of a module can pass one address among
+    /// them.
+    fn claimed(&self) -> impl Fn(&Old, &Item) -> bool + use<> {
+        type Place = (String, String, String, &'static str);
+        let mut at: HashMap<Place, Vec<(String, Option<String>)>> = HashMap::new();
+        for (o, old) in self.olds.iter().enumerate() {
+            if old.is_child() != self.children || self.old_bound[o].is_some() {
+                continue;
+            }
+            let cur = &old.cur;
+            let place = (
+                dir_of(&cur.path).to_owned(),
+                cur.container.clone(),
+                cur.name.clone(),
+                old.kind.as_str(),
+            );
+            let here = (old.id.clone(), cur.body_digest.clone());
+            at.entry(place).or_default().push(here);
+        }
+        move |o, i| {
+            let place = (
+                dir_of(&i.path).to_owned(),
+                i.container.clone(),
+                i.name.clone(),
+                i.kind.as_str(),
+            );
+            let there = at.get(&place).into_iter().flatten();
+            let own = |(id, digest): &(String, Option<String>)| {
+                *id != o.id && (i.body_digest.is_none() || *digest == i.body_digest)
+            };
+            dir_of(&o.cur.path) != dir_of(&i.path) && there.into_iter().any(own)
+        }
+    }
+
     /// The old entities whose content is now at a new place, while other content is at their address.
     /// It can be a rename with a new declaration of the old name, or a copy with an edit of the
     /// original. Nobody can tell, so both places are candidates for review. The values are the items.
     ///
     /// A short content is equal in many places, so it counts only when two entities exchanged their
-    /// contents. A note or a module stays at its path. A heading or a block counts in its own note.
+    /// contents. A note stays at its path. A heading or a block counts in its own note. Only the
+    /// module of a unit has a content, its unit name: it also counts when the file of the module
+    /// takes another name and a module of the folder keeps the old one, as when one file leaves its
+    /// unit.
     fn split(&self) -> HashMap<usize, BTreeSet<usize>> {
         let mut at: HashMap<&str, usize> = HashMap::new();
         for (n, item) in self.items.iter().enumerate() {
@@ -363,7 +406,8 @@ impl<'a> Pool<'a> {
         }
         let mut out = HashMap::new();
         for (o, old) in self.olds.iter().enumerate() {
-            let fixed = matches!(old.kind, EntityKind::Note | EntityKind::Module);
+            let fixed = old.kind == EntityKind::Note;
+            let module = old.kind == EntityKind::Module;
             let Some(own) = before.get(old.cur.key.as_str()).cloned().flatten() else {
                 continue;
             };
@@ -379,8 +423,12 @@ impl<'a> Pool<'a> {
             places.retain(|&n| {
                 let was = before.get(self.item(n).key.as_str()).cloned().flatten();
                 let exchanged = was.is_some() && was == now(here);
+                let left = module
+                    && self.item(here).path == old.cur.path
+                    && dir_of(&self.item(n).path) == dir_of(&old.cur.path);
+                let counts = if module { left } else { !short || exchanged };
                 (!self.children || self.item(n).path == self.item(here).path)
-                    && (!short || exchanged)
+                    && counts
                     && !self.vetoed(old, self.item(n))
             });
             if !places.is_empty() {
@@ -440,12 +488,13 @@ impl<'a> Pool<'a> {
         let min = self.min_tokens;
         let tokens = move |t: Option<i64>| t.is_some_and(|t| t >= min);
         self.run_address_tier(true);
+        let claimed = self.claimed();
         self.run(&Spec {
             tier: Tier::T1H,
             old_keys: &|o| o.older_keys(),
             new_key: &|i| Some(i.key.clone()),
             accept: &|_, _| true,
-            sure: &returns,
+            sure: &|o, i| returns(o, i) && !claimed(o, i),
             narrow: false,
         });
 

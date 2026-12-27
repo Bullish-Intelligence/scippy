@@ -170,7 +170,7 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
   the declaration is a member of, though it stands outside the body. The name is a reference too,
   and it is read as a written type, so an alias names its type. When that names no one type, the
   declaration can be a member of any type of its unit: a member of its name is then certain only
-  on a type that declares it itself.
+  on a type that declares it itself. Its symbol has the written name as its scope.
 - `definition.unnamed "true"`: a declaration with no name, such as a struct type that is written
   where it is used. `@name` is the word that opens it. It is in no list and has no symbol of its
   own, and a written type at its place is the class itself.
@@ -187,8 +187,8 @@ in `crates/scippy-engine/src/capture.rs`. The main groups are:
   named siblings in its list. A name that is alone takes the whole value.
 - `@reference.field` with `@reference.of`: a field of the written type at `of`, such as a key in a
   literal. Only a field counts. When that type surely has no such field, the name is a plain
-  name. A literal that
-  elides its type can give a node without a written type as `of`, and then the key has no target.
+  name. A literal that elides its type can give a node without a written type as `of`, and then the
+  key has no target.
 - `@expr.index` with the setting `expr.class` (no `@expr.head`): a written container type with no
   name; `[types.iterate]`, `[types.index]`, `types.tuples` and `[types.call]` read the class. A call
   of such a type gives a value of it, so it covers conversions and literals. A list of one type
@@ -221,20 +221,27 @@ then the first.
 
 A unit is one module in the facts, with the unit name as its display name. Each of its files has a
 module site, named at the place that gives the unit name. A declaration of one name in two files of
-a unit, such as two files that a build chooses between, is one entity with two sites. A unit that is
-not the main one of its folder has a second namespace, its unit name, so its symbols are never
-those of the main unit. Two folders can have one module path, such as copies of a module: the first
-one (fewest path segments, then path order) keeps it, and each other one has a second namespace
-`./<folder>`. So two units never declare one symbol. Should two still do so, the run goes on with one
-entity and the warning `symbol-shared`.
+a unit, such as two files that a build chooses between, is one entity with two sites. When their
+contents differ, its digests combine them, whatever the names of the files, so a change in any of
+them is seen. A file that gives no unit name, such as an empty one, never makes its unit the main
+one of a folder that has a named unit. A unit that is not the main one of its folder has a second
+namespace, its unit name, so its symbols are never those of the main unit. Two folders can have one
+module path, such as copies of a module: each of them has a second namespace `./<folder>` (`./.`
+for the root), so a symbol never passes from one folder to another. So two units never declare one
+symbol. Should two still do so, the run goes on with one entity and the warning `symbol-shared`.
 
 A declaration with `@member-of` has the scopes of its type and the type before its own name, in
-whatever file of the unit the type stands, and so has every declaration inside it. The name of the
-type at the declaration is no part of its signature digest, so a rename of the type keeps its
-annotations. A link `file#Type.method` finds it.
+whatever file of the unit the type stands, and so has every declaration inside it. When the name
+names no one type, the written name is the scope, as for a type, so such members stay apart and
+keep their symbol when the type comes back. The name of the type at the declaration is no part of
+its signature digest, so a rename of the type keeps its annotations. A link `file#Type.method`
+finds it.
 
-The identity store keeps the module of a unit and a shared declaration at the path of the first file.
-A declaration that the old file still declares did not move.
+The identity store keeps the module of a unit and a shared declaration at the path of the first
+file. A declaration that the old file still declares did not move. The module of a unit has the
+unit name as its content, so its annotation does not pass to another unit that gets its symbol, and
+waits for review when one file leaves the unit. An address that an entity had before does not take
+a declaration from the entity that stands in the folder of that declaration.
 
 ```toml
 [paths]

@@ -264,6 +264,16 @@ pub struct PackUnit {
     pub apart: Option<String>,
 }
 
+/// The type of a declaration that stands outside the body of its type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// The position of the document and of the declaration in it.
+    Declared(usize, usize),
+    /// The name as the declaration writes it, when no one type has it. So the member is never
+    /// taken for a declaration outside every type, and its symbol stays when the type comes back.
+    Written(String),
+}
+
 /// A declaration that a pack found. Each span is in bytes of the file.
 #[derive(Clone, Debug)]
 pub struct PackDeclaration {
@@ -284,9 +294,8 @@ pub struct PackDeclaration {
     /// The facts that the identity store needs, for a section or a block id.
     pub outline: Option<OutlineRecord>,
     /// The type that the declaration is a member of, when it stands outside the body of the
-    /// type: the position of the document and of the declaration in it. The declaration then
-    /// is inside that type, and not inside what holds its text.
-    pub owner: Option<(usize, usize)>,
+    /// type. The declaration then is inside that type, and not inside what holds its text.
+    pub owner: Option<Owner>,
     /// The declaration is local to a part of its document, and this number names its binding: the
     /// declarations with one number are one symbol, and any other is another symbol, also with the
     /// same name in the same function. `None`: the project model decides the reach.

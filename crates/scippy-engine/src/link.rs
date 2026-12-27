@@ -37,6 +37,8 @@ pub struct Declaration<'f> {
     pub id: DefId,
     /// The type that the declaration is a member of, when it stands outside the body of the type.
     pub owner: Option<DefId>,
+    /// The name of that type as the declaration writes it, also when it names no one type.
+    pub member_of: Option<&'f str>,
     pub name: &'f str,
     pub kind: DeclKind,
     pub name_span: Span,
@@ -354,6 +356,7 @@ impl<'a> LinkedFacts<'a> {
         Some(Declaration {
             id,
             owner: self.owners.get(&id).copied(),
+            member_of: def.member_of.map(|at| self.file(id.file).slice(at)),
             name: &def.name,
             kind: decl.kind,
             name_span: def.name_span,

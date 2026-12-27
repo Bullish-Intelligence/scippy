@@ -421,9 +421,9 @@ fn folders_with_one_module_path_have_their_own_symbols() {
     files.push(("y/t.go".to_owned(), file("main", "func Stack() {}\n")));
     let world = world_of(&files);
     let (snapshot, _) = world.index();
-    // `y` comes first: it is as short as `z`, and before it.
-    entity(&snapshot, " example/Stack#Push().");
-    entity(&snapshot, " example/main/Stack().");
+    // Every copy is apart, so a symbol never passes from one folder to another.
+    entity(&snapshot, " example/`./y`/Stack#Push().");
+    entity(&snapshot, " example/`./y`/main/Stack().");
     entity(&snapshot, " example/`./z`/main/Stack#Push().");
     entity(&snapshot, " example/`./z`/z_test/Push().");
     entity(&snapshot, " example/`./a/b`/Stack#Push().");
@@ -528,4 +528,316 @@ fn a_link_by_type_and_method_finds_a_method_outside_its_type() {
         .map(|e| e.to.target().copied())
         .collect();
     assert_eq!(links, [Some(Target::Entity(push))]);
+}
+
+#[test]
+fn a_copy_of_a_module_does_not_take_the_annotations_of_the_original() {
+    let world = world_of(&copy("z", "lib"));
+    world.publish();
+    world.annotate("z/go.go::Stack.Push");
+    world.annotate("z/go.go::");
+    for (path, text) in copy("a", "lib") {
+        world.write(&path, &text);
+    }
+    world.publish();
+    assert_eq!(
+        world.place("z/go.go::Stack.Push"),
+        "moved z/go.go example/`./z`/Stack#Push()."
+    );
+    assert_eq!(world.place("z/go.go::"), "moved z/go.go example/`./z`/");
+}
+
+#[test]
+fn a_copy_that_goes_does_not_give_its_annotations_to_the_one_that_stays() {
+    // The copies are there from the start, or the one that goes was there first. The file of the
+    // copy that stays can get another name in the same step.
+    for (first, renamed) in [
+        (&["a", "z"][..], false),
+        (&["a"], false),
+        (&["a", "z"], true),
+        (&["a"], true),
+    ] {
+        let files: Vec<(String, String)> = first.iter().flat_map(|d| copy(d, "lib")).collect();
+        let world = world_of(&files);
+        world.publish();
+        world.annotate("a/go.go::Stack.Push");
+        world.annotate("a/go.go::");
+        for (path, text) in copy("z", "lib") {
+            world.write(&path, &text);
+        }
+        world.publish();
+        world.annotate("z/go.go::Stack.Push");
+        world.annotate("z/go.go::");
+        world.remove("a/go.go");
+        world.remove("a/mod.toml");
+        if renamed {
+            world.remove("z/go.go");
+            world.write("z/main.go", &copy("z", "lib")[0].1);
+        }
+        world.publish();
+        for note in ["z/go.go::Stack.Push", "z/go.go::"] {
+            let now = world.place(note);
+            let stayed = if renamed {
+                let review = now.starts_with("ambiguous") || now.starts_with("orphaned");
+                review || now.contains(" z/main.go example/")
+            } else {
+                now.contains(" z/go.go example/") && !now.starts_with("ambiguous")
+            };
+            assert!(stayed, "{first:?} {renamed} {note}: {now}");
+        }
+        for note in ["a/go.go::Stack.Push", "a/go.go::"] {
+            let now = world.place(note);
+            let review = now.starts_with("ambiguous") || now.starts_with("orphaned");
+            assert!(review, "{first:?} {renamed} {note}: {now}");
+        }
+    }
+}
+
+#[test]
+fn a_twin_at_the_root_is_not_a_unit_that_is_apart() {
+    let world = World::new(&[
+        ("a.go", &file("x", "func F() {}\n")),
+        ("a_test.go", &file("x_test", "func F() {}\n")),
+        ("v/mod.toml", "module = \"ex.com/m\"\n"),
+        ("v/a.go", &file("x", "func F() {}\n")),
+    ]);
+    let (snapshot, _) = world.index();
+    entity(&snapshot, "`ex.com/m`/`./.`/F().");
+    entity(&snapshot, "`ex.com/m`/`./.`/x_test/F().");
+    entity(&snapshot, "`ex.com/m`/`./v`/F().");
+}
+
+#[test]
+fn a_file_without_a_unit_name_changes_no_symbol_of_the_others() {
+    for other in ["", "func F() {\n"] {
+        let world = World::new(&[
+            ("s/b.go", &file("s", STACK)),
+            ("t/b_test.go", &file("t_test", "func G() {}\n")),
+        ]);
+        let symbols = || {
+            let entities = world.index().0.entities;
+            let named = entities.into_iter().filter(|e| !e.symbol.contains("a.go"));
+            let mut symbols: Vec<String> = named.map(|e| e.symbol).collect();
+            symbols.sort();
+            symbols
+        };
+        let before = symbols();
+        world.publish();
+        world.annotate("s/b.go::");
+        world.write("s/a.go", other);
+        world.write("t/a.go", other);
+        let after = symbols();
+        assert!(before.iter().all(|s| after.contains(s)), "{after:#?}");
+        world.publish();
+        assert_eq!(world.place("s/b.go::"), "matched s/b.go `ex.com/m/s`/");
+    }
+}
+
+#[test]
+fn the_module_annotation_of_a_unit_does_not_go_to_another_unit() {
+    // The first file of the main unit comes to a folder with tests only.
+    let world = World::new(&[("s/a_test.go", &file("s_test", "func F() {}\n"))]);
+    world.publish();
+    world.annotate("s/a_test.go::");
+    world.write("s/a.go", &file("s", STACK));
+    world.publish();
+    assert_eq!(
+        world.place("s/a_test.go::"),
+        "moved s/a_test.go `ex.com/m/s`/s_test/"
+    );
+    // Another unit gets more files and becomes the main one.
+    let world = World::new(&[
+        ("s/a.go", &file("x", "func F() {}\n")),
+        ("s/b.go", &file("y", "func G() {}\n")),
+    ]);
+    world.publish();
+    world.annotate("s/a.go::");
+    world.annotate("s/b.go::");
+    world.write("s/c.go", &file("y", ""));
+    world.publish();
+    assert_eq!(world.place("s/a.go::"), "moved s/a.go `ex.com/m/s`/x/");
+    assert_eq!(world.place("s/b.go::"), "moved s/b.go `ex.com/m/s`/");
+}
+
+#[test]
+fn a_new_package_clause_keeps_the_annotations() {
+    let push = method("Stack", "Push");
+    let world = World::new(&[("s/a.go", &file("x", STACK)), ("s/b.go", &file("x", &push))]);
+    world.publish();
+    world.annotate("s/a.go::");
+    world.annotate("s/b.go::Stack.Push");
+    world.write("s/a.go", &file("y", STACK));
+    world.write("s/b.go", &file("y", &push));
+    world.publish();
+    assert_eq!(world.place("s/a.go::"), "matched s/a.go `ex.com/m/s`/");
+    assert_eq!(
+        world.place("s/b.go::Stack.Push"),
+        "matched s/b.go `ex.com/m/s`/Stack#Push()."
+    );
+    // One file leaves the unit: the module note stays with the files that did not.
+    world.write("s/a.go", &file("z", STACK));
+    world.publish();
+    let now = world.place("s/a.go::");
+    assert_eq!(now, "ambiguous s/a.go `ex.com/m/s`/");
+}
+
+#[test]
+fn methods_of_types_that_are_not_found_stay_apart() {
+    let text = format!(
+        "{}{}func Push() {{}}\n",
+        method("A", "Push"),
+        method("B", "Push")
+    );
+    let world = World::new(&[("s/a.go", &file("s", &text))]);
+    let (snapshot, _) = world.index();
+    let (_, a) = entity(&snapshot, "`ex.com/m/s`/A#Push().");
+    entity(&snapshot, "`ex.com/m/s`/B#Push().");
+    entity(&snapshot, "`ex.com/m/s`/Push().");
+    let record = a.declaration.as_ref().expect("a record");
+    assert_eq!(record.container, ["A"]);
+}
+
+#[test]
+fn a_method_keeps_its_symbol_when_the_file_of_its_type_goes_and_comes_back() {
+    let push = method("Stack", "Push");
+    let world = World::new(&[("s/a.go", &file("s", STACK)), ("s/b.go", &file("s", &push))]);
+    world.publish();
+    world.annotate("s/b.go::Stack.Push");
+    world.remove("s/a.go");
+    world.write("s/0.go", &file("s", "func Push() {}\n"));
+    world.publish();
+    let want = "matched s/b.go `ex.com/m/s`/Stack#Push().";
+    assert_eq!(world.place("s/b.go::Stack.Push"), want);
+    world.write("s/a.go", &file("s", STACK));
+    world.publish();
+    assert_eq!(world.place("s/b.go::Stack.Push"), want);
+}
+
+/// The digests of `open` in a unit with these two files.
+fn digests_of_open(files: [(&str, &str); 2]) -> scippy_model::Digests {
+    let world = world_of(&files.map(|(p, t)| (p.to_owned(), file("s", t))));
+    let (snapshot, _) = world.index();
+    let (_, open) = entity(&snapshot, "`ex.com/m/s`/open().");
+    open.digests.clone().expect("digests")
+}
+
+#[test]
+fn a_change_in_any_file_of_a_unit_changes_the_digests_of_a_shared_declaration() {
+    let one = "func open() { a := 1; _ = a }\n";
+    let two = "func open() { b := 2; _ = b }\n";
+    let edited = "func open(x int) { b := 3; _ = b + x }\n";
+    let before = digests_of_open([("s/a.go", one), ("s/b.go", two)]);
+    assert_ne!(
+        before,
+        digests_of_open([("s/a.go", one), ("s/b.go", edited)])
+    );
+    // The names of the files do not count.
+    assert_eq!(before, digests_of_open([("s/c.go", one), ("s/b.go", two)]));
+    // Equal declarations have the digests of one.
+    let alone = digests_of_open([("s/a.go", one), ("s/b.go", "")]);
+    assert_eq!(alone, digests_of_open([("s/a.go", one), ("s/b.go", one)]));
+}
+
+/// A project with `Stack.Push` and `Queue.Push`, both annotated.
+fn two_types(stack: &str, queue: &str) -> World {
+    let types = format!("{STACK}{}", STACK.replace("Stack", "Queue"));
+    let world = World::new(&[
+        ("s/a.go", &file("s", &types)),
+        ("s/b.go", &file("s", &format!("{stack}{queue}"))),
+    ]);
+    world.publish();
+    world.annotate("s/b.go::Stack.Push");
+    world.annotate("s/b.go::Queue.Push");
+    world
+}
+
+#[test]
+fn a_method_that_moves_between_types_with_a_method_of_its_name_is_never_taken_for_another() {
+    let long = method("Stack", "Push");
+    let other = method("Queue", "Push").replace("v * 2", "v * 7");
+    let short = |of: &str, n: u8| format!("func (s *{of}) Push() int {{ return {n} }}\n");
+    // Each case: the methods before, those after, and the type that has the old code of
+    // `Stack.Push` and of `Queue.Push` after, when any has it.
+    let cases = [
+        // The body of `Stack.Push` moves to `Queue`, and the one of `Queue.Push` goes.
+        (
+            long.clone(),
+            other.clone(),
+            long.replace("Stack", "Queue"),
+            Some("Queue"),
+            None,
+        ),
+        // The two exchange their bodies.
+        (
+            long.clone(),
+            other.clone(),
+            format!(
+                "{}{}",
+                long.replace("Stack", "Queue"),
+                other.replace("Queue", "Stack")
+            ),
+            Some("Queue"),
+            Some("Stack"),
+        ),
+        (
+            short("Stack", 1),
+            short("Queue", 2),
+            format!("{}{}", short("Queue", 1), short("Stack", 2)),
+            Some("Queue"),
+            Some("Stack"),
+        ),
+        (
+            short("Stack", 1),
+            short("Queue", 2),
+            short("Queue", 1),
+            Some("Queue"),
+            None,
+        ),
+    ];
+    for (stack, queue, after, stack_at, queue_at) in cases {
+        let world = two_types(&stack, &queue);
+        world.write("s/b.go", &file("s", &after));
+        world.publish();
+        for (note, at) in [
+            ("s/b.go::Stack.Push", stack_at),
+            ("s/b.go::Queue.Push", queue_at),
+        ] {
+            let now = world.place(note);
+            let review = now.starts_with("ambiguous") || now.starts_with("orphaned");
+            let right = at.is_some_and(|t| now.ends_with(&format!("{t}#Push().")));
+            // An edit in place keeps the annotation, when the old code is nowhere.
+            let own = note
+                .trim_start_matches("s/b.go::")
+                .replace(".Push", "#Push().");
+            let edited = at.is_none() && now.ends_with(&own);
+            assert!(review || right || edited, "{after}\n{note}: {now}");
+        }
+    }
+}
+
+#[test]
+fn a_type_that_takes_the_name_of_a_renamed_one_does_not_take_its_annotations() {
+    let stack = "type Stack struct {\n\titems []int\n\tsize int\n\tlimit int\n}\n";
+    let fresh = "type Stack struct {\n\tname string\n\tdepth int\n\twidth int\n}\n";
+    let push = method("Stack", "Push");
+    let world = World::new(&[("s/a.go", &file("s", stack)), ("s/b.go", &file("s", &push))]);
+    world.publish();
+    world.annotate("s/a.go::Stack");
+    world.annotate("s/b.go::Stack.Push");
+    let pile = stack.replace("Stack", "Pile");
+    world.write("s/a.go", &file("s", &format!("{pile}{fresh}")));
+    let other = method("Stack", "Push").replace("v * 2", "v * 9");
+    world.write(
+        "s/b.go",
+        &file("s", &format!("{}{other}", method("Pile", "Push"))),
+    );
+    world.publish();
+    for (note, right) in [
+        ("s/a.go::Stack", "Pile#"),
+        ("s/b.go::Stack.Push", "Pile#Push()."),
+    ] {
+        let now = world.place(note);
+        let review = now.starts_with("ambiguous") || now.starts_with("orphaned");
+        assert!(review || now.ends_with(right), "{note}: {now}");
+    }
 }

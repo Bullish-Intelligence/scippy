@@ -6,7 +6,8 @@
 //!
 //! An import can name a folder. It means one unit of the folder, the *importable* one: of the units
 //! that the pack allows, the one with most files, then the first. The *main* unit of a folder is
-//! the importable one, or the only unit of a folder that has no importable one.
+//! the importable one, or the only unit of a folder that has no importable one. A unit without a
+//! name is neither when the folder has a named one.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -99,6 +100,13 @@ impl Units {
         }
         let mut importable = HashMap::new();
         for (dir, here) in folders {
+            // A file that gives no name, such as an empty one, must not change the unit of the
+            // others: units without a name count only in a folder that has no other one.
+            let named = here.iter().any(|p| units[*p].name.is_some());
+            let here: Vec<usize> = here
+                .into_iter()
+                .filter(|p| !named || units[*p].name.is_some())
+                .collect();
             // The units of a folder are in the order of their first files: the first one wins.
             let chosen = here
                 .iter()

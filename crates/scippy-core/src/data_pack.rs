@@ -3,7 +3,7 @@
 //! The engine reads the files and resolves the references. This module names the symbols: the
 //! rules here hold for every language, and the `[symbols]` table of the pack holds the rest.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -140,32 +140,33 @@ fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
-/// The folders whose module path an earlier folder has, such as copies of one module. The first
-/// one has the fewest path segments, then the least path.
+/// The folders whose module path another folder has too, such as copies of one module.
 fn twins(pack: &Pack, files: &[ProjectRelativePath], prefixes: &Prefixes) -> HashSet<String> {
-    let depth = |folder: &str| folder.split('/').filter(|s| !s.is_empty()).count();
-    let folders: BTreeMap<(usize, &str), &ProjectRelativePath> = files
+    let folders: HashMap<&str, &ProjectRelativePath> = files
         .iter()
-        .map(|file| {
-            let folder = folder_of(file.as_str());
-            ((depth(folder), folder), file)
-        })
+        .map(|file| (folder_of(file.as_str()), file))
         .collect();
-    let mut taken = HashSet::new();
-    let twins = folders
-        .into_iter()
-        .filter(|(_, file)| !taken.insert(pack.module_names(file, prefixes)));
-    twins.map(|((_, folder), _)| folder.to_owned()).collect()
+    let mut paths: HashMap<Vec<String>, Vec<&str>> = HashMap::new();
+    for (folder, file) in folders {
+        let path = pack.module_names(file, prefixes);
+        paths.entry(path).or_default().push(folder);
+    }
+    let shared = paths.into_values().filter(|folders| folders.len() > 1);
+    shared.flatten().map(str::to_owned).collect()
 }
 
 impl DataModel {
-    /// The namespaces of the module of a document: its module path, then one for a folder whose
-    /// path another folder has, and one for a unit that is not the main one of its folder. So the
-    /// symbols of two units are never equal. The first two cannot be the path of a folder.
+    /// The namespaces of the module of a document: its module path, then `./<folder>` for a folder
+    /// whose path another folder has (`./.` for the root), and one for a unit that is not the main
+    /// one of its folder. So the symbols of two units are never equal. Every folder of a shared
+    /// path has the second namespace, so a symbol never passes from one folder to another.
     fn names(&self, document: &PackDocument) -> Vec<String> {
         let mut names = self.pack.module_names(&document.path, &self.prefixes);
         let folder = folder_of(document.path.as_str());
-        names.extend(self.twins.get(folder).map(|f| format!("./{f}")));
+        if let Some(folder) = self.twins.get(folder) {
+            let folder = if folder.is_empty() { "." } else { folder };
+            names.push(format!("./{folder}"));
+        }
         if let Some(apart) = document.unit.as_ref().and_then(|u| u.apart.clone()) {
             // Without a module path, a folder could have the name of the unit.
             if names.is_empty() {
