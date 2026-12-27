@@ -44,6 +44,19 @@ types, so it links most fields and methods too. It does no inference of generic 
 wikilinks and Markdown links, also to code. The legacy Stack Graphs Python pack, the TypeScript
 pack and the Loci notes pack have been removed.
 
+A note that git ignores is not indexed, whether a `.gitignore` in any folder of the project,
+`.git/info/exclude` or your global ignore file names it. `.ignore` files count too. These files hide
+no code.
+
+An annotation follows a note by the id in its front matter, or else by its path. The id is the key
+`id` in a block `loci`, or else the key `id`. `scippy.toml` in the project root can name other keys,
+the strongest first:
+
+```toml
+[notes]
+id_keys = ["zettel.id", "uid"]
+```
+
 ## Build and run the CLI
 
 Use the repository development environment:

@@ -7,16 +7,16 @@ use scippy_model::{
     Diagnostic, InputLoss, InputProblem, LossReason, LostFile, ProjectRelativePath, Severity, Stage,
 };
 
-use crate::error::ScippyError;
+use crate::error::{PrepareError, ScippyError};
 
 /// What the walker needs from a language pack: the name and the file test.
 pub(crate) trait Router {
     fn id(&self) -> &str;
     fn accepts(&self, path: &Path) -> bool;
     /// Say whether the pack hides a directory or a file from itself.
-    fn hidden(&self, relative: &str, is_dir: bool) -> bool {
+    fn hidden(&self, relative: &str, is_dir: bool) -> Result<bool, PrepareError> {
         let _ = (relative, is_dir);
-        false
+        Ok(false)
     }
 }
 
@@ -151,7 +151,8 @@ pub(crate) fn discover(
             losses: Vec::new(),
         },
     };
-    walk.directory(&root, "", &[]);
+    walk.directory(&root, "", &[])
+        .map_err(ScippyError::Prepare)?;
     Ok(walk.found)
 }
 
@@ -188,8 +189,13 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     /// `hidden` lists the packs whose own rules hide this directory. A rule of one pack hides
-    /// nothing from the others.
-    fn directory(&mut self, dir: &Path, prefix: &str, hidden: &[usize]) {
+    /// nothing from the others. A rule that cannot be read ends the walk.
+    fn directory(
+        &mut self,
+        dir: &Path,
+        prefix: &str,
+        hidden: &[usize],
+    ) -> Result<(), PrepareError> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -201,7 +207,7 @@ impl Walk<'_> {
                     file,
                     e.to_string(),
                 );
-                return;
+                return Ok(());
             }
         };
         let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
@@ -218,14 +224,11 @@ impl Walk<'_> {
             let mut hidden = hidden.to_vec();
             if let Some(n) = utf8 {
                 let relative = format!("{prefix}{n}");
-                hidden.extend(
-                    (0..self.languages.len())
-                        .filter(|i| {
-                            !hidden.contains(i)
-                                && self.languages[*i].hidden(&relative, kind.is_dir())
-                        })
-                        .collect::<Vec<_>>(),
-                );
+                for (i, language) in self.languages.iter().enumerate() {
+                    if !hidden.contains(&i) && language.hidden(&relative, kind.is_dir())? {
+                        hidden.push(i);
+                    }
+                }
                 if !hidden.is_empty() && hidden.len() == self.languages.len() {
                     continue;
                 }
@@ -236,7 +239,7 @@ impl Walk<'_> {
                     continue;
                 }
                 match utf8 {
-                    Some(n) => self.directory(&path, &format!("{prefix}{n}/"), &hidden),
+                    Some(n) => self.directory(&path, &format!("{prefix}{n}/"), &hidden)?,
                     None => {
                         self.found.files_skipped += 1;
                         self.lose_folder(
@@ -320,6 +323,7 @@ impl Walk<'_> {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             self.route(relative, &accepting, size);
         }
+        Ok(())
     }
 
     /// Give a file that the walker saw to the pack that accepts it, within the input limits.
@@ -508,8 +512,8 @@ mod tests {
         fn accepts(&self, path: &Path) -> bool {
             self.0.accepts(path)
         }
-        fn hidden(&self, relative: &str, _: bool) -> bool {
-            self.1.contains(&relative)
+        fn hidden(&self, relative: &str, _: bool) -> Result<bool, PrepareError> {
+            Ok(self.1.contains(&relative))
         }
     }
 

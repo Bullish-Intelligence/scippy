@@ -24,6 +24,7 @@
 //! No name search: notes often name files of other projects.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::Metadata;
 use std::path::{Component, Path, PathBuf};
 
 use scippy_model::{DeclKind, Entity, EntityId, LineIndex, OutlineRecord, PathProbe, Site};
@@ -570,6 +571,13 @@ impl<'a> Links<'a> {
     /// finds that file also by its name, anywhere in the project.
     fn unindexed(&mut self, from: &str, style: LinkStyle, target: &str) -> bool {
         let wiki = style == LinkStyle::Wiki;
+        if !target.is_empty() && !target.ends_with('/') && !target.ends_with(".md") {
+            // A link can leave out the extension of a note. One that appears here is its target.
+            let paths = self.directory.candidates(from, target).into_iter();
+            for path in paths.filter(|path| !path.is_empty()) {
+                self.look_for(&format!("{path}.md"));
+            }
+        }
         if target.is_empty() || (wiki && Path::new(target).extension().is_none()) {
             return false;
         }
@@ -602,9 +610,15 @@ impl<'a> Links<'a> {
         if let Some(folder) = self.written.get(path) {
             return fits(*folder);
         }
+        let entry = self.look_for(path);
+        entry.is_some_and(|e| e.is_symlink() || fits(e.is_dir()))
+    }
+
+    /// The entry at a path below the root. The answer shapes the facts, so the run records it.
+    fn look_for(&mut self, path: &str) -> Option<Metadata> {
         let entry = PathProbe::entry(self.root, path);
         self.probes.insert(path.to_owned(), entry.is_some());
-        entry.is_some_and(|e| e.is_symlink() || fits(e.is_dir()))
+        entry
     }
 
     /// The file that a path of a link names.

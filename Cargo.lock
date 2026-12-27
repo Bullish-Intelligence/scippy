@@ -1017,6 +1017,9 @@ dependencies = [
  "regex",
  "scippy-core",
  "scippy-model",
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

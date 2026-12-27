@@ -427,3 +427,99 @@ fn an_inline_tag_is_the_tag_of_the_front_matter() {
     let lines: Vec<(i32, &str)> = found.iter().map(|(l, f)| (*l, f.0.as_str())).collect();
     assert_eq!(lines, [(1, tag), (3, tag), (4, tag)]);
 }
+
+/// A link can leave out the extension of a note. `check` sees the note that it waits for.
+#[test]
+fn check_sees_a_new_note_that_a_link_names_without_its_extension() {
+    for (link, note) in [
+        ("[[Later]]", "notes/Later.md"),
+        ("[[sub/Later]]", "sub/Later.md"),
+        ("[a](Later)", "notes/Later.md"),
+        ("[a](../v1.2)", "v1.2.md"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        write(&root, "notes/Links.md", link);
+        let database = dir.path().join("layer.sqlite");
+        let args = ["--metalayer", database.to_str().unwrap()];
+        let run = index(&root, &dir.path().join("index.scip"), &args);
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        assert_eq!(metalayer(&database, &["check"]).0, Some(0), "{link}");
+        write(&root, note, "# Later\n");
+        let (code, check) = metalayer(&database, &["check"]);
+        assert_eq!(code, Some(3), "{link}: {check}");
+        assert_eq!(check["changed"], serde_json::json!([note]), "{link}");
+    }
+}
+
+/// What the annotations of a note hang on: `id:` with its id, or `path:` with its path.
+fn note_key(database: &Path, note: &str) -> String {
+    let (code, value) = metalayer(database, &["entity", note]);
+    assert_eq!(code, Some(0), "{value}");
+    value["locator"]["key"].as_str().unwrap().to_owned()
+}
+
+/// `scippy.toml` names the keys of the front matter that hold the id of a note. An edit of it
+/// makes the index stale, and a file that is not valid fails the run.
+#[test]
+fn the_settings_of_the_project_name_the_id_of_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    write(&root, "a.md", "---\nid: plain\nzettel:\n  id: z1\n---\n");
+    write(&root, "b.md", "---\nid: plain-b\n---\n");
+    let database = dir.path().join("layer.sqlite");
+    let args = ["--metalayer", database.to_str().unwrap()];
+    let run = || index(&root, &dir.path().join("index.scip"), &args);
+    let keys = |want: [&str; 2]| {
+        let output = run();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(["a.md", "b.md"].map(|n| note_key(&database, n)), want);
+        assert_eq!(metalayer(&database, &["check"]).0, Some(0));
+    };
+    keys(["id:plain", "id:plain-b"]);
+    write(&root, "scippy.toml", "[notes]\nid_keys = [\"zettel.id\"]\n");
+    let (code, check) = metalayer(&database, &["check"]);
+    assert_eq!(
+        (code, &check["changed"][0]),
+        (Some(3), &"scippy.toml".into())
+    );
+    keys(["id:z1", "path:b.md"]);
+    for wrong in ["[notes]\nid_key = \"id\"\n", "[note]\n", "id_keys"] {
+        write(&root, "scippy.toml", wrong);
+        let output = run();
+        assert_eq!(output.status.code(), Some(1), "{wrong}: {output:?}");
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains("scippy.toml"), "{message}");
+    }
+}
+
+/// The ignore file that git has for every project of the user hides notes too.
+#[test]
+fn the_global_ignore_file_of_git_hides_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    write(&root, "a.md", "# A\n");
+    write(&root, "sub/private.md", "# P\n");
+    let indexed = |config: &str| {
+        let run = Command::new(env!("CARGO_BIN_EXE_scippy"))
+            .args(["index", "--json", "-o"])
+            .arg(dir.path().join("index.scip"))
+            .arg(&root)
+            .env("HOME", dir.path().join(config))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        json["value"]["files"]["indexed"].as_u64().unwrap()
+    };
+    write(dir.path(), "default/.config/git/ignore", "private.md\n");
+    let excludes = dir.path().join("named/excludes");
+    let config = format!("[core]\n\texcludesFile = {}\n", excludes.display());
+    write(dir.path(), "named/excludes", "*.md\n!a.md\n");
+    write(dir.path(), "named/.gitconfig", config);
+    assert_eq!(indexed("none"), 2);
+    assert_eq!(indexed("default"), 1);
+    assert_eq!(indexed("named"), 1);
+}

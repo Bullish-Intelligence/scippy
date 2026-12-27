@@ -45,10 +45,12 @@ pub trait LanguagePack: Send + Sync {
 pub trait PreparedPack: Send + Sync {
     /// Say whether the pack hides a file or a folder from the walk of the project. `path` is
     /// relative to the project root. The rules of one pack hide nothing from the others. A
-    /// hidden folder hides all that is in it, and the walk asks no more about that.
-    fn hides(&self, path: &str, is_dir: bool) -> bool {
+    /// hidden folder hides all that is in it, and the walk asks no more about that. The walk asks
+    /// for a folder before its content. An error means that a rule cannot be read, and the run
+    /// fails before it writes any output.
+    fn hides(&self, path: &str, is_dir: bool) -> Result<bool, PrepareError> {
         let _ = (path, is_dir);
-        false
+        Ok(false)
     }
     /// The input limits that suit the files of this pack. They apply where the user sets none,
     /// and they do not change the limits of another pack. The default is none.

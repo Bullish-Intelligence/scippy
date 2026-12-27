@@ -10,5 +10,10 @@ path = "src/lib.rs"
 [dependencies]
 ignore.workspace = true
 regex.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml.workspace = true
 scippy-core = { path = "../../crates/scippy-core" }
 scippy-model = { path = "../../crates/scippy-model" }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -9,7 +9,7 @@ use scippy_model::{
     InputProblem, LossReason, ProjectRelativePath, RunInfo, Severity, Snapshot, Stage, sha256_hex,
 };
 
-use crate::error::ScippyError;
+use crate::error::{PrepareError, ScippyError};
 use crate::facts::Facts;
 use crate::language::{LanguagePack, Manifest, PackInput, PackOutput, PreparedPack, SourceText};
 use crate::project::{
@@ -73,7 +73,7 @@ impl Router for ReadyPack<'_> {
     fn accepts(&self, path: &Path) -> bool {
         self.pack.accepts(path)
     }
-    fn hidden(&self, relative: &str, is_dir: bool) -> bool {
+    fn hidden(&self, relative: &str, is_dir: bool) -> Result<bool, PrepareError> {
         self.prepared.hides(relative, is_dir)
     }
 }

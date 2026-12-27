@@ -51,8 +51,8 @@ impl LanguagePack for DataPack {
 }
 
 impl PreparedPack for DataPack {
-    fn hides(&self, path: &str, _: bool) -> bool {
-        self.0.skips(path.rsplit('/').next().unwrap_or(path))
+    fn hides(&self, path: &str, _: bool) -> Result<bool, PrepareError> {
+        Ok(self.0.skips(path.rsplit('/').next().unwrap_or(path)))
     }
 
     fn root_manifest(&self) -> Option<&str> {

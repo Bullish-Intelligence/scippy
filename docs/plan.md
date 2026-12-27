@@ -498,8 +498,8 @@ format of each database and no code for an older one.
   lint`: 5,208 errors on rich). The second encoder is gone. The facade gives the same bytes as the command
   line. `scip lint` finds no error in them, apart from one that comes and goes between runs on one file.
 - Fixed: nothing read `[symbols]` of a pack. It now names the symbols.
-- Open: `a.md` with the heading `# b` beside `a/b.md` stops a run with a symbol collision, in the command
-  line too.
+- Fixed on 2026-12-27: `a.md` with the heading `# b` beside `a/b.md` stopped a run with a symbol collision.
+  A heading has the symbol `a/b#` now.
 - Open: groups of very many declarations with an equal signature or body still take quadratic time. 500
   equal headings that all change take 7 s in a debug build.
 - Open: a rejected move does not come back at the same name. When the rejected declaration gets another name
@@ -526,19 +526,20 @@ format of each database and no code for an older one.
   parameter, and links and headings in code blocks counted.
 - Fixed: Markdown files used up the input limit of the code, and one that was not UTF-8 changed the exit
   code of a Python project from 0 to 3. `input_complete` stays false for it.
-- **Missing in Notes**: a configurable id key. Nested and global ignore files are not read. A link to
+- Fixed on 2026-12-27: the id key of a note is a setting (`scippy.toml`), and the ignore files of every
+  folder, `.git/info/exclude` and the global one of git count. On 130 random trees the same notes stay as
+  with `git ls-files`. The ignore files of the folders above the project root are not read. A link to
   a file or a folder that no pack indexes has the state `unindexed` and the reason `not-indexed`. A link
   with the state `missing` and the reason `outside-project` leaves the project: it has no state of its own.
-- Open: `check` looks again at the paths that links named, and searches no names. It does not see a `.md`
-  file that appears for a link written without the extension (`--discover` lists it as new), or a file that
-  appears in another folder for a wikilink by name. Tags differ by case, unlike in Obsidian.
+- Open: `check` looks again at the paths that links named, and searches no names. It does not see a file
+  that appears in another folder for a wikilink by name (`--discover` lists it as new). Tags differ by case, unlike in Obsidian.
 - The state `unindexed` depends on the files on the machine, also on git-ignored ones.
 - Open: an ignore pattern can hide other notes than in git when it has a class with a `\`, a `[:name:]` that
   git does not know or a range that runs backwards, or a run of three or more stars.
 - Fixed: a Markdown file that is a symbolic link gave the exit code 3. Projects often link `CLAUDE.md` to
   `AGENTS.md`. `input_complete` stays false for it.
-- The stage `identities` of the Notes pack takes 16 s for 4,622 notes, more than any other stage of the
-  pack. The cause is not known.
+- Fixed on 2026-12-27: the symbols of 4,622 notes took 16 s. The parser of `scip` 0.10.0 formats the whole
+  symbol as text for each part of it, and each symbol was parsed twice to check it. Now its parts are checked.
 - Fixed in the source of `ast-summary` (commit `9609568` on 0.5.0, pushed, not released or installed): it leaves
   Markdown files out, unless `--notes` is given. Before, a dry run with one Python file and two notes went
   from 2 to 4 units and from at most 4 to at most 8 requests with the new Scippy. Now it stays at 2 and 4. The

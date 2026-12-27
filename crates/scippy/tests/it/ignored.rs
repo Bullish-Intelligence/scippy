@@ -1,4 +1,4 @@
-//! What the ignore files of a project hide: the files in its root hide notes, and no code.
+//! What the ignore files of a project hide: notes, and no code.
 //! The projects are no git repositories: the files are read by their names.
 
 use std::collections::BTreeMap;
@@ -171,17 +171,59 @@ fn an_ignore_file_that_cannot_be_read_fails_the_run() {
         panic!("the run must fail");
     };
     let message = error.to_string();
-    assert!(message.contains("cannot read .gitignore"), "{message}");
+    assert!(
+        message.contains("cannot read ") && message.contains("/.gitignore"),
+        "{message}"
+    );
 }
 
-/// A limit that `docs/plan.md` states: only the ignore files of the root count.
+/// The patterns of a folder count from it, and the deepest file with a pattern decides.
 #[test]
-fn a_nested_ignore_file_is_not_read() {
+fn an_ignore_file_in_a_folder_hides_what_is_below_it() {
     let paths = indexed_paths(&[
-        ("sub/.gitignore", "Inner.md\n"),
+        (".gitignore", "draft*.md\nout/\n"),
+        ("Inner.md", "# Inner\n"),
+        ("draft.md", "# Draft\n"),
+        (
+            "sub/.gitignore",
+            "/Inner.md\n!draft-2.md\ndeep/*.md\n!out/\n",
+        ),
+        ("sub/.ignore", "gone/\n"),
         ("sub/Inner.md", "# Inner\n"),
+        ("sub/draft.md", "# Draft\n"),
+        ("sub/draft-2.md", "# Draft\n"),
+        ("sub/deep/a.md", "# A\n"),
+        ("sub/deep/.gitignore", "!b.md\n"),
+        ("sub/deep/b.md", "# B\n"),
+        ("sub/deep/Inner.md/c.md", "# C\n"),
+        ("sub/gone/.gitignore", "!d.md\n"),
+        ("sub/gone/d.md", "# D\n"),
+        ("sub/out/e.md", "# E\n"),
+        ("out/f.md", "# F\n"),
+        ("sub/tool.py", "x = 1\n"),
     ]);
-    assert_eq!(paths, ["sub/Inner.md"]);
+    assert_eq!(
+        paths,
+        [
+            "Inner.md",
+            "sub/deep/b.md",
+            "sub/draft-2.md",
+            "sub/out/e.md",
+            "sub/tool.py"
+        ]
+    );
+}
+
+#[test]
+fn an_ignore_file_in_a_folder_that_cannot_be_read_fails_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("sub/.gitignore")).unwrap();
+    write(dir.path(), "sub/a.md", "# A\n");
+    let Err(error) = Scippy::open(dir.path()).index() else {
+        panic!("the run must fail");
+    };
+    let message = error.to_string();
+    assert!(message.contains("sub/.gitignore"), "{message}");
 }
 
 #[test]

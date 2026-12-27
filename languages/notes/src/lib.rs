@@ -4,12 +4,11 @@
 
 mod ignores;
 mod reference;
+mod settings;
 mod tags;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-
-use ignore::gitignore::Gitignore;
 
 use scippy_core::{
     DeclKind, Descriptor, Identity, IdentityFamily, InputLimits, InputProblem, LanguagePack,
@@ -20,13 +19,15 @@ use scippy_core::{
 };
 use scippy_model::sha256_hex;
 
+use ignores::Ignores;
 use reference::{Definitions, parse_reference};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NotesPack;
 
 struct PreparedNotes {
-    ignores: Gitignore,
+    ignores: Ignores,
+    settings: settings::Notes,
 }
 
 impl LanguagePack for NotesPack {
@@ -44,7 +45,8 @@ impl LanguagePack for NotesPack {
     }
     fn prepare(&self, root: &Path) -> Result<Box<dyn PreparedPack>, PrepareError> {
         Ok(Box::new(PreparedNotes {
-            ignores: ignores::read(root)?,
+            ignores: Ignores::new(root)?,
+            settings: settings::read(root)?,
         }))
     }
 }
@@ -137,9 +139,12 @@ impl PreparedPack for PreparedNotes {
             ..InputLimits::default()
         })
     }
-    fn hides(&self, path: &str, is_dir: bool) -> bool {
-        // The walk asks for each folder before its content, so the parents need no look.
-        self.ignores.matched(path, is_dir).is_ignore()
+    fn hides(&self, path: &str, is_dir: bool) -> Result<bool, PrepareError> {
+        self.ignores.hide(path, is_dir)
+    }
+    /// The run records the settings as an input, so an edit of them makes the index stale.
+    fn root_manifest(&self) -> Option<&str> {
+        Some(settings::FILE)
     }
     fn project_model(
         &self,
@@ -150,7 +155,7 @@ impl PreparedPack for PreparedNotes {
         Box::new(NotesModel)
     }
     fn analyze(&self, input: &PackInput) -> PackOutput {
-        analyze_notes(input)
+        analyze_notes(input, &self.settings.id_keys)
     }
 }
 
@@ -205,7 +210,9 @@ impl Front {
     }
 }
 
-fn front_matter(text: &str) -> Front {
+/// Read the front matter: the block between two lines `---` at the start of the text. `id_keys`
+/// are the keys that can hold the id, the strongest first.
+fn front_matter(text: &str, id_keys: &[String]) -> Front {
     let lines: Vec<&str> = text.lines().collect();
     if lines.first().map(|l| l.trim()) != Some("---") {
         return Front::default();
@@ -213,72 +220,62 @@ fn front_matter(text: &str) -> Front {
     let Some(end) = lines.iter().skip(1).position(|l| l.trim() == "---") else {
         return Front::default();
     };
-    let end_line = end + 1;
     let mut front = Front {
-        end_line,
+        end_line: end + 1,
         ..Front::default()
     };
-    let mut key = String::new();
-    let mut in_loci = false;
-    for line in lines.iter().take(end_line + 1).skip(1) {
+    let mut ids: Vec<Option<String>> = vec![None; id_keys.len()];
+    let mut offer = |key: &str, value: &str| {
+        let value = unquote(value);
+        if let Some(n) = id_keys.iter().position(|k| k == key)
+            && !value.is_empty()
+        {
+            ids[n].get_or_insert(value);
+        }
+    };
+    // The key of the last line and the keys that hold it, from the outermost, with their indents.
+    let mut open: Vec<(usize, &str)> = Vec::new();
+    for line in &lines[1..=end] {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("- ") {
-            match key.as_str() {
-                "aliases" | "alias" => front.aliases.push(unquote(rest)),
-                "tags" | "tag" => front.tags.push(unquote(rest)),
-                _ if in_loci && key == "id" => front.id = Some(unquote(rest)),
+        if let Some(item) = trimmed.strip_prefix("- ") {
+            match open.last() {
+                Some((_, "aliases" | "alias")) => front.aliases.push(unquote(item)),
+                Some((_, "tags" | "tag")) => front.tags.push(unquote(item)),
                 _ => {}
             }
             continue;
         }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            let k = k.trim();
-            let v = v.trim();
-            // A key at the start of a line ends the block of the key before it.
-            in_loci &= line.starts_with([' ', '\t']);
-            if k == "loci" {
-                in_loci = true;
-                key.clear();
-                continue;
-            }
-            key = k.to_owned();
-            match k {
-                // The id of the `loci` block wins, wherever it stands.
-                "id" if in_loci => front.id = Some(unquote(v)),
-                "id" if !v.is_empty() => {
-                    front.id.get_or_insert_with(|| unquote(v));
-                }
-                "loci.id" => front.id = Some(unquote(v)),
-                "aliases" | "alias" => front.aliases.extend(parse_list(v)),
-                "tags" | "tag" => front.tags.extend(parse_list(v)),
-                _ => {}
-            }
+        let Some((key, value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let indent = line.len() - line.trim_start().len();
+        open.retain(|(i, _)| *i < indent);
+        open.push((indent, key));
+        let path = open.iter().map(|(_, k)| *k).collect::<Vec<_>>().join(".");
+        match key {
+            "aliases" | "alias" => front.aliases.extend(parse_list(value)),
+            "tags" | "tag" => front.tags.extend(parse_list(value)),
+            _ => match value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
+                // A block on one line: `zettel: { id: "x" }`.
+                Some(block) => block
+                    .split(',')
+                    .filter_map(|part| part.split_once(':'))
+                    .for_each(|(k, v)| offer(&format!("{path}.{}", k.trim()), v)),
+                None => offer(&path, value),
+            },
         }
     }
+    front.id = ids.into_iter().flatten().next();
     front.aliases.retain(|a| !a.is_empty());
     // `#tag` and `tag` are one tag, as in the text.
     for tag in &mut front.tags {
         *tag = tag.trim_start_matches('#').to_owned();
     }
     front.tags.retain(|t| !t.is_empty());
-    // `loci: { id: "x" }` on one line.
-    if front.id.is_none() {
-        for line in lines.iter().take(end_line + 1).skip(1) {
-            if let Some((k, v)) = line.trim().split_once(':')
-                && k.trim() == "loci"
-            {
-                let v = v.trim().trim_start_matches('{').trim_end_matches('}');
-                if let Some((k2, v2)) = v.split_once(':')
-                    && k2.trim() == "id"
-                {
-                    front.id = Some(unquote(v2));
-                }
-            }
-        }
-    }
     front
 }
 
@@ -731,13 +728,13 @@ fn block_above<'t>(lines: &[&'t str], line: usize, at: usize) -> Vec<&'t str> {
     block
 }
 
-fn analyze_notes(input: &PackInput) -> PackOutput {
+fn analyze_notes(input: &PackInput, id_keys: &[String]) -> PackOutput {
     let mut output = PackOutput::default();
     let mut tags: BTreeMap<String, usize> = BTreeMap::new();
     for source in input.sources {
         let text = source.text.as_ref();
         let starts = line_starts(text);
-        let front = front_matter(text);
+        let front = front_matter(text, id_keys);
         let lines: Vec<&str> = text.lines().collect();
         let body = starts
             .get(front.body_line())
@@ -925,14 +922,49 @@ mod tests {
             .collect()
     }
 
+    /// The id in this front matter, with the keys that can hold it.
+    fn id(keys: &[&str], front: &str) -> Option<String> {
+        let keys: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
+        front_matter(&format!("---\n{front}---\n"), &keys).id
+    }
+
     #[test]
-    fn the_loci_block_changes_only_which_id_counts() {
+    fn a_block_of_the_front_matter_holds_lists_and_the_id() {
         let front = front_matter(
             "---\nloci:\n  id: a\n  tags: [s]\nid: b\naliases: [Foo, \"Bar\"]\ntags:\n- t\n- \"\"\n---\n",
+            &settings::Notes::default().id_keys,
         );
         assert_eq!(front.id.as_deref(), Some("a"));
         assert_eq!(front.aliases, ["Foo", "Bar"]);
         assert_eq!(front.tags, ["s", "t"]);
+    }
+
+    #[test]
+    fn the_first_id_key_with_a_value_wins() {
+        let both = "uid: u\nzettel:\n  id: z\n";
+        assert_eq!(id(&["zettel.id", "uid"], both).as_deref(), Some("z"));
+        assert_eq!(id(&["uid", "zettel.id"], both).as_deref(), Some("u"));
+        assert_eq!(id(&["id"], both), None);
+        let empty = "zettel:\n  id:\nuid: 'u'\n";
+        assert_eq!(id(&["zettel.id", "uid"], empty).as_deref(), Some("u"));
+        let lines = "zettel: { kind: x, id: \"z\" }\n";
+        assert_eq!(id(&["zettel.id"], lines).as_deref(), Some("z"));
+        assert_eq!(id(&["zettel.id"], "zettel.id: z\n").as_deref(), Some("z"));
+        assert_eq!(
+            id(&["a.b.id"], "a:\n  c: 1\n  b:\n    id: z\n").as_deref(),
+            Some("z")
+        );
+    }
+
+    /// The id of something else that the front matter describes is not the id of the note.
+    #[test]
+    fn a_key_in_another_block_holds_no_id() {
+        let other = "source:\n  id: s\nrelated:\n  - name: r\n    id: r\n";
+        assert_eq!(id(&["loci.id", "id"], other), None);
+        assert_eq!(
+            id(&["id"], &format!("{other}id: n\n")).as_deref(),
+            Some("n")
+        );
     }
 
     #[test]
