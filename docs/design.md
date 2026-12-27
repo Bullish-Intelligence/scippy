@@ -212,6 +212,23 @@ not_imported = ["main", "*_test"]  # units that no import can target
 An import of a folder means its importable unit: of the allowed units, the one with most files,
 then the first.
 
+A unit is one module in the facts, with the unit name as its display name. Each of its files has a
+module site, named at the place that gives the unit name. A declaration of one name in two files of
+a unit, such as two files that a build chooses between, is one entity with two sites. A unit that is
+not the main one of its folder has a second namespace, its unit name, so its symbols are never
+those of the main unit. Two folders can have one module path, such as copies of a module: the first
+one (fewest path segments, then path order) keeps it, and each other one has a second namespace
+`./<folder>`. So two units never declare one symbol. Should two still do so, the run goes on with one
+entity and the warning `symbol-shared`.
+
+A declaration with `@member-of` has the scopes of its type and the type before its own name, in
+whatever file of the unit the type stands, and so has every declaration inside it. The name of the
+type at the declaration is no part of its signature digest, so a rename of the type keeps its
+annotations. A link `file#Type.method` finds it.
+
+The identity store keeps the module of a unit and a shared declaration at the path of the first file.
+A declaration that the old file still declares did not move.
+
 ```toml
 [paths]
 separator = "/"

@@ -124,7 +124,8 @@ impl ProjectModel for NotesModel {
     fn package(&self) -> Package {
         package()
     }
-    fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
+    fn module_identity(&self, document: &PackDocument) -> Option<Identity> {
+        let path = &document.path;
         let mut descriptors = vec![Descriptor::Namespace("notes".into())];
         descriptors.extend(note_parts(path));
         Some(Identity {
@@ -136,13 +137,13 @@ impl ProjectModel for NotesModel {
     }
     fn identity(
         &self,
-        path: &ProjectRelativePath,
+        document: &PackDocument,
         scopes: &[Scope],
         declaration: &Scope,
         _: &[Scope],
     ) -> Identity {
         let mut descriptors = vec![Descriptor::Namespace("notes".into())];
-        descriptors.extend(note_parts(path));
+        descriptors.extend(note_parts(&document.path));
         for s in scopes {
             descriptors.push(Descriptor::Term(clean_name(&s.name)));
         }
@@ -659,7 +660,7 @@ fn parse_mention(text: &str) -> (&str, LinkPlace) {
 }
 
 /// The extensions of the source files that the other packs read.
-const SOURCE_FILES: [&str; 2] = [".py", ".rs"];
+const SOURCE_FILES: [&str; 3] = [".go", ".py", ".rs"];
 
 /// The paths of source files in the text, with the place that follows: `a.py:12`, `a.py:12-20`,
 /// `a.py#L12` or `a.py::Class.method`. A path in inline code counts, since that is the usual way

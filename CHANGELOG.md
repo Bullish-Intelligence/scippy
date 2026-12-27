@@ -40,10 +40,12 @@ This release reads no database of an older version. The next `scippy index` rebu
 - The path of a source file in the text of a note is a reference to the file, the line or the declaration: `src/app.py`, `src/app.py:12` or `src/app.py::Class.method`.
 - A Rust pack. It follows modules, `use`, paths, patterns and generic parameters, links the crates of a workspace through `Cargo.toml`, and links the parts of a type that code reaches through the type or `self`. It does no type inference. `packs/rust/RESOLUTION.md` lists what it resolves and how it compares with `rust-analyzer`.
 - A Notes pack (every `.md` file). It is early. `docs/plan.md` lists its known defects.
+- Notes: the path of a `.go` file in the text of a note is a reference, as for `.py` and `.rs`.
 - Notes: a `#tag` or `#area/sub` in the text of a note is the same tag as in the front matter.
 - Notes: the reference links `[text][label]`, `[label][]` and `[label]` lead where the inline link leads.
 - Notes: percent encoded bytes in the path and the place of a Markdown link are decoded.
 - A link to a file or a folder that no pack indexes, such as an image, has the state `unindexed` and the reason `not-indexed`, not `missing`. Such a state depends on the files on the machine, also on git-ignored ones. `metalayer check` reports such a path when it goes away, and a file that appears at a path that a link names beside the note or from the root. It does not search by name, so it misses a file that appears elsewhere for a wikilink, and a `.md` file for a link without the extension.
+- For packs: `[unit]` makes the files of a folder one module with one symbol, and `@member-of` puts a declaration into its type, also from another file. The store and the SCIP index follow: one annotation holds for a method that moves to another file of its unit, or whose type gets another name. Folders with one module path, such as copies of a module, get their own symbols.
 - For packs: a `[modules]` table turns on lookup in a tree of modules, and `(#adjacent? @a @b)` in a query keeps a match only when nothing but whitespace stands between two captures.
 - The crates `scippy`, `scippy-scip` and `scippy-store`: a library facade, a SCIP encoder and a store over one canonical fact set. The store keeps an annotation on its code or note through edits, moves and renames, and leaves it for review when it is not sure. `Indexed::publish` binds and writes a run.
 

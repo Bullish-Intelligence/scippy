@@ -565,6 +565,13 @@ format of each database and no code for an older one.
   new Scippy. `pong.pong(n - 1)` and `ping.ping(n)` now resolve to the functions. Both links are right, and
   the inventory has to change when the new Scippy is installed.
 
+## Open: units and members outside their type
+
+- The module of a unit is found by the path of its first file only (`s/a.go::`), not by the paths of
+  its other files: the identity store keeps one path for each entity.
+- A declaration that changes its file and its text in one step waits for review. So does the
+  annotation of a build variant when the file that the store holds goes and the other text differs.
+
 ## Shims left behind
 
 No old path is left. Python and Rust are data (2026-12-26): one generic pack, `DataPack`, reads the

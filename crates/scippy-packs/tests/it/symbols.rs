@@ -5,8 +5,8 @@ use std::fs;
 
 use scip::types::symbol_information::Kind;
 use scippy_core::{
-    DeclKind, Identity, LanguagePack, Manifest, Package, ProjectModel, ProjectRelativePath, Reach,
-    Scope,
+    DeclKind, Identity, LanguagePack, Manifest, PackDocument, Package, ProjectModel,
+    ProjectRelativePath, Reach, Scope,
 };
 
 use crate::harness;
@@ -35,7 +35,8 @@ fn scope(kind: DeclKind, name: &str) -> Scope {
 }
 
 fn identity(pack: &dyn LanguagePack, scopes: &[Scope], declaration: Scope) -> Identity {
-    model(pack, None).identity(&path("m"), scopes, &declaration, &[])
+    let document = PackDocument::new(path("m"));
+    model(pack, None).identity(&document, scopes, &declaration, &[])
 }
 
 fn package(manifest: &str) -> Package {

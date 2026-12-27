@@ -600,6 +600,7 @@ fn digest(tree: &Tree, text: &str, defs: &mut [Def]) {
             let spans = DigestSpans {
                 extent: d.extent,
                 name: d.name_span,
+                owner: d.member_of,
                 body,
             };
             Some((i, spans))

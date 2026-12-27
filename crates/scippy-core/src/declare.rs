@@ -21,9 +21,9 @@ pub(crate) struct Declared {
     /// The entity of each declaration of the document, in the order of the pack.
     pub declarations: Vec<EntityId>,
     pub sites: Vec<Site>,
-    /// Each global method with its global class, as positions in the declarations: the class, and
-    /// then the method.
-    pub methods: Vec<(usize, usize)>,
+    /// Each global method with its class: the class as the position of its document and of its
+    /// declaration, and the method as a position in the declarations of this document.
+    pub methods: Vec<((usize, usize), usize)>,
 }
 
 /// What the declarations of one pack share.
@@ -145,6 +145,52 @@ fn enclosing(all: &[Holder], at: usize, extent: (u32, u32)) -> Vec<&Holder> {
     out
 }
 
+fn scopes_of(holders: &[&Holder]) -> Vec<Scope> {
+    holders.iter().map(|h| h.scope.clone()).collect()
+}
+
+/// The scopes of the types that declarations outside their type belong to.
+struct Owners<'d> {
+    documents: &'d [PackDocument],
+    /// By document and declaration: the scopes around the type, and the type.
+    found: HashMap<(usize, usize), Vec<Scope>>,
+}
+
+impl Owners<'_> {
+    fn scopes(&mut self, owner: (usize, usize)) -> &[Scope] {
+        self.found.entry(owner).or_insert_with(|| {
+            let document = &self.documents[owner.0];
+            let class = &document.declarations[owner.1];
+            let all = holders(document);
+            let mut scopes = scopes_of(&enclosing(&all, owner.1, class.whole));
+            scopes.push(scope_of(class));
+            scopes
+        })
+    }
+
+    /// The scopes of the declaration `at`, from the outermost to the innermost. `around` holds
+    /// what holds its text. A declaration with an owner is inside its owner, and so is every
+    /// declaration inside it.
+    fn around(&mut self, document: &PackDocument, at: usize, around: &[&Holder]) -> Vec<Scope> {
+        let owner = |i: usize| document.declarations[i].owner;
+        if let Some(own) = owner(at) {
+            return self.scopes(own).to_vec();
+        }
+        let moved = around.iter().enumerate().rev().find_map(|(n, h)| {
+            let own = owner(h.declaration?)?;
+            Some((n, own))
+        });
+        match moved {
+            Some((n, own)) => {
+                let mut scopes = self.scopes(own).to_vec();
+                scopes.extend(scopes_of(&around[n..]));
+                scopes
+            }
+            None => scopes_of(around),
+        }
+    }
+}
+
 /// The innermost of these holders.
 fn innermost<'h>(holders: impl Iterator<Item = &'h Holder>) -> Option<&'h Holder> {
     holders.min_by_key(|h| h.extent.1 - h.extent.0)
@@ -161,13 +207,16 @@ struct Draft {
 }
 
 impl Declarer<'_> {
-    /// Declare the module and the declarations of a document.
+    /// Declare the module and the declarations of the document at `position`. `documents` are
+    /// those of the pack, because the type of a declaration can stand in another one.
     pub fn declare(
         &self,
         file: FileIx,
-        document: &PackDocument,
+        documents: &[PackDocument],
+        position: usize,
         size: u32,
     ) -> Result<Declared, ScippyError> {
+        let document = &documents[position];
         let path = &document.path;
         let count = document.declarations.len();
         let all = holders(document);
@@ -175,7 +224,7 @@ impl Declarer<'_> {
         let mut by_symbol: HashMap<SymbolId, usize> = HashMap::new();
         let mut sites: Vec<Site> = Vec::with_capacity(count + 1);
 
-        let module = self.model.module_identity(path);
+        let module = self.model.module_identity(document);
         let module = match module.filter(|m| m.reach == Reach::Global) {
             Some(identity) => {
                 let symbol = global_symbol(self.package, &identity.descriptors)?;
@@ -184,7 +233,7 @@ impl Declarer<'_> {
                 sites.push(Site {
                     entity: EntityId(0),
                     kind: DeclKind::Module,
-                    name: Span::new(0, 0),
+                    name: module_name(document),
                     extent: Span::new(0, size),
                     body: None,
                     container: None,
@@ -212,20 +261,28 @@ impl Declarer<'_> {
         let mut locals: BTreeMap<LocalKey, u32> = BTreeMap::new();
         let mut declarations: Vec<EntityId> = Vec::with_capacity(count);
         let mut methods = Vec::new();
-        let identities = document
-            .declarations
-            .iter()
-            .zip(&around)
-            .map(|(d, around)| {
-                let scopes: Vec<Scope> = around.iter().map(|h| h.scope.clone()).collect();
-                let declaration = scope_of(d);
-                let siblings = siblings(&held, d, &declaration, around);
-                let mut identity = self.model.identity(path, &scopes, &declaration, &siblings);
-                if d.local.is_some() {
-                    identity.reach = Reach::Document;
-                }
-                (scopes, identity)
-            });
+        let mut owners = Owners {
+            documents,
+            found: HashMap::new(),
+        };
+        let identities =
+            document
+                .declarations
+                .iter()
+                .zip(&around)
+                .enumerate()
+                .map(|(i, (d, around))| {
+                    let scopes = owners.around(document, i, around);
+                    let declaration = scope_of(d);
+                    let siblings = siblings(&held, d, &declaration, around);
+                    let mut identity =
+                        self.model
+                            .identity(document, &scopes, &declaration, &siblings);
+                    if d.local.is_some() {
+                        identity.reach = Reach::Document;
+                    }
+                    (scopes, identity)
+                });
         let identities: Vec<(Vec<Scope>, Identity)> = identities.collect();
         let global = |i: usize| identities[i].1.reach == Reach::Global;
         for (i, d) in document.declarations.iter().enumerate() {
@@ -269,12 +326,15 @@ impl Declarer<'_> {
             });
             let in_class = scopes.last().is_some_and(|s| s.kind.is_class_like());
             if in_class && d.kind == DeclKind::Function && global(i) {
-                let classes = around[i]
-                    .iter()
-                    .copied()
-                    .filter(|h| h.declaration.is_some() && h.scope.kind.is_class_like());
-                let class = innermost(classes).and_then(|h| h.declaration);
-                if let Some(class) = class.filter(|c| global(*c)) {
+                let class = d.owner.or_else(|| {
+                    let classes = around[i]
+                        .iter()
+                        .copied()
+                        .filter(|h| h.declaration.is_some() && h.scope.kind.is_class_like());
+                    let class = innermost(classes).and_then(|h| h.declaration);
+                    class.filter(|c| global(*c)).map(|c| (position, c))
+                });
+                if let Some(class) = class {
                     methods.push((class, i));
                 }
             }
@@ -386,6 +446,13 @@ impl Draft {
             digests,
         }
     }
+}
+
+/// Where the module of a document has its name: where the document names its unit. A module
+/// without such a place has an empty name at the start of the file.
+fn module_name(document: &PackDocument) -> Span {
+    let written = document.unit.as_ref().and_then(|u| u.name.as_ref());
+    written.map_or(Span::new(0, 0), |(at, _)| span(*at))
 }
 
 fn record(container: Vec<String>, outline: &Option<OutlineRecord>) -> Declaration {
@@ -575,7 +642,7 @@ mod tests {
         fn package(&self) -> Package {
             package()
         }
-        fn module_identity(&self, _: &ProjectRelativePath) -> Option<Identity> {
+        fn module_identity(&self, _: &PackDocument) -> Option<Identity> {
             None
         }
         fn reads_siblings(&self) -> bool {
@@ -583,7 +650,7 @@ mod tests {
         }
         fn identity(
             &self,
-            _: &ProjectRelativePath,
+            _: &PackDocument,
             scopes: &[Scope],
             declaration: &Scope,
             siblings: &[Scope],
@@ -634,7 +701,8 @@ mod tests {
             pack: "test",
             family: "code".into(),
         };
-        let declared = declarer.declare(FileIx(0), document, 1000).unwrap();
+        let documents = std::slice::from_ref(document);
+        let declared = declarer.declare(FileIx(0), documents, 0, 1000).unwrap();
         (declared, model.seen.into_inner().unwrap())
     }
 

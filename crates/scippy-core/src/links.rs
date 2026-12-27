@@ -23,7 +23,7 @@
 //! A path in plain text counts from the folder of the note, and then from each folder above it.
 //! No name search: notes often name files of other projects.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use scippy_model::{DeclKind, Entity, EntityId, LineIndex, OutlineRecord, PathProbe, Site};
@@ -94,6 +94,8 @@ struct Document<'a> {
     /// The sites of the global entities, in the order of the containers.
     sites: Vec<&'a Site>,
     all_sites: &'a [Site],
+    /// The entities that stand outside their type. Their sites do not give the containers.
+    owned: HashSet<EntityId>,
 }
 
 impl<'a> Document<'a> {
@@ -136,6 +138,20 @@ impl<'a> Document<'a> {
         }
     }
 
+    /// The names of what a declaration is in, from the innermost: the containers of its site,
+    /// and for a declaration outside its type first the type.
+    fn outer_names(&self, site: &Site) -> impl Iterator<Item = &'a str> {
+        let entity = self.entity(site);
+        let outside = self.owned.contains(&site.entity);
+        let types = entity.declaration.as_ref().filter(|_| outside);
+        let types = types.into_iter().flat_map(|d| d.container.iter().rev());
+        let entities = self.entities;
+        let holders = self.holders(site);
+        types
+            .map(String::as_str)
+            .chain(holders.map(move |s| entities[s.entity.0 as usize].name.as_str()))
+    }
+
     /// The declaration that `names` gives from the outside to the inside. The outermost one wins:
     /// `run` is the function before a method `run`.
     fn at_name(&self, names: &[String]) -> Option<EntityId> {
@@ -144,11 +160,11 @@ impl<'a> Document<'a> {
         sites
             .filter(|site| self.entity(site).name == *last)
             .filter(|site| {
-                let mut holders = self.holders(site);
+                let mut holders = self.outer_names(site);
                 let mut wanted = outer.iter().rev();
-                wanted.all(|want| holders.any(|s| self.entity(s).name == *want))
+                wanted.all(|want| holders.any(|name| name == want))
             })
-            .min_by_key(|site| (self.holders(site).count(), site.name))
+            .min_by_key(|site| (self.outer_names(site).count(), site.name))
             .map(|site| site.entity)
     }
 
@@ -482,6 +498,8 @@ pub(crate) struct LinkedDocument<'a> {
     pub path: &'a str,
     pub text: &'a str,
     pub sites: &'a [Site],
+    /// The entities that stand outside their type.
+    pub owned: HashSet<EntityId>,
     /// The other names of the document.
     pub names: &'a [String],
 }
@@ -532,6 +550,7 @@ impl<'a> Links<'a> {
                         .filter(|s| !entities[s.entity.0 as usize].is_local())
                         .collect(),
                     all_sites: d.sites,
+                    owned: d.owned.clone(),
                 })
                 .collect(),
         }

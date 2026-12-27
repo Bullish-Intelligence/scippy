@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::identity::join_container;
-use scippy_model::{Entity, OutlineKind, OutlineRecord};
+use scippy_model::{Entity, EntityId, OutlineKind, OutlineRecord};
 use sha2::{Digest as _, Sha256};
 
 /// One declaration of the new run.
@@ -14,6 +14,8 @@ pub(super) struct Item {
     pub kind: EntityKind,
     pub symbol: Option<String>,
     pub path: String,
+    /// The other files that declare it, when the files of a unit share one declaration.
+    pub also_in: Vec<String>,
     pub name: String,
     /// The display names of the containers, joined by `CONTAINER_SEPARATOR`.
     pub container: String,
@@ -53,6 +55,7 @@ struct Declared<'a> {
     path: &'a str,
     sha256: Option<&'a str>,
     symbol: &'a str,
+    id: EntityId,
     entity: &'a Entity,
 }
 
@@ -62,14 +65,16 @@ fn declared(snapshot: &Snapshot, notes: bool) -> Vec<Declared<'_>> {
     let mut out: Vec<Declared<'_>> = snapshot
         .entities
         .iter()
-        .filter(|entity| (entity.family.as_str() == "notes") == notes)
-        .filter_map(|entity| {
+        .zip((0..).map(EntityId))
+        .filter(|(entity, _)| (entity.family.as_str() == "notes") == notes)
+        .filter_map(|(entity, id)| {
             entity.declaration.as_ref()?;
             let file = snapshot.files.get(entity.file.0 as usize)?;
             Some(Declared {
                 path: file.path.as_str(),
                 sha256: file.sha256.as_deref(),
                 symbol: &entity.symbol,
+                id,
                 entity,
             })
         })
@@ -86,12 +91,27 @@ fn all_files(snapshot: &Snapshot) -> BTreeMap<String, Option<String>> {
         .collect()
 }
 
+/// The files that hold a site of each entity.
+fn sites(snapshot: &Snapshot) -> HashMap<EntityId, BTreeSet<&str>> {
+    let mut out: HashMap<EntityId, BTreeSet<&str>> = HashMap::new();
+    for file in &snapshot.files {
+        for site in &file.sites {
+            out.entry(site.entity)
+                .or_default()
+                .insert(file.path.as_str());
+        }
+    }
+    out
+}
+
 impl Input {
     /// The input of the code family.
     pub fn code(snapshot: &Snapshot, options: &BindOptions) -> Self {
         let mut items = Vec::new();
         let mut seen: HashSet<(Option<String>, String)> = HashSet::new();
+        let sites = sites(snapshot);
         for Declared {
+            id,
             path,
             symbol,
             entity,
@@ -126,6 +146,13 @@ impl Input {
                 kind,
                 symbol: Some(symbol.to_owned()),
                 path: path.to_owned(),
+                also_in: sites
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|other| **other != path)
+                    .map(|other| (*other).to_owned())
+                    .collect(),
                 name: entity.name.clone(),
                 container: join_container(&decl.container),
                 sig_digest: digests.and_then(|d| d.signature.clone()),
@@ -187,6 +214,7 @@ impl Input {
                 kind: EntityKind::Note,
                 symbol: Some(own.symbol.to_owned()),
                 path: path.to_owned(),
+                also_in: Vec::new(),
                 name: path.rsplit('/').next().unwrap_or(path).to_owned(),
                 container: String::new(),
                 sig_digest: None,
@@ -229,6 +257,7 @@ impl Input {
                     kind,
                     symbol: Some(declared.symbol.to_owned()),
                     path: path.to_owned(),
+                    also_in: Vec::new(),
                     name,
                     container,
                     sig_digest: None,

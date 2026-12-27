@@ -95,11 +95,12 @@ pub trait ProjectModel: Send + Sync {
         None
     }
 
-    /// The identity of the module that a document defines. It needs a global reach.
+    /// The identity of the module that a document defines. It needs a global reach. The
+    /// documents of one unit give one identity: they define one module.
     ///
     /// Return `None` when the document has no module name, for example a package file at the
     /// project root. The module then has no symbol.
-    fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity>;
+    fn module_identity(&self, document: &PackDocument) -> Option<Identity>;
 
     /// Assign an identity to a declaration.
     ///
@@ -109,7 +110,7 @@ pub trait ProjectModel: Send + Sync {
     /// earlier one, for example a variable that rebinds a parameter.
     fn identity(
         &self,
-        path: &ProjectRelativePath,
+        document: &PackDocument,
         scopes: &[Scope],
         declaration: &Scope,
         siblings: &[Scope],
@@ -216,6 +217,9 @@ pub struct PackDocument {
     pub path: ProjectRelativePath,
     /// The facts that the identity store needs, for the document itself.
     pub outline: Option<OutlineRecord>,
+    /// The unit of the document, when the language lets several files share their top-level
+    /// names. A declaration in two documents of a unit is one entity.
+    pub unit: Option<PackUnit>,
     /// Other names that a link can use for the document, such as the aliases of a note.
     pub names: Vec<String>,
     pub declarations: Vec<PackDeclaration>,
@@ -237,6 +241,7 @@ impl PackDocument {
         Self {
             path,
             outline: None,
+            unit: None,
             names: Vec::new(),
             declarations: Vec::new(),
             scopes: Vec::new(),
@@ -245,6 +250,18 @@ impl PackDocument {
             links: Vec::new(),
         }
     }
+}
+
+/// The files that share their top-level names, as one of its documents sees them.
+#[derive(Clone, Debug)]
+pub struct PackUnit {
+    /// The position of the first document of the unit in the output. It stands for the unit.
+    pub first: usize,
+    /// The name that this document gives the unit, with the span where it writes it.
+    pub name: Option<((u32, u32), String)>,
+    /// What tells the symbols of this unit from those of the main unit of its folder. `None` for
+    /// the main unit.
+    pub apart: Option<String>,
 }
 
 /// A declaration that a pack found. Each span is in bytes of the file.
@@ -266,6 +283,10 @@ pub struct PackDeclaration {
     pub digests: Option<Digests>,
     /// The facts that the identity store needs, for a section or a block id.
     pub outline: Option<OutlineRecord>,
+    /// The type that the declaration is a member of, when it stands outside the body of the
+    /// type: the position of the document and of the declaration in it. The declaration then
+    /// is inside that type, and not inside what holds its text.
+    pub owner: Option<(usize, usize)>,
     /// The declaration is local to a part of its document, and this number names its binding: the
     /// declarations with one number are one symbol, and any other is another symbol, also with the
     /// same name in the same function. `None`: the project model decides the reach.
@@ -284,6 +305,7 @@ impl PackDeclaration {
             body: None,
             digests: None,
             outline: None,
+            owner: None,
             local: None,
         }
     }

@@ -3,7 +3,7 @@
 //! The engine reads the files and resolves the references. This module names the symbols: the
 //! rules here hold for every language, and the `[symbols]` table of the pack holds the rest.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,8 +17,8 @@ use scippy_scip::Descriptor;
 use crate::engine::analyze_with_engine;
 use crate::error::PrepareError;
 use crate::language::{
-    Identity, LanguagePack, Manifest, OutsideIdentity, PackInput, PackOutput, PreparedPack,
-    ProjectModel, Reach,
+    Identity, LanguagePack, Manifest, OutsideIdentity, PackDocument, PackInput, PackOutput,
+    PreparedPack, ProjectModel, Reach,
 };
 use crate::project::ProjectFile;
 
@@ -97,8 +97,14 @@ impl PreparedPack for DataPack {
         let prefixes = self
             .0
             .prefixes(documents.iter().map(|(path, doc)| (*path, doc)));
+        let twins = if self.0.symbols().module == ModuleNames::Folder {
+            twins(&self.0, files, &prefixes)
+        } else {
+            HashSet::new()
+        };
         Box::new(DataModel {
             pack: Arc::clone(&self.0),
+            twins,
             name,
             modules: files
                 .iter()
@@ -122,6 +128,49 @@ struct DataModel {
     /// The path of the module of each file.
     modules: HashSet<String>,
     prefixes: Prefixes,
+    /// The folders whose module path another folder has.
+    twins: HashSet<String>,
+}
+
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// The folders whose module path an earlier folder has, such as copies of one module. The first
+/// one has the fewest path segments, then the least path.
+fn twins(pack: &Pack, files: &[ProjectRelativePath], prefixes: &Prefixes) -> HashSet<String> {
+    let depth = |folder: &str| folder.split('/').filter(|s| !s.is_empty()).count();
+    let folders: BTreeMap<(usize, &str), &ProjectRelativePath> = files
+        .iter()
+        .map(|file| {
+            let folder = folder_of(file.as_str());
+            ((depth(folder), folder), file)
+        })
+        .collect();
+    let mut taken = HashSet::new();
+    let twins = folders
+        .into_iter()
+        .filter(|(_, file)| !taken.insert(pack.module_names(file, prefixes)));
+    twins.map(|((_, folder), _)| folder.to_owned()).collect()
+}
+
+impl DataModel {
+    /// The namespaces of the module of a document: its module path, then one for a folder whose
+    /// path another folder has, and one for a unit that is not the main one of its folder. So the
+    /// symbols of two units are never equal. The first two cannot be the path of a folder.
+    fn names(&self, document: &PackDocument) -> Vec<String> {
+        let mut names = self.pack.module_names(&document.path, &self.prefixes);
+        let folder = folder_of(document.path.as_str());
+        names.extend(self.twins.get(folder).map(|f| format!("./{f}")));
+        if let Some(apart) = document.unit.as_ref().and_then(|u| u.apart.clone()) {
+            // Without a module path, a folder could have the name of the unit.
+            if names.is_empty() {
+                names.push(".".to_owned());
+            }
+            names.push(apart);
+        }
+        names
+    }
 }
 
 impl ProjectModel for DataModel {
@@ -138,11 +187,13 @@ impl ProjectModel for DataModel {
         self.pack.hidden_by(path).filter(|p| self.files.contains(p))
     }
 
-    fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
-        let names = self.pack.module_names(path, &self.prefixes);
+    fn module_identity(&self, document: &PackDocument) -> Option<Identity> {
+        let names = self.names(document);
+        let written = document.unit.as_ref().and_then(|u| u.name.as_ref());
+        let last = names.last()?;
         Some(Identity {
             reach: Reach::Global,
-            display_name: names.last()?.clone(),
+            display_name: written.map_or(last, |(_, name)| name).clone(),
             descriptors: namespaces(names.iter().map(String::as_str)),
             kind: SymbolKind::Module,
         })
@@ -150,7 +201,7 @@ impl ProjectModel for DataModel {
 
     fn identity(
         &self,
-        path: &ProjectRelativePath,
+        document: &PackDocument,
         scopes: &[Scope],
         declaration: &Scope,
         siblings: &[Scope],
@@ -164,7 +215,7 @@ impl ProjectModel for DataModel {
         };
         let declaration = &rebound(declaration, scopes, siblings);
 
-        let names = self.pack.module_names(path, &self.prefixes);
+        let names = self.names(document);
         let mut module = names.join("/");
         let mut descriptors = namespaces(names.iter().map(String::as_str));
         for scope in owners.iter().chain([declaration]) {

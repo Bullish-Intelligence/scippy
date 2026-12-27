@@ -526,6 +526,9 @@ impl Match {
 pub struct DigestSpans {
     pub extent: Span,
     pub name: Span,
+    /// The name of the type of a member that stands outside it. It is no part of the signature,
+    /// as for a member inside its type, so a rename of the type does not change the member.
+    pub owner: Option<Span>,
     pub body: Span,
 }
 
@@ -587,7 +590,8 @@ fn digest_walk(tree: &tree_sitter::Tree, text: &str, spans: &[DigestSpans]) -> V
             token.extend_from_slice(&bytes[start as usize..end as usize]);
             for &i in active {
                 let (name, body) = (spans[i].name, spans[i].body);
-                if name.start <= start && end <= name.end {
+                let holds = |s: Span| s.start <= start && end <= s.end;
+                if holds(name) || spans[i].owner.is_some_and(holds) {
                     continue;
                 }
                 if body.start <= start && end <= body.end {

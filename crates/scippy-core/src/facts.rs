@@ -58,8 +58,9 @@ pub(crate) struct Facts {
     /// The paths that the links only looked for.
     pub probes: Vec<PathProbe>,
     texts: HashMap<FileIx, Arc<str>>,
-    /// The entity of each global symbol.
-    symbols: HashMap<String, EntityId>,
+    /// The entity of each global symbol, with the unit of the document that declares it: the
+    /// pack and the first document.
+    symbols: HashMap<String, (EntityId, Option<(usize, usize)>)>,
     outside_ids: HashMap<String, OutsideId>,
     hierarchy: Hierarchy,
     units: Vec<Unit>,
@@ -99,12 +100,26 @@ impl Facts {
                 IdentityFamily::Notes => "notes".into(),
             },
         };
-        let mut documents = Vec::with_capacity(output.documents.len());
-        for document in output.documents {
+        let mut declared = Vec::with_capacity(output.documents.len());
+        for (at, document) in output.documents.iter().enumerate() {
             let file = files[&document.path];
             let size = self.texts[&file].len() as u32;
-            let declared = declarer.declare(file, &document, size)?;
+            declared.push((file, declarer.declare(file, &output.documents, at, size)?));
+        }
+        let mut documents = Vec::with_capacity(declared.len());
+        let mut methods = Vec::new();
+        for (document, (file, declared)) in output.documents.into_iter().zip(declared) {
+            methods.push(declared.methods.clone());
             documents.push(self.place(file, document, declared)?);
+        }
+        // A class can stand in a later document, so the methods come after every document.
+        for (document, methods) in methods.into_iter().enumerate() {
+            for ((class_document, class), method) in methods {
+                let class = documents[class_document].declarations[class];
+                let method = documents[document].declarations[method];
+                let name = &self.entities[method.0 as usize].name;
+                self.hierarchy.add_method(class, name, method);
+            }
         }
         let mut outside = Vec::with_capacity(output.outside.len());
         for identity in output.outside {
@@ -150,39 +165,66 @@ impl Facts {
             .collect()
     }
 
-    /// Give the entities of a document their ids. Two documents never declare one global symbol.
+    /// Give the entities of a document their ids. A global symbol that two documents of one unit
+    /// declare is one entity. Two documents of two units should never declare one; if they do,
+    /// the run goes on with one entity and says so, because a project can be half-written. Two
+    /// documents without units never declare one global symbol.
     fn place(
         &mut self,
         file: FileIx,
         document: PackDocument,
         declared: Declared,
     ) -> Result<Placed, ScippyError> {
-        let base = self.entities.len() as u32;
-        let id = |local: EntityId| EntityId(base + local.0);
-        for (n, mut entity) in declared.entities.into_iter().enumerate() {
+        let unit = document.unit.as_ref().map(|u| (self.units.len(), u.first));
+        let mut ids = Vec::with_capacity(declared.entities.len());
+        let mut next = self.entities.len() as u32;
+        for entity in &declared.entities {
+            let found = self
+                .symbols
+                .get(&entity.symbol)
+                .filter(|_| !entity.is_local());
+            let id = match found {
+                Some(&(first, of)) if unit.is_some() && of.is_some() => {
+                    if of != unit {
+                        self.report_shared(&entity.symbol, first, &document.path);
+                    }
+                    first
+                }
+                Some(&(first, _)) => {
+                    let first = self.entities[first.0 as usize].file;
+                    return Err(ScippyError::SymbolCollision {
+                        detail: format!(
+                            "declared in {} and in {}",
+                            self.files[first.0 as usize].path, document.path
+                        ),
+                        symbol: entity.symbol.clone(),
+                    });
+                }
+                None => {
+                    let id = EntityId(next);
+                    next += 1;
+                    if !entity.is_local() {
+                        self.symbols.insert(entity.symbol.clone(), (id, unit));
+                    }
+                    id
+                }
+            };
+            ids.push(id);
+        }
+        let id = |local: EntityId| ids[local.0 as usize];
+        for (local, mut entity) in (0..).map(EntityId).zip(declared.entities) {
             entity.container = entity.container.map(id);
-            if !entity.is_local()
-                && let Some(first) = self
-                    .symbols
-                    .insert(entity.symbol.clone(), id(EntityId(n as u32)))
-            {
-                let first = self.entities[first.0 as usize].file;
-                return Err(ScippyError::SymbolCollision {
-                    detail: format!(
-                        "declared in {} and in {}",
-                        self.files[first.0 as usize].path, document.path
-                    ),
-                    symbol: entity.symbol,
-                });
+            match self.entities.get_mut(id(local).0 as usize) {
+                None => self.entities.push(entity),
+                // As in one document: the declaration with digests gives the record.
+                Some(have) if have.digests.is_none() && entity.digests.is_some() => {
+                    have.declaration = entity.declaration;
+                    have.digests = entity.digests;
+                }
+                Some(_) => {}
             }
-            self.entities.push(entity);
         }
         let declarations: Vec<EntityId> = declared.declarations.into_iter().map(id).collect();
-        for (class, method) in declared.methods {
-            let method = declarations[method];
-            let name = &self.entities[method.0 as usize].name;
-            self.hierarchy.add_method(declarations[class], name, method);
-        }
         self.files[file.0 as usize].sites = declared
             .sites
             .into_iter()
@@ -197,6 +239,21 @@ impl Facts {
             module: declared.module.map(id),
             declarations,
         })
+    }
+
+    fn report_shared(&mut self, symbol: &str, first: EntityId, second: &ProjectRelativePath) {
+        let first = self.entities[first.0 as usize].file;
+        self.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            stage: Stage::Identity,
+            file: Some(second.as_str().to_owned()),
+            range: None,
+            code: "symbol-shared",
+            message: format!(
+                "two units declare `{symbol}`, here and in {}. They are one entity",
+                self.files[first.0 as usize].path
+            ),
+        });
     }
 
     /// Resolve the references and the links of every pack. Call it once, after the last pack.
@@ -360,7 +417,7 @@ impl Facts {
 
     /// The target of an outside entity. A pack can declare the symbol: it then names that entity.
     fn outside(&mut self, entity: &OutsideEntity) -> Target {
-        if let Some(id) = self.symbols.get(&entity.key) {
+        if let Some((id, _)) = self.symbols.get(&entity.key) {
             return Target::Entity(*id);
         }
         let next = OutsideId(self.outside.len() as u32);
@@ -409,6 +466,14 @@ impl Facts {
                     path: p.document.path.as_str(),
                     text: &self.texts[&p.file],
                     sites: &self.files[p.file.0 as usize].sites,
+                    owned: p
+                        .document
+                        .declarations
+                        .iter()
+                        .zip(&p.declarations)
+                        .filter(|(d, _)| d.owner.is_some())
+                        .map(|(_, entity)| *entity)
+                        .collect(),
                     names: &p.document.names,
                 })
                 .collect();
@@ -483,5 +548,76 @@ fn outcome_of(targets: Vec<Target>, kind: AmbiguityKind, unordered: bool) -> Out
                 reason: NO_PATH.to_owned(),
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scippy_model::{BaseKind, EntityKey, EntityOriginKey, FileStatus, KeyPart, Kind};
+
+    use super::*;
+    use crate::language::PackUnit;
+
+    fn entity(file: FileIx) -> Entity {
+        Entity {
+            key: EntityKey {
+                origin: EntityOriginKey {
+                    pack: "p".into(),
+                    package: None,
+                },
+                parents: Vec::new(),
+                own: KeyPart::new("term", "x"),
+            },
+            kind: Kind::new(BaseKind::Variable),
+            name: "x".into(),
+            symbol: "s".into(),
+            file,
+            declaration: None,
+            container: None,
+            digests: None,
+            family: "code".into(),
+        }
+    }
+
+    /// Place a document at `path` that declares the symbol `s`, as the unit that starts at `unit`.
+    fn place(facts: &mut Facts, path: &str, unit: Option<usize>) -> Result<(), ScippyError> {
+        let path = ProjectRelativePath::new(path).expect("a path");
+        let row = FileFacts {
+            path: path.clone(),
+            status: FileStatus::Indexed,
+            pack: None,
+            language: None,
+            sha256: None,
+            size: None,
+            stale: false,
+            references: Vec::new(),
+            sites: Vec::new(),
+        };
+        let file = facts.add_file(row, "".into());
+        let mut document = PackDocument::new(path);
+        document.unit = unit.map(|first| PackUnit {
+            first,
+            name: None,
+            apart: None,
+        });
+        let declared = Declared {
+            entities: vec![entity(file)],
+            module: None,
+            declarations: vec![EntityId(0)],
+            sites: Vec::new(),
+            methods: Vec::new(),
+        };
+        facts.place(file, document, declared).map(drop)
+    }
+
+    #[test]
+    fn a_symbol_of_two_units_is_one_entity_with_a_warning() {
+        let mut facts = Facts::default();
+        place(&mut facts, "a", Some(0)).expect("the first");
+        place(&mut facts, "b", Some(1)).expect("another unit");
+        assert_eq!(facts.entities.len(), 1);
+        let codes: Vec<&str> = facts.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["symbol-shared"]);
+        assert!(place(&mut facts, "c", None).is_err());
     }
 }

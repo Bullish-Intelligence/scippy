@@ -96,17 +96,17 @@ impl ProjectModel for Model {
     fn package(&self) -> Package {
         package("p")
     }
-    fn module_identity(&self, path: &ProjectRelativePath) -> Option<Identity> {
-        Some(identity(path, None))
+    fn module_identity(&self, document: &PackDocument) -> Option<Identity> {
+        Some(identity(&document.path, None))
     }
     fn identity(
         &self,
-        path: &ProjectRelativePath,
+        document: &PackDocument,
         _: &[Scope],
         declaration: &Scope,
         _: &[Scope],
     ) -> Identity {
-        identity(path, Some(&declaration.name))
+        identity(&document.path, Some(&declaration.name))
     }
 }
 

@@ -896,8 +896,11 @@ dependencies = [
  "scip",
  "scippy-engine",
  "scippy-model",
+ "scippy-notes",
  "scippy-scip",
+ "scippy-store",
  "tempfile",
+ "tree-sitter-go",
  "tree-sitter-python",
 ]
 

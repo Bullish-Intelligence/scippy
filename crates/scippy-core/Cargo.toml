@@ -18,6 +18,9 @@ scippy-scip = { path = "../scippy-scip" }
 scippy-engine = { path = "../scippy-engine" }
 
 [dev-dependencies]
+scippy-notes = { path = "../../languages/notes" }
+scippy-store = { path = "../scippy-store" }
+tree-sitter-go.workspace = true
 tree-sitter-python.workspace = true
 protobuf.workspace = true
 scip.workspace = true

@@ -409,8 +409,12 @@ impl<'a> Pool<'a> {
             self.hints[o] = Some((Tier::T1, places));
             self.old_frozen[o] = true;
         }
-        // A symbol can go to another file: `a/__init__.py` takes the module name of `a.py`.
-        let elsewhere = |o: &Old, i: &Item| same_file && o.cur.path != i.path && !agrees(o, i);
+        // A symbol can go to another file: `a/__init__.py` takes the module name of `a.py`. It did
+        // not go when the old file still declares it, as one of the files of a unit.
+        let elsewhere = |o: &Old, i: &Item| {
+            let there = o.cur.path == i.path || i.also_in.contains(&o.cur.path);
+            same_file && !there && !agrees(o, i)
+        };
         for lost in [false, true] {
             self.run(&Spec {
                 tier: Tier::T1,

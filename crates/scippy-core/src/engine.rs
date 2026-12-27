@@ -29,7 +29,7 @@ use scippy_model::{
 use crate::data_pack::{builtin_identity, outside_identity};
 use crate::language::{
     OutsideIdentity, PackDeclaration, PackDocument, PackInput, PackOutput, PackReference,
-    PackTarget,
+    PackTarget, PackUnit,
 };
 
 /// The text of the warning for a file that a pack repaired.
@@ -127,6 +127,22 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
     for id in inventory.ids() {
         let path = inventory.file(id).path();
         let mut document = PackDocument::new(path.clone());
+        document.unit = linked.unit(id).map(|unit| {
+            let first = unit.files[0];
+            // A unit without a name is told apart by the name of its first file.
+            let file = || {
+                let path = inventory.file(first).path().as_str();
+                path.rsplit('/').next().unwrap_or(path).to_owned()
+            };
+            PackUnit {
+                first: documents[&first],
+                name: unit
+                    .name_span
+                    .zip(unit.name)
+                    .map(|(at, name)| (span(at), name.to_owned())),
+                apart: (!unit.main).then(|| unit.name.map_or_else(file, str::to_owned)),
+            }
+        });
         document.declarations = linked
             .declarations(id)
             .map(|d| PackDeclaration {
@@ -142,6 +158,9 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
                     body_tokens: Some(d.body_tokens),
                 }),
                 outline: None,
+                owner: d
+                    .owner
+                    .and_then(|o| Some((documents[&o.file()], *declarations.get(&o)?))),
                 local: linked.local_binding(d.id),
             })
             .collect();
