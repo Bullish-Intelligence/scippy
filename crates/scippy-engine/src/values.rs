@@ -3,9 +3,12 @@
 //! A call gives the declared return type of its function, or the instance of its class. A
 //! function with no written return type gives `Unknown`.
 
+use scippy_model::DeclKind;
+
 use crate::facts::{Def, Expr, RefKind};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
+use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{Resolver, in_own_value};
 use crate::span::{Span, containing};
@@ -39,7 +42,7 @@ impl Resolver<'_> {
     fn ty_of_expr_inner(&self, file: FileId, span: Span) -> Ty {
         let facts = self.facts(file);
         if let Some(expr) = facts.exprs.get(&span) {
-            return self.ty_of_node(file, expr);
+            return self.ty_of_node(file, span, expr);
         }
         if let Some(&reference) = facts.index.qualified.get(&span) {
             let answer = self.resolve_reference_inner(file, reference);
@@ -51,7 +54,7 @@ impl Resolver<'_> {
         }
     }
 
-    fn ty_of_node(&self, file: FileId, expr: &Expr) -> Ty {
+    fn ty_of_node(&self, file: FileId, span: Span, expr: &Expr) -> Ty {
         match expr {
             Expr::Wrap { head } => self.ty_of_expr(file, *head),
             Expr::None => vec![Atom::None],
@@ -64,9 +67,11 @@ impl Resolver<'_> {
                     .to_owned();
                 self.member_ty(file, &object, &name)
             }
-            Expr::Call { head } => self.call_ty(file, *head, Calling::Direct),
+            Expr::Call { head } => self.call_ty(file, span, *head, Calling::Direct),
             Expr::Await { head } => match self.facts(file).exprs.get(head) {
-                Some(Expr::Call { head: callee }) => self.call_ty(file, *callee, Calling::Awaited),
+                Some(Expr::Call { head: callee }) => {
+                    self.call_ty(file, *head, *callee, Calling::Awaited)
+                }
                 _ => unknown(),
             },
             Expr::Index { head, .. } => self.index_elem(&self.ty_of_expr(file, *head)),
@@ -156,13 +161,12 @@ impl Resolver<'_> {
             })
     }
 
-    /// The type of a call. `callee` is the span of the called expression.
-    fn call_ty(&self, file: FileId, callee: Span, calling: Calling) -> Ty {
+    /// The type of a call. `call` is the span of the whole call, and `callee` the span of the
+    /// called expression.
+    fn call_ty(&self, file: FileId, call: Span, callee: Span, calling: Calling) -> Ty {
         let callee_name = self.facts(file).name_at(callee).unwrap_or_default();
         if self.pack.types.super_names.iter().any(|s| s == callee_name) {
-            return self
-                .class_at(file, callee.start)
-                .map_or_else(unknown, |class| vec![Atom::Super(class)]);
+            return self.super_ty(file, call, callee);
         }
         let mut out = Ty::new();
         for atom in self.ty_of_callee(file, callee) {
@@ -174,6 +178,53 @@ impl Resolver<'_> {
             extend_unique(&mut out, result);
         }
         out
+    }
+
+    /// What the call that names the base classes gives: the classes after the class of the code in
+    /// its order. A call that names no class and no object, in a function with no receiver, has no
+    /// object to take the order from. It gives each base of the class.
+    fn super_ty(&self, file: FileId, call: Span, callee: Span) -> Ty {
+        let Some(class) = self.class_at(file, callee.start) else {
+            return unknown();
+        };
+        let refs = &self.facts(file).refs;
+        let after = refs.partition_point(|r| r.span.start < callee.end);
+        let has_arguments = refs.get(after).is_some_and(|r| r.span.start < call.end);
+        if has_arguments || self.in_function_with_receiver(file, callee.start) {
+            return vec![Atom::Super(class)];
+        }
+        let Ok(bases) = self.bases_of(class) else {
+            return too_deep();
+        };
+        let mut out = Ty::new();
+        for base in bases {
+            match base {
+                Ancestor::Class(c) => extend_unique(&mut out, [Atom::Inst(c, Vec::new())]),
+                Ancestor::Outside(text) if !self.adds_no_members(&text) => {
+                    extend_unique(&mut out, [Atom::Unknown]);
+                }
+                Ancestor::Outside(_) => {}
+            }
+        }
+        out
+    }
+
+    /// The innermost declared function around `pos` has a parameter that is the receiver.
+    fn in_function_with_receiver(&self, file: FileId, pos: u32) -> bool {
+        let facts = self.facts(file);
+        let function = facts
+            .defs
+            .iter()
+            .filter(|d| d.kind() == Some(DeclKind::Function) && d.extent.holds(pos))
+            .min_by_key(|d| d.extent.len());
+        function
+            .and_then(|f| facts.scope_of_extent(f.extent))
+            .and_then(|scope| facts.index.parameters.get(&scope))
+            .is_some_and(|params| {
+                params
+                    .iter()
+                    .any(|p| facts.def(*p).written().is_some_and(|w| w.receiver.is_some()))
+            })
     }
 
     /// The type of the called expression. A class with type arguments, `Box[int]()`, calls the

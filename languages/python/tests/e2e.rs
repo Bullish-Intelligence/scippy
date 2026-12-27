@@ -733,6 +733,57 @@ Collects(other=1)
 }
 
 #[test]
+fn super_in_a_static_method_is_not_the_receiver() {
+    let indexed = index("receivers");
+    let found = indexed.symbols_of("a.py", "def no_super():\n        return super().x", "x");
+    // The member has no receiver, so the order of the class does not choose `Right#x`. The two
+    // unrelated owners stay a union.
+    assert_eq!(found, [global("a/Left#x."), global("a/Right#x.")]);
+}
+
+#[test]
+fn super_follows_the_order_when_the_call_has_a_receiver_or_names_one() {
+    let text = "\
+class Left:
+    x: int = 1
+
+
+class Right:
+    x: int = 2
+
+
+class Both(Right, Left):
+    def method(self):
+        return super().x
+
+    @classmethod
+    def klass(cls):
+        return super().x
+
+    @staticmethod
+    def named():
+        return super(Both, Both).x
+
+    def nested(self):
+        return lambda: super().x
+
+
+class One(Left):
+    @staticmethod
+    def alone():
+        return super().x
+";
+    let (_scratch, indexed) = index_files(&[("a.py", text)]);
+    let at = |context| indexed.symbols_of("a.py", context, "x");
+    let right = [global("a/Right#x.")];
+    assert_eq!(at("def method(self):\n        return super().x"), right);
+    assert_eq!(at("def klass(cls):\n        return super().x"), right);
+    assert_eq!(at("super(Both, Both).x"), right);
+    assert_eq!(at("lambda: super().x"), right);
+    assert_eq!(at("def alone():\n        return super().x"), [global("a/Left#x.")]);
+}
+
+#[test]
 fn a_global_name_resolves_to_the_module_binding() {
     let indexed = shared("synth");
     let at = |context, word| indexed.symbols_of("use.py", context, word);
@@ -2859,16 +2910,6 @@ mod open {
         let exact = analysis_of("unions");
         assert!(exact.snapshot().analysis_exact());
         assert!(ambiguities(exact.snapshot(), "").contains(&(AmbiguityKind::Union, false)));
-    }
-
-    #[test]
-    #[ignore = "open: `super()` in a static method reaches a base class"]
-    fn super_in_a_static_method_is_not_the_receiver() {
-        let indexed = index("receivers");
-        let found = indexed.symbols_of("a.py", "def no_super():\n        return super().x", "x");
-        // The member has no receiver, so the order of the class does not choose `Right#x`. The two
-        // unrelated owners stay a union.
-        assert_eq!(found, [global("a/Left#x."), global("a/Right#x.")]);
     }
 
     #[test]

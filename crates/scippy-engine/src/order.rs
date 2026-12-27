@@ -124,7 +124,7 @@ impl Resolver<'_> {
     /// The bases of one declaration of a class, in order. A base that names the class itself
     /// stands for the earlier declaration: its bases take the place of the name. A base that adds
     /// no members, such as `Generic[T]`, is out: its place never matters.
-    fn bases_of(&self, class: DefId) -> Result<Vec<Ancestor>, Failure> {
+    pub(crate) fn bases_of(&self, class: DefId) -> Result<Vec<Ancestor>, Failure> {
         let mut out: Vec<Ancestor> = Vec::new();
         for (base, name) in self.written_bases(class)? {
             let found = match base {
