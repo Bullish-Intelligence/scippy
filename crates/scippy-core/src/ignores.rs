@@ -251,11 +251,11 @@ mod tests {
         assert_eq!(
             inputs,
             [
-                row(global.to_str().unwrap(), false),
                 row(".git/info/exclude", false),
                 row(".gitignore", true),
                 row(".ignore", false),
                 row(".lociignore", false),
+                row(global.to_str().unwrap(), false),
                 row("sub/.ignore", true),
             ]
         );
