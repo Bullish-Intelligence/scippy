@@ -842,7 +842,9 @@ fn analyze_notes(input: &PackInput, id_keys: &[String]) -> PackOutput {
         let markup = Markup::new(text, body, &code);
         let mut links = find_links(text, &code, &markup);
         // A tag is an outside entity: every note with the tag names the same one. A tag stands in
-        // the front matter or in the text.
+        // the front matter or in the text. Its case does not count, as for an alias. Its symbol and
+        // its name are in lower case, so they do not depend on which note comes first. A span is
+        // of the text as written, which can have another length.
         let front_tags = front.tags.iter().map(|tag| {
             let at = text[..body].find(tag.as_str());
             (tag.as_str(), at)
@@ -851,8 +853,8 @@ fn analyze_notes(input: &PackInput, id_keys: &[String]) -> PackOutput {
         let inline = inline.iter().map(|(tag, at)| (*tag, Some(*at)));
         let mut references = Vec::new();
         for (tag, at) in front_tags.chain(inline) {
-            let entity = *tags.entry(tag.to_owned()).or_insert_with(|| {
-                output.outside.push(tag_identity(tag));
+            let entity = *tags.entry(tag.to_lowercase()).or_insert_with_key(|name| {
+                output.outside.push(tag_identity(name));
                 output.outside.len() - 1
             });
             if let Some(at) = at {
@@ -901,6 +903,7 @@ fn tag_identity(tag: &str) -> OutsideIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scippy_core::SourceText;
 
     fn links_of(text: &str) -> Vec<PackLink> {
         let code = code_ranges(text, 0);
@@ -930,6 +933,94 @@ mod tests {
         assert_eq!(front.id.as_deref(), Some("a"));
         assert_eq!(front.aliases, ["Foo", "Bar"]);
         assert_eq!(front.tags, ["s", "t"]);
+    }
+
+    /// The names of the tags of these notes, and each use of one: its text and its name.
+    fn tag_uses(notes: &[&str]) -> (Vec<String>, Vec<(String, String)>) {
+        let sources: Vec<SourceText> = notes
+            .iter()
+            .enumerate()
+            .map(|(n, text)| SourceText {
+                path: ProjectRelativePath::new(&format!("{n}.md")).unwrap(),
+                text: (*text).into(),
+            })
+            .collect();
+        let input = PackInput {
+            sources: &sources,
+            manifests: &[],
+            reported: &[],
+        };
+        let output = analyze_notes(&input, &[]);
+        let mut uses = Vec::new();
+        for (document, text) in output.documents.iter().zip(notes) {
+            for reference in &document.references {
+                let PackTarget::Outside(entity) = reference.targets[0] else {
+                    panic!("a tag is an outside entity");
+                };
+                let written = &text[reference.span.0 as usize..reference.span.1 as usize];
+                let name = output.outside[entity].display_name.clone();
+                uses.push((written.to_owned(), name));
+            }
+        }
+        let names = output.outside.into_iter().map(|o| {
+            assert_eq!(o.descriptors[1], Descriptor::Term(o.display_name.clone()));
+            o.display_name
+        });
+        (names.collect(), uses)
+    }
+
+    #[test]
+    fn the_case_of_a_tag_does_not_count() {
+        let notes = [
+            "---\nloci:\n  tag: Area/Sub\ntags: [PROJECT]\n---\n#Project #project\n",
+            "#area/SUB #project\n",
+        ];
+        let (names, uses) = tag_uses(&notes);
+        assert_eq!(names, ["area/sub", "project"]);
+        let written: Vec<(&str, &str)> = uses.iter().map(|(w, n)| (&**w, &**n)).collect();
+        assert_eq!(
+            written,
+            [
+                ("Area/Sub", "area/sub"),
+                ("PROJECT", "project"),
+                ("Project", "project"),
+                ("project", "project"),
+                ("area/SUB", "area/sub"),
+                ("project", "project"),
+            ]
+        );
+    }
+
+    /// Lower case can be longer or shorter than the text, and a sigma at the end of a part has
+    /// its own form. A mark that is written apart stays apart.
+    #[test]
+    fn the_span_of_a_tag_is_of_the_text_as_written() {
+        let notes =
+            ["#\u{130}x #STRA\u{1e9e}E #stra\u{df}e #ΟΔΟΣ/Α #οδος/α #CAFE\u{301} #caf\u{e9}\n"];
+        let (names, uses) = tag_uses(&notes);
+        assert_eq!(
+            names,
+            [
+                "i\u{307}x",
+                "stra\u{df}e",
+                "οδος/α",
+                "cafe\u{301}",
+                "caf\u{e9}"
+            ]
+        );
+        let written: Vec<&str> = uses.iter().map(|(w, _)| &**w).collect();
+        assert_eq!(
+            written,
+            [
+                "\u{130}x",
+                "STRA\u{1e9e}E",
+                "stra\u{df}e",
+                "ΟΔΟΣ/Α",
+                "οδος/α",
+                "CAFE\u{301}",
+                "caf\u{e9}"
+            ]
+        );
     }
 
     #[test]

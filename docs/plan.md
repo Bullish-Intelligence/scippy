@@ -529,7 +529,7 @@ format of each database and no code for an older one.
   a file or a folder that no pack indexes has the state `unindexed` and the reason `not-indexed`. A link
   with the state `missing` and the reason `outside-project` leaves the project: it has no state of its own.
 - Open: `check` looks again at the paths that links named, and searches no names. It does not see a file
-  that appears in another folder for a wikilink by name (`--discover` lists it as new). Tags differ by case, unlike in Obsidian.
+  that appears in another folder for a wikilink by name (`--discover` lists it as new).
 - The state `unindexed` depends on the files on the machine, also on git-ignored ones.
 - Open: an ignore pattern can hide other notes than in git when it has a class with a `\`, a `[:name:]` that
   git does not know or a range that runs backwards, or a run of three or more stars.

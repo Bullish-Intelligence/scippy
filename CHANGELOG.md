@@ -3,6 +3,12 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Notes: the case of a tag does not count, as in Obsidian: `#Project` and `#project` are one tag, in the text and in the front matter, and so is each part of a nested tag. The symbol and the name of a tag are in lower case. A tag with a capital letter gets a new symbol: make each index of notes again.
+
 ## [0.10.0] - 2026-12-28
 
 Symbols of Rust code change once with this release. Make each index again. In an identity store, the annotations of a renamed declaration can become `orphaned`: look at `scippy metalayer annotate status` after the next index.
