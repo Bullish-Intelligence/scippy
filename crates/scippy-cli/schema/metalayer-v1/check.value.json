@@ -2,11 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://scippy.invalid/schema/metalayer-v1/check.value.json",
   "title": "The value of `metalayer check`",
-  "description": "Whether the index is fresh. `fresh` is true when `changed`, `missing`, `stale`, and `new` are empty and `scip.state` is not `changed` or `missing`. A stale file is also counted in `ok`, `changed`, or `missing`. `new` lists the files that a run would read and the revision lacks, and the new ignore files. It is empty when the project cannot be walked and the index is stale for another reason.",
+  "description": "Whether the index is fresh. `fresh` is true when `changed`, `missing`, `stale`, and `new` are empty, `scip.state` is not `changed` or `missing`, and there is no `walk_error`. A stale file is also counted in `ok`, `changed`, or `missing`. `new` lists the files that a run would read and the revision lacks, also new ignore files and manifests. When the project cannot be walked, `new` is empty and `walk_error` says why.",
   "type": "object",
   "required": ["fresh", "counts", "changed", "missing", "stale", "new", "scip"],
   "properties": {
     "fresh": {"type": "boolean"},
+    "walk_error": {
+      "type": "string",
+      "description": "Why the command did not look for new files. The key exists only then."
+    },
     "strict_scope": {
       "type": "object",
       "description": "The result of `--strict-scope`. The key exists only when the flag is set. `complete` is true when the run lost no input inside the selection. A diagnostic with no path (`path` null) explains a loss of the whole run, which applies to every selection. It is never listed for a loss at a path: that loss shows in `losses` with its path.",

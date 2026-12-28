@@ -530,7 +530,9 @@ format of each database and no code for an older one.
   with the state `missing` and the reason `outside-project` leaves the project: it has no state of its own.
 - Open: `check` does not see a new file that no pack indexes and that a wikilink reaches by name from
   another folder. The run stores no hash for a file that it skipped, such as one that is too large or not
-  UTF-8, so `check` also does not see that this file was fixed or removed.
+  UTF-8, so `check` also does not see that this file was fixed or removed. A probe holds only whether something
+  exists, so a file that a Markdown link names and that becomes a folder, or the reverse, is not noticed.
+  Neither is a new symbolic link, nor a new folder that cannot be read.
 - The state `unindexed` depends on the files on the machine, also on git-ignored ones.
 - Open: an ignore pattern can hide other notes than in git when it has a class with a `\`, a `[:name:]` that
   git does not know or a range that runs backwards, or a run of three or more stars.

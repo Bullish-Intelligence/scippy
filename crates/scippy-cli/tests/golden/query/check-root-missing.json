@@ -51,6 +51,7 @@
     "new": [],
     "scip": {
       "state": "not_checked"
-    }
+    },
+    "walk_error": "invalid project root <tmp>/scratch/check-root-project/project: No such file or directory (os error 2)"
   }
 }

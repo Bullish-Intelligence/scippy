@@ -118,6 +118,8 @@ pub struct Discovered {
     pub files: Vec<(ProjectRelativePath, String)>,
     /// The ignore files that the walk read, as a run records them in its inputs.
     pub ignore_files: Vec<String>,
+    /// The manifests that are there and that a run reads, as it records them in its inputs.
+    pub manifests: Vec<String>,
 }
 
 /// Walk a project as a run does. It reads no source file and writes nothing. `request.output` and
@@ -127,6 +129,11 @@ pub fn discover_files(
     languages: &[&dyn LanguagePack],
 ) -> Result<Discovered, ScippyError> {
     let (_, packs, found) = prepare(request, languages)?;
+    let prepared = packs.iter().map(|p| &*p.prepared);
+    let manifests = manifest_paths(prepared, &found.all_files).into_iter();
+    // A root manifest is named also when it is not there.
+    let manifests = manifests.filter(|path| found.root.join(path.as_str()).is_file());
+    let manifests = manifests.map(|path| path.as_str().to_owned()).collect();
     let files = found.files.into_iter();
     let ignores = found.ignore_inputs.into_iter();
     Ok(Discovered {
@@ -137,6 +144,7 @@ pub fn discover_files(
             .filter(|i| i.sha256.is_some())
             .map(|i| i.path)
             .collect(),
+        manifests,
     })
 }
 
@@ -225,13 +233,7 @@ impl ManifestStore {
         packs: impl Iterator<Item = &'p dyn PreparedPack>,
         files: &[ProjectFile],
     ) -> Self {
-        let mut paths = Vec::new();
-        for pack in packs {
-            paths.extend(root_manifest(pack));
-            paths.extend(pack.manifest_files(files));
-        }
-        paths.sort();
-        paths.dedup();
+        let paths = manifest_paths(packs, files);
         let read = |path: ProjectRelativePath| {
             let bytes = std::fs::read(root.join(path.as_str()));
             (path, bytes)
@@ -255,10 +257,7 @@ impl ManifestStore {
         pack: &dyn PreparedPack,
         files: &[ProjectFile],
     ) -> (Vec<Manifest>, Vec<InputProblem>) {
-        let mut paths = pack.manifest_files(files);
-        paths.extend(root_manifest(pack));
-        paths.sort();
-        paths.dedup();
+        let paths = manifest_paths(std::iter::once(pack), files);
         let mut manifests = Vec::new();
         let mut problems = Vec::new();
         for path in paths {
@@ -284,6 +283,22 @@ impl ManifestStore {
         }
         (manifests, problems)
     }
+}
+
+/// The manifests that these packs read, sorted: the root manifest of each, also when it is not
+/// there, and those that each names among the files of the project.
+fn manifest_paths<'p>(
+    packs: impl Iterator<Item = &'p dyn PreparedPack>,
+    files: &[ProjectFile],
+) -> Vec<ProjectRelativePath> {
+    let mut paths = Vec::new();
+    for pack in packs {
+        paths.extend(root_manifest(pack));
+        paths.extend(pack.manifest_files(files));
+    }
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn root_manifest(pack: &dyn PreparedPack) -> Option<ProjectRelativePath> {

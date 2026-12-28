@@ -99,13 +99,13 @@ pub fn file_state(root: &Path, file: &FileFacts) -> Result<FileState, StoreError
     compare_file(&path, file.size, sha256)
 }
 
-/// Compare a support file with the disk. A file that did not exist at the start of the run
-/// is `Ok` while it is still absent, and `Changed` once it exists.
+/// Compare a support file with the disk. A file that the run could not read, as one that did not
+/// exist, is `Ok` while it still cannot be read, and `Changed` once it can.
 pub fn input_state(root: &Path, input: &AnalysisInput) -> Result<FileState, StoreError> {
     let path = root.join(&input.path);
     match input.sha256.as_deref() {
         Some(sha256) => compare_file(&path, None, sha256),
-        None if path.is_file() => Ok(FileState::Changed),
+        None if path.is_file() && File::open(&path).is_ok() => Ok(FileState::Changed),
         None => Ok(FileState::Ok),
     }
 }

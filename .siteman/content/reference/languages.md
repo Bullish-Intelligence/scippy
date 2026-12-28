@@ -54,8 +54,10 @@ file or a folder that exists and that no pack indexes, such as an image, has the
 the machine, also on files that git ignores, such as build output: two machines can give different states for
 one commit.
 `scippy metalayer check` looks again at the paths that such a link named, and walks the project to find new
-files that a run would read, such as a note. It does not search for the other files by name, so it misses a
-file that no pack indexes and that appears for a wikilink in another folder than the note or the root.
+files that a run would read, such as a note or a manifest. It does not search for the other files by name, so
+it misses a file that no pack indexes and that appears for a wikilink in another folder than the note or the
+root. It only asks whether something stands at a path, so it misses a file that becomes a folder, or the
+reverse.
 
 ## Check packs
 

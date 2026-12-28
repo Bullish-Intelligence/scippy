@@ -8,13 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Notes: the case of a tag does not count, as in Obsidian: `#Project` and `#project` are one tag, in the text and in the front matter, and so is each part of a nested tag. The symbol and the name of a tag are in lower case. A tag with a capital letter gets a new symbol: make each index of notes again.
-- `metalayer check` always looks for new files and new ignore files. A new file that a run would read makes the index stale, also a note in another folder that a `[[name]]` link reaches. The command takes longer: about half a second more on a small project, and about one second more on 4,600 notes.
+- `metalayer check` always looks for new files, new ignore files and new manifests, such as a `pyproject.toml` below the root. A new file that a run would read makes the index stale, also a note in another folder that a `[[name]]` link reaches. The command takes longer: about half a second more on a small project, and about one second more on 4,600 notes.
 - `metalayer check` also lists a new file of a language that had no file in the revision.
-- When the project cannot be walked, `metalayer check` reports a stale index if it already found a change, such as an edit that made `scippy.toml` invalid. Otherwise the command fails.
+- When the project cannot be walked, `metalayer check` reports a stale index if it already found a reason, such as an edit that made `scippy.toml` invalid, a changed SCIP file or a loss inside `--strict-scope`. It then warns, and `walk_error` in the JSON value says why it did not look for new files. Otherwise the command fails.
+- `discover_files` also returns the manifests that a run reads.
 
 ### Removed
 
 - The option `--discover` of `metalayer check`.
+
+### Fixed
+
+- `metalayer check` no longer reports a stale index directly after a run for a manifest that cannot be read.
 
 ## [0.10.0] - 2026-12-28
 

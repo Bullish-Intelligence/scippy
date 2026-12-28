@@ -3,10 +3,15 @@
 //! Fresh means that the index holds what a run would read now. The command compares each manifest
 //! file that has a stored hash with the disk. It does the same for the support files, such as
 //! `pyproject.toml`, and it looks again for the paths that links name and no pack indexes. The
-//! support files include the settings and the ignore files. It walks the project as a run does, to
-//! find new files and new ignore files: a new note in any folder can be the target of a link by
-//! name. It can also compare the SCIP file (`--scip`). It exits 3 when the index is stale. It
-//! ignores `--limit`: a list of this value is never cut.
+//! support files include the settings, the ignore files and the manifests. It walks the project as
+//! a run does, to find new files, ignore files and manifests: a new note in any folder can be the
+//! target of a link by name, and a new manifest can change what an import names. It can also
+//! compare the SCIP file (`--scip`). It exits 3 when the index is stale. It ignores `--limit`: a
+//! list of this value is never cut.
+//!
+//! A project that cannot be walked, such as one with invalid settings, fails the command. When
+//! the index is known to be stale all the same, the command says so, and warns that it did not
+//! look for new files.
 //!
 //! With `--strict-scope`, it also checks that the revision lost no input inside a selection of
 //! path prefixes. It exits 3 when it did.
@@ -47,20 +52,21 @@ pub struct Args {
     strict_scope: Vec<String>,
 }
 
-/// The files that a run would read now and the revision lacks, and the new ignore files, sorted.
+/// The files that a run would read now and the revision lacks, also new ignore files and
+/// manifests, sorted.
 ///
 /// No limit applies to the walk. The revision has a row for each file that a limit made its run
 /// skip, so a file without a row is new, however large it is.
-fn new_files(root: &Path, db: &Path, snapshot: &Snapshot) -> Result<Vec<String>, ScippyError> {
-    // The walk skips the output of the run, which here is the database.
-    let mut request = IndexRequest::new(root, db);
+fn new_files(root: &Path, output: &Path, snapshot: &Snapshot) -> Result<Vec<String>, ScippyError> {
+    // The walk skips `output`, as a run skips the SCIP file that it writes.
+    let mut request = IndexRequest::new(root, output);
     request.limits = InputLimits {
         max_file_bytes: u64::MAX,
         max_total_bytes: u64::MAX,
     };
     let found = discover_files(&request, &Scippy::packs())?;
     let files: BTreeSet<&str> = snapshot.files.iter().map(|f| f.path.as_str()).collect();
-    // A recorded ignore file is compared as a support file.
+    // A recorded ignore file or manifest is compared as a support file.
     let inputs: BTreeSet<&str> = snapshot
         .run
         .inputs
@@ -69,11 +75,12 @@ fn new_files(root: &Path, db: &Path, snapshot: &Snapshot) -> Result<Vec<String>,
         .collect();
     let new_files = found.files.iter().map(|(path, _)| path.as_str());
     let new_files = new_files.filter(|path| !files.contains(path));
-    let new_ignores = found.ignore_files.iter().map(String::as_str);
-    let new_ignores = new_ignores.filter(|path| !inputs.contains(path));
-    let mut new: Vec<String> = new_files.chain(new_ignores).map(str::to_owned).collect();
-    new.sort();
-    Ok(new)
+    let support = found.ignore_files.iter().chain(&found.manifests);
+    let new_support = support.map(String::as_str);
+    let new_support = new_support.filter(|path| !inputs.contains(path));
+    // A manifest can be a source file too.
+    let new: BTreeSet<&str> = new_files.chain(new_support).collect();
+    Ok(new.into_iter().map(str::to_owned).collect())
 }
 
 fn scip_state(state: FileState) -> &'static str {
@@ -139,14 +146,6 @@ pub fn run(args: Args) -> ExitCode {
         missing.sort();
         missing.dedup();
 
-        let new = match new_files(&root, &args.common.db, snapshot) {
-            Ok(new) => new,
-            // A run would fail now. When the index is known to be stale, as after an edit that
-            // broke the settings, or after the project was removed, that is the answer.
-            Err(_) if !(changed.is_empty() && missing.is_empty() && stale.is_empty()) => Vec::new(),
-            Err(e) => return Err(e.into()),
-        };
-
         let scip = match &args.scip {
             None => "not_checked",
             Some(path) => {
@@ -158,14 +157,26 @@ pub fn run(args: Args) -> ExitCode {
                 )?)
             }
         };
-        let fresh = changed.is_empty()
-            && missing.is_empty()
-            && stale.is_empty()
-            && new.is_empty()
-            && scip != "changed"
-            && scip != "missing";
-
         let scope_ok = scope_result.as_ref().is_none_or(|r| r.complete());
+        let differs = !(changed.is_empty() && missing.is_empty() && stale.is_empty())
+            || scip == "changed"
+            || scip == "missing";
+
+        let output_file = args.scip.as_deref().unwrap_or(&args.common.db);
+        let (new, walk_error) = match new_files(&root, output_file, snapshot) {
+            Ok(new) => (new, None),
+            // A run would fail now. When the command has something to report all the same, as
+            // after an edit that broke the settings, it does, with the error as a warning.
+            Err(e) if differs || !scope_ok => (Vec::new(), Some(e.to_string())),
+            Err(e @ ScippyError::InvalidRoot { .. }) => {
+                return Err(CliError::bad_argument(e.to_string()));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(error) = &walk_error {
+            eprintln!("scippy: warning: cannot look for new files: {error}");
+        }
+        let fresh = !differs && new.is_empty() && walk_error.is_none();
         let mut text = String::new();
         let _ = writeln!(text, "{}", if fresh { "fresh" } else { "stale" });
         let _ = writeln!(
@@ -221,6 +232,10 @@ pub fn run(args: Args) -> ExitCode {
         // does not change.
         if let (Some(result), Some(object)) = (&scope_result, value.as_object_mut()) {
             object.insert("strict_scope".into(), result.to_json());
+        }
+        // Only here is an empty `new` no answer.
+        if let (Some(error), Some(object)) = (walk_error, value.as_object_mut()) {
+            object.insert("walk_error".into(), error.into());
         }
         let mut output = Output::new(value, text);
         if !fresh || !scope_ok {
