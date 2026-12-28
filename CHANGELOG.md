@@ -3,7 +3,7 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-28
 
 Symbols of Rust code change once with this release. Make each index again. In an identity store, the annotations of a renamed declaration can become `orphaned`: look at `scippy metalayer annotate status` after the next index.
 
