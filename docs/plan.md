@@ -534,6 +534,8 @@ format of each database and no code for an older one.
   exists, so a file that a Markdown link names and that becomes a folder, or the reverse, is not noticed.
   Neither is a new symbolic link, a file that a link to the same content replaces, nor a new folder that cannot be
   read.
+- Open: the front matter is read line by line. A list in brackets over several lines, a value on the line after its
+  key, and tags or aliases inside `{ }` are not read. The lines of a text block (`|` or `>`) are read as keys.
 - The state `unindexed` depends on the files on the machine, also on git-ignored ones.
 - Open: an ignore pattern can hide other notes than in git when it has a class with a `\`, a `[:name:]` that
   git does not know or a range that runs backwards, or a run of three or more stars.
