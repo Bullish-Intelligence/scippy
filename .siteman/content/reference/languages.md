@@ -47,11 +47,12 @@ The path of a `.py` or `.rs` file in the text or in inline code is a reference t
 the folder of the note, and then from each folder above it up to the project root. A path that names no
 file or no declaration of the project is only text, and the result does not list it.
 
-A tag in the text, such as `#area/sub`, is the same tag as one in the front matter, and the case of a
-tag does not count. Reference links (`[text][label]`) work, and `%20` and the like are decoded in a path. A link to a file or a folder that
-exists and that no pack indexes, such as an image, has the state `unindexed`, not `missing`. So has a link
-to a symbolic link, which nothing follows. The state depends on the files that are on the machine, also
-on files that git ignores, such as build output: two machines can give different states for one commit.
+A tag in the text, such as `#area/sub`, is the same tag as one in the front matter, and the case of a tag does
+not count. Reference links (`[text][label]`) work, and `%20` and the like are decoded in a path. A link to a
+file or a folder that exists and that no pack indexes, such as an image, has the state `unindexed`, not
+`missing`. So has a link to a symbolic link, which nothing follows. The state depends on the files that are on
+the machine, also on files that git ignores, such as build output: two machines can give different states for
+one commit.
 `scippy metalayer check` looks again at the paths that such a link named, and walks the project to find new
 files that a run would read, such as a note. It does not search for the other files by name, so it misses a
 file that no pack indexes and that appears for a wikilink in another folder than the note or the root.
