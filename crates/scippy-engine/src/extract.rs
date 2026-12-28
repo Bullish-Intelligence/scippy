@@ -3,7 +3,7 @@
 //! The extractor reads rules and spans. It holds no language knowledge, and it never fails: the
 //! load of the pack proved that each rule finds its captures in every match.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scippy_model::DeclKind;
 
@@ -27,7 +27,7 @@ pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
     pack.queries
         .for_each_match(tree, text, 0, |rule, m| out.take(rule, &m, text));
     out.read_embedded(text);
-    out.finish()
+    out.finish(text)
 }
 
 struct Collector<'a> {
@@ -39,6 +39,29 @@ struct Collector<'a> {
     paths: BTreeMap<Span, Vec<Span>>,
     /// The texts of strings that hold code.
     embedded: Vec<Span>,
+    /// What the head of each extension block with type arguments says, by the block.
+    heads: BTreeMap<Span, Head>,
+}
+
+/// The parameters that an extension block declares, and the type that it extends.
+#[derive(Default)]
+struct Head {
+    parameters: Vec<Span>,
+    /// The type without its arguments.
+    base: Option<Span>,
+    /// The arguments that name something.
+    arguments: BTreeSet<Span>,
+}
+
+impl Head {
+    /// The type without its arguments, when each argument is another parameter of the block.
+    fn every_form(&self, text: &str) -> Option<Span> {
+        let mut free: BTreeSet<&str> = self.parameters.iter().map(|p| slice(text, *p)).collect();
+        // A parameter that is taken out cannot stand for a second argument.
+        let mut arguments = self.arguments.iter();
+        let all = arguments.all(|a| free.remove(slice(text, *a)));
+        self.base.filter(|_| all)
+    }
 }
 
 fn slice(text: &str, span: Span) -> &str {
@@ -65,6 +88,7 @@ impl<'a> Collector<'a> {
             refs: BTreeMap::new(),
             paths: BTreeMap::new(),
             embedded: Vec::new(),
+            heads: BTreeMap::new(),
         }
     }
 
@@ -122,8 +146,26 @@ impl<'a> Collector<'a> {
                 whole: m.one(*whole),
                 body: m.one(*body),
                 ty: m.one(*ty),
+                named: m.one(*ty),
                 interface: interface.and_then(|i| m.first(i)),
             }),
+            Rule::ExtensionParameter { block, name } => {
+                let head = self.heads.entry(m.one(*block)).or_default();
+                head.parameters.push(m.one(*name));
+            }
+            Rule::ExtensionArgument {
+                block,
+                base,
+                argument,
+                elided,
+            } => {
+                let head = self.heads.entry(m.one(*block)).or_default();
+                head.base = Some(m.one(*base));
+                let argument = m.one(*argument);
+                if elided.as_deref() != Some(slice(text, argument)) {
+                    head.arguments.insert(argument);
+                }
+            }
             Rule::Public(slot) => self.drafts.public.push(m.one(*slot)),
             Rule::UnitName(slot) => {
                 // The name declares nothing and refers to nothing.
@@ -506,7 +548,13 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn finish(mut self) -> Drafts {
+    fn finish(mut self, text: &str) -> Drafts {
+        for extension in &mut self.drafts.extensions {
+            let head = self.heads.get(&extension.whole);
+            if let Some(base) = head.and_then(|h| h.every_form(text)) {
+                extension.named = base;
+            }
+        }
         for mut names in std::mem::take(&mut self.paths).into_values() {
             names.sort();
             names.dedup();

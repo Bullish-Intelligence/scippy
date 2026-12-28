@@ -160,6 +160,10 @@ enum Capture {
     ExtensionBody,
     ExtensionType,
     ExtensionInterface,
+    ExtensionBlock,
+    ExtensionParameter,
+    ExtensionArgument,
+    ExtensionBase,
     Public,
 }
 
@@ -181,7 +185,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 82] = [
+const FIXED: [(&str, Capture); 86] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -259,6 +263,10 @@ const FIXED: [(&str, Capture); 82] = [
     ("extension.body", Capture::ExtensionBody),
     ("extension.type", Capture::ExtensionType),
     ("extension.interface", Capture::ExtensionInterface),
+    ("extension.block", Capture::ExtensionBlock),
+    ("extension.parameter", Capture::ExtensionParameter),
+    ("extension.argument", Capture::ExtensionArgument),
+    ("extension.base", Capture::ExtensionBase),
     ("public", Capture::Public),
     ("unit.name", Capture::UnitName),
     ("reference.field", Capture::ReferenceField),
@@ -324,6 +332,16 @@ pub(crate) enum Rule {
         body: Slot,
         ty: Slot,
         interface: Option<Slot>,
+    },
+    /// A parameter that an extension block declares.
+    ExtensionParameter { block: Slot, name: Slot },
+    /// An argument of the type of an extension block, and that type without its arguments.
+    /// `elided` is the text of an argument that stands for a parameter that has no name.
+    ExtensionArgument {
+        block: Slot,
+        base: Slot,
+        argument: Slot,
+        elided: Option<String>,
     },
     /// The declaration or the import is visible outside its module.
     Public(Slot),
@@ -846,6 +864,19 @@ impl<'q> Shape<'q> {
                 ty: self.required(C::ExtensionType)?,
                 interface: self.optional(C::ExtensionInterface)?,
             },
+            Anchor::ExtensionParameter => Rule::ExtensionParameter {
+                block: self.required(C::ExtensionBlock)?,
+                name: self.required(C::ExtensionParameter)?,
+            },
+            Anchor::ExtensionArgument => Rule::ExtensionArgument {
+                block: self.required(C::ExtensionBlock)?,
+                base: self.required(C::ExtensionBase)?,
+                argument: self.required(C::ExtensionArgument)?,
+                elided: self
+                    .setting("extension.elided")
+                    .transpose()?
+                    .map(str::to_owned),
+            },
             Anchor::Public => Rule::Public(self.required(C::Public)?),
             Anchor::UnitName => Rule::UnitName(self.required(C::UnitName)?),
             Anchor::Member => Rule::Member(self.member()?),
@@ -1136,6 +1167,8 @@ enum Anchor {
     ImportTree,
     ModuleFile,
     Extension,
+    ExtensionParameter,
+    ExtensionArgument,
     Public,
     UnitName,
     Member,
@@ -1178,6 +1211,8 @@ impl Anchor {
             Capture::ImportTree => Self::ImportTree,
             Capture::ModuleFile => Self::ModuleFile,
             Capture::Extension => Self::Extension,
+            Capture::ExtensionParameter => Self::ExtensionParameter,
+            Capture::ExtensionArgument => Self::ExtensionArgument,
             Capture::Public => Self::Public,
             Capture::UnitName => Self::UnitName,
             Capture::ReferenceMember => Self::Member,

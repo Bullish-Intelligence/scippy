@@ -586,8 +586,6 @@ format of each database and no code for an older one.
   the `go` line of `go.mod`, and a pack cannot put a value of a manifest there yet.
 - Go: several `func init()` of one package share one symbol. A file that uses the `new(9)` of Go 1.26 has a
   syntax error in the grammar (0.25.0), and the run ends with exit code 3.
-- Rust: the methods of `impl<T> S<T>` stand under `` `S<T>`# ``, and the type under `S#`. Proposal: use the
-  type itself when the arguments are just the parameters of the `impl`. Not decided.
 - Memory: the rows of the store, the snapshot and the SCIP bytes are all held at the end of a run
   (prometheus: 573 MB). To write the rows while they are made would save about 100 MB.
 

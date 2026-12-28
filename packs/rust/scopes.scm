@@ -41,3 +41,15 @@
   trait: (_) @extension.interface
   type: (_) @extension.type
   body: (_) @extension.body) @extension
+
+; An inherent `impl` block whose type arguments are just its own parameters is for every form of
+; the type, and its names stand under the type without them: `Stack#push()` in `impl<T> Stack<T>`.
+(impl_item
+  !trait
+  type_parameters: (type_parameters (_ name: (_) @extension.parameter))) @extension.block
+((impl_item
+  !trait
+  type: (generic_type
+    type: (_) @extension.base
+    type_arguments: (type_arguments (_) @extension.argument))) @extension.block
+  (#set! extension.elided "'_"))

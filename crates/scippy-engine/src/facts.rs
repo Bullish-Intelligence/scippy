@@ -327,6 +327,9 @@ pub struct Extension {
     /// The part that holds the names. It is a scope.
     pub body: Span,
     pub ty: Span,
+    /// The type as the name of the block writes it: `ty`, or the type without its arguments when
+    /// these are just parameters of the block. Such a block is for every form of the type.
+    pub named: Span,
     /// The interface that the block implements.
     pub interface: Option<Span>,
 }

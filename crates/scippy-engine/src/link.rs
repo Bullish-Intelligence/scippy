@@ -300,10 +300,9 @@ impl<'a> LinkedFacts<'a> {
             words.join(" ")
         };
         let extensions = facts.extensions.iter().map(|e| {
-            let ty = text(e.ty);
             let name = match e.interface {
-                Some(interface) => format!("<{ty} as {}>", text(interface)),
-                None => ty,
+                Some(interface) => format!("<{} as {}>", text(e.ty), text(interface)),
+                None => text(e.named),
             };
             (e.whole, name)
         });

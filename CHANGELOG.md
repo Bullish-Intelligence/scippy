@@ -3,6 +3,14 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Symbols of Rust code change once with this release. Make each index again. In an identity store, the annotations of a renamed declaration can become `orphaned`: look at `scippy metalayer annotate status` after the next index.
+
+### Changed
+
+- Rust: the names in an inherent `impl` whose type arguments are just its own parameters stand under the type without them: `Stack#push()` for `impl<T> Stack<T>`, and not `` `Stack<T>`#push() ``. Other `impl` blocks, such as `impl Stack<u8>` and `impl<T> Drop for Stack<T>`, keep their names.
+
 ## [0.9.0] - 2026-12-27
 
 ### Changed

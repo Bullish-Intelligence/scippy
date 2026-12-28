@@ -36,6 +36,12 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
 - **Macro calls.** The text of a call is a list of tokens. The pack reads names, paths, struct literals,
   closures, `let` and `for` in it.
 
+## Symbols
+
+The names of an `impl Trait for Type` block stand under `` `<Type as Trait>` ``, those of an inherent block under
+its type as written. A block whose type arguments are just its own parameters is for every form of the
+type, so they are left out: `Stack#push()` in `impl<T> Stack<T>`, but `` `Stack<u8>`#len() ``.
+
 ## Not resolved
 
 - A field or a method of a value other than `self`: `value.name` needs the type of `value`. This is most of

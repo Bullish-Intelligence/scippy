@@ -438,3 +438,99 @@ fn each_declaration_has_its_own_symbol() {
     assert_eq!(count("k"), 3);
     assert_eq!(count("z"), 1);
 }
+
+/// An `impl` block whose type arguments are just its own parameters is for every form of the type:
+/// its methods stand under the type. Any other block keeps the arguments in its name.
+#[test]
+fn a_block_for_every_form_of_a_type_names_its_parts_under_the_type() {
+    let index = single(
+        "struct S<T>(T);
+struct R<'a, T, const N: usize>(&'a [T; N]);
+struct P<A, B>(A, B);
+struct U;
+impl<T> S<T> {
+    fn plain(&self) {}
+}
+impl<V: Clone> S<V> where V: Copy {
+    fn bounded(&self) {}
+}
+impl<'a, T, const N: usize> R<'a, T, N> {
+    fn all_kinds(&self) {}
+}
+impl<T, const N: usize> R<'_, T, N> {
+    fn elided(&self) {}
+}
+impl R<'_, U, 3> {
+    fn concrete_beside_elided(&self) {}
+}
+impl<A, B> P<B, A> {
+    fn swapped(&self) {}
+}
+impl<
+    // A comment.
+    #[cfg(all())] A, /* b */
+    B,
+> P<
+    /* a */ A,
+    B, // b
+> {
+    fn commented(&self) {}
+}
+impl<r#type> S<r#type> {
+    fn raw(&self) {}
+}
+mod m {
+    impl<T> super::S<T> {
+        fn from_parent(&self) {}
+    }
+}
+impl S<u8> {
+    fn concrete(&self) {}
+}
+impl S<U> {
+    fn real_type(&self) {}
+}
+impl<T> S<Vec<T>> {
+    fn nested(&self) {}
+}
+impl<T> R<'static, T, 3> {
+    fn fixed(&self) {}
+}
+impl<A> P<A, A> {
+    fn twice(&self) {}
+}
+impl<A> P<A, u8> {
+    fn partly(&self) {}
+}
+impl<T> Drop for S<T> {
+    fn drop(&mut self) {}
+}
+",
+    );
+    let occurrences = index.scip.documents.iter().flat_map(|d| &d.occurrences);
+    let mut methods: Vec<&str> = occurrences
+        .filter(|o| o.symbol_roles & 1 == 1 && o.symbol.ends_with("()."))
+        .map(|o| o.symbol.split_once("src/lib/").expect("a symbol").1)
+        .collect();
+    methods.sort_unstable();
+    let mut want = [
+        "S#plain().",
+        "S#bounded().",
+        "R#all_kinds().",
+        "R#elided().",
+        "`R<'_, U, 3>`#concrete_beside_elided().",
+        "P#swapped().",
+        "P#commented().",
+        "S#raw().",
+        "m/`super::S`#from_parent().",
+        "`S<u8>`#concrete().",
+        "`S<U>`#real_type().",
+        "`S<Vec<T>>`#nested().",
+        "`R<'static, T, 3>`#fixed().",
+        "`P<A, A>`#twice().",
+        "`P<A, u8>`#partly().",
+        "`<S<T> as Drop>`#drop().",
+    ];
+    want.sort_unstable();
+    assert_eq!(methods, want);
+}
