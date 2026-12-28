@@ -42,8 +42,8 @@
   type: (_) @extension.type
   body: (_) @extension.body) @extension
 
-; An inherent `impl` block whose type arguments are just its own parameters is for every form of
-; the type, and its names stand under the type without them: `Stack#push()` in `impl<T> Stack<T>`.
+; The type arguments of an inherent `impl` block say nothing when they are just its own parameters
+; or `'_`. Its names stand under the type without them: `Stack#push()` in `impl<T> Stack<T>`.
 (impl_item
   !trait
   type_parameters: (type_parameters (_ name: (_) @extension.parameter))) @extension.block

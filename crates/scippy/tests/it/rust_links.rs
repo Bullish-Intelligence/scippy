@@ -439,10 +439,10 @@ fn each_declaration_has_its_own_symbol() {
     assert_eq!(count("z"), 1);
 }
 
-/// An `impl` block whose type arguments are just its own parameters is for every form of the type:
-/// its methods stand under the type. Any other block keeps the arguments in its name.
+/// The methods of an `impl` block whose type arguments are just its own parameters stand under the
+/// type. Any other block keeps the arguments in its name.
 #[test]
-fn a_block_for_every_form_of_a_type_names_its_parts_under_the_type() {
+fn a_block_with_only_its_own_parameters_names_its_parts_under_the_type() {
     let index = single(
         "struct S<T>(T);
 struct R<'a, T, const N: usize>(&'a [T; N]);

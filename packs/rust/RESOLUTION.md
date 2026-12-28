@@ -39,8 +39,8 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
 ## Symbols
 
 The names of an `impl Trait for Type` block stand under `` `<Type as Trait>` ``, those of an inherent block under
-its type as written. A block whose type arguments are just its own parameters is for every form of the
-type, so they are left out: `Stack#push()` in `impl<T> Stack<T>`, but `` `Stack<u8>`#len() ``.
+its type as written. Type arguments that are just parameters of the block or `'_` are left out:
+`Stack#push()` in `impl<T> Stack<T>`, but `` `Stack<u8>`#len() ``.
 
 ## Not resolved
 

@@ -9,7 +9,7 @@ Symbols of Rust code change once with this release. Make each index again. In an
 
 ### Changed
 
-- Rust: the names in an inherent `impl` whose type arguments are just its own parameters stand under the type without them: `Stack#push()` for `impl<T> Stack<T>`, and not `` `Stack<T>`#push() ``. Other `impl` blocks, such as `impl Stack<u8>` and `impl<T> Drop for Stack<T>`, keep their names.
+- Rust: the names in an inherent `impl` whose type arguments are just its own parameters or `'_` stand under the type without them: `Stack#push()` for `impl<T> Stack<T>`, and not `` `Stack<T>`#push() ``. Other `impl` blocks, such as `impl Stack<u8>` and `impl<T> Drop for Stack<T>`, keep their names.
 
 ## [0.9.0] - 2026-12-27
 

@@ -49,13 +49,13 @@ struct Head {
     parameters: Vec<Span>,
     /// The type without its arguments.
     base: Option<Span>,
-    /// The arguments that name something.
-    arguments: BTreeSet<Span>,
+    /// The arguments, without the elided ones.
+    arguments: Vec<Span>,
 }
 
 impl Head {
     /// The type without its arguments, when each argument is another parameter of the block.
-    fn every_form(&self, text: &str) -> Option<Span> {
+    fn plain_type(&self, text: &str) -> Option<Span> {
         let mut free: BTreeSet<&str> = self.parameters.iter().map(|p| slice(text, *p)).collect();
         // A parameter that is taken out cannot stand for a second argument.
         let mut arguments = self.arguments.iter();
@@ -163,7 +163,7 @@ impl<'a> Collector<'a> {
                 head.base = Some(m.one(*base));
                 let argument = m.one(*argument);
                 if elided.as_deref() != Some(slice(text, argument)) {
-                    head.arguments.insert(argument);
+                    head.arguments.push(argument);
                 }
             }
             Rule::Public(slot) => self.drafts.public.push(m.one(*slot)),
@@ -551,7 +551,7 @@ impl<'a> Collector<'a> {
     fn finish(mut self, text: &str) -> Drafts {
         for extension in &mut self.drafts.extensions {
             let head = self.heads.get(&extension.whole);
-            if let Some(base) = head.and_then(|h| h.every_form(text)) {
+            if let Some(base) = head.and_then(|h| h.plain_type(text)) {
                 extension.named = base;
             }
         }
