@@ -60,8 +60,10 @@ patterns count also for files that git tracks, and generated code that git ignor
 the index. A link from a note to an ignored file is `unindexed`, but a wikilink that names an
 ignored file only by its name, in another folder, is `missing`.
 
-`metalayer check` reports an ignore file that was edited, removed or added at the project root, or
-edited or removed below it. A new ignore file below the root shows with `--discover`.
+`metalayer check` says whether the index holds what a run would read now. It reports each file that
+changed, disappeared or is new, also the settings and the ignore files. It walks the project to find
+the new files, so a new note that a `[[name]]` link reaches from another folder makes the index
+stale.
 
 An annotation follows a note by the id in its front matter, or else by its path. The id is the key
 `id` in a block `loci`, or else the key `id`. `scippy.toml` can name other keys, the strongest

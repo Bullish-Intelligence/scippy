@@ -9,6 +9,7 @@
 
 mod common;
 
+mod check_new;
 mod cli;
 mod code_ignores;
 mod complete;

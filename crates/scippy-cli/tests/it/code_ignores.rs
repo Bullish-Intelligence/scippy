@@ -84,11 +84,9 @@ impl Project {
     }
 
     /// The exit code of `metalayer check`, and what it lists as changed and as new.
-    fn check(&self, args: &[&str]) -> (i32, Vec<String>, Vec<String>) {
+    fn check(&self) -> (i32, Vec<String>, Vec<String>) {
         let database = self.database();
-        let mut all = vec!["metalayer", "check", "--json", "--db", &database];
-        all.extend(args);
-        let output = self.run(&all);
+        let output = self.run(&["metalayer", "check", "--json", "--db", &database]);
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
         let list = |key: &str| {
             let list = value["value"][key].as_array();
@@ -101,14 +99,12 @@ impl Project {
     }
 
     fn assert_fresh(&self) {
-        let fresh = (0, Vec::new(), Vec::new());
-        assert_eq!(self.check(&[]), fresh);
-        assert_eq!(self.check(&["--discover"]), fresh);
+        assert_eq!(self.check(), (0, Vec::new(), Vec::new()));
     }
 
     /// The check says that `path` changed, and the next run makes the index fresh again.
     fn assert_stale(&self, path: &str) {
-        let (code, changed, _) = self.check(&[]);
+        let (code, changed, _) = self.check();
         assert_eq!((code, changed), (3, vec![path.to_owned()]));
         self.index();
         self.assert_fresh();
@@ -251,7 +247,7 @@ fn check_sees_an_edit_a_removal_and_an_appearance_of_an_ignore_file() {
         project.write(name, "y\n");
         project.assert_stale(name);
         fs::remove_file(project.root().join(name)).unwrap();
-        let (code, _, _) = project.check(&[]);
+        let (code, _, _) = project.check();
         assert_eq!(code, 3, "{name}");
         project.index();
         project.assert_fresh();
@@ -260,14 +256,9 @@ fn check_sees_an_edit_a_removal_and_an_appearance_of_an_ignore_file() {
     project.write("sub/.gitignore", "b.py\n");
     project.assert_stale("sub/.gitignore");
 
-    // A plain check walks nothing, so only `--discover` sees a new file below the root.
+    // A new ignore file below the root has no record, so the walk finds it.
     project.write("sub/.ignore", "c.py\n");
-    assert_eq!(project.check(&[]).0, 0);
-    let (code, changed, new) = project.check(&["--discover"]);
-    assert_eq!(
-        (code, changed, new),
-        (3, vec![], vec!["sub/.ignore".to_owned()])
-    );
+    assert_eq!(project.check(), (3, vec![], vec!["sub/.ignore".to_owned()]));
 }
 
 #[test]
@@ -295,10 +286,10 @@ fn check_sees_the_global_ignore_file() {
     assert!(!holds(&export.stdout));
 }
 
-/// `check --discover` reads the same settings as the run: a table of a pack with no file in the
+/// The walk of `check` reads the same settings as the run: a table of a pack with no file in the
 /// project is no error, and ignored code is not new.
 #[test]
-fn check_discover_reads_the_settings_of_the_run() {
+fn check_reads_the_settings_of_the_run() {
     let settings = format!("{ON}[notes]\nid_keys = [\"id\"]\n");
     let project = Project::new(&[
         (".gitignore", "gone/\n"),

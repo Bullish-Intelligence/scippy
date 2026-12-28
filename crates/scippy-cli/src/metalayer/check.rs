@@ -1,24 +1,26 @@
 //! `scippy metalayer check`: is the index fresh.
 //!
-//! The command compares each manifest file that has a stored hash with the disk. It does the
-//! same for the support files, such as `pyproject.toml`, and it looks again for the paths that
-//! links name and no pack indexes. The support files include the settings and the ignore files.
-//! It can also compare the SCIP file (`--scip`) and look for new files and new ignore files
-//! (`--discover`). It exits 3 when the index is stale. It ignores `--limit`: a list of this value
-//! is never cut.
+//! Fresh means that the index holds what a run would read now. The command compares each manifest
+//! file that has a stored hash with the disk. It does the same for the support files, such as
+//! `pyproject.toml`, and it looks again for the paths that links name and no pack indexes. The
+//! support files include the settings and the ignore files. It walks the project as a run does, to
+//! find new files and new ignore files: a new note in any folder can be the target of a link by
+//! name. It can also compare the SCIP file (`--scip`). It exits 3 when the index is stale. It
+//! ignores `--limit`: a list of this value is never cut.
 //!
 //! With `--strict-scope`, it also checks that the revision lost no input inside a selection of
 //! path prefixes. It exits 3 when it did.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args as ClapArgs;
+use scippy::model::Snapshot;
 use scippy::store::{FileState, compare_file, file_state, input_state, probe_state};
 use scippy::{Scippy, Scope};
-use scippy_core::{IndexRequest, ScippyError, discover_files};
+use scippy_core::{IndexRequest, InputLimits, ScippyError, discover_files};
 use serde_json::json;
 
 use super::common::{CliError, Common, Output, execute};
@@ -37,15 +39,41 @@ pub struct Args {
     /// Compare this SCIP file with the size and the SHA-256 of the revision.
     #[arg(long, value_name = "PATH")]
     scip: Option<PathBuf>,
-    /// Look for files that the walk accepts and the manifest lacks, and for new ignore files.
-    #[arg(long)]
-    discover: bool,
     /// Also check that the revision lost no input inside this path prefix. Repeat the flag for
     /// more prefixes. The rules are the rules of `scippy index --strict-scope`: a loss inside
     /// the selection, or a loss of the whole run, fails the check with exit code 3. The output
     /// lists the lost files, the diagnostics, and the losses.
     #[arg(long = "strict-scope", value_name = "PATH_PREFIX")]
     strict_scope: Vec<String>,
+}
+
+/// The files that a run would read now and the revision lacks, and the new ignore files, sorted.
+///
+/// No limit applies to the walk. The revision has a row for each file that a limit made its run
+/// skip, so a file without a row is new, however large it is.
+fn new_files(root: &Path, db: &Path, snapshot: &Snapshot) -> Result<Vec<String>, ScippyError> {
+    // The walk skips the output of the run, which here is the database.
+    let mut request = IndexRequest::new(root, db);
+    request.limits = InputLimits {
+        max_file_bytes: u64::MAX,
+        max_total_bytes: u64::MAX,
+    };
+    let found = discover_files(&request, &Scippy::packs())?;
+    let files: BTreeSet<&str> = snapshot.files.iter().map(|f| f.path.as_str()).collect();
+    // A recorded ignore file is compared as a support file.
+    let inputs: BTreeSet<&str> = snapshot
+        .run
+        .inputs
+        .iter()
+        .map(|i| i.path.as_str())
+        .collect();
+    let new_files = found.files.iter().map(|(path, _)| path.as_str());
+    let new_files = new_files.filter(|path| !files.contains(path));
+    let new_ignores = found.ignore_files.iter().map(String::as_str);
+    let new_ignores = new_ignores.filter(|path| !inputs.contains(path));
+    let mut new: Vec<String> = new_files.chain(new_ignores).map(str::to_owned).collect();
+    new.sort();
+    Ok(new)
 }
 
 fn scip_state(state: FileState) -> &'static str {
@@ -111,44 +139,13 @@ pub fn run(args: Args) -> ExitCode {
         missing.sort();
         missing.dedup();
 
-        let mut new = Vec::new();
-        if args.discover {
-            // Every pack walks, as in a run, so that the settings and the ignore files count as
-            // they did. Only the files of the packs of the revision are new.
-            let packs: BTreeSet<&str> = files.iter().filter_map(|f| f.pack.as_deref()).collect();
-            let request = IndexRequest::new(
-                root.clone(),
-                args.scip.clone().unwrap_or_else(|| args.common.db.clone()),
-            );
-            let known: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
-            let found = discover_files(&request, &Scippy::packs()).map_err(|e| match e {
-                ScippyError::InvalidRoot { .. } => CliError::bad_argument(e.to_string()),
-                e => CliError::from(e),
-            })?;
-            let inputs: BTreeSet<&str> = snapshot
-                .run
-                .inputs
-                .iter()
-                .map(|i| i.path.as_str())
-                .collect();
-            new = found
-                .files
-                .iter()
-                .filter(|(_, pack)| packs.contains(pack.as_str()))
-                .map(|(path, _)| path.as_str())
-                .filter(|p| !known.contains(p))
-                .chain(
-                    // A recorded ignore file is compared above.
-                    found
-                        .ignore_files
-                        .iter()
-                        .map(String::as_str)
-                        .filter(|p| !inputs.contains(p)),
-                )
-                .map(str::to_owned)
-                .collect();
-            new.sort();
-        }
+        let new = match new_files(&root, &args.common.db, snapshot) {
+            Ok(new) => new,
+            // A run would fail now. When the index is known to be stale, as after an edit that
+            // broke the settings, or after the project was removed, that is the answer.
+            Err(_) if !(changed.is_empty() && missing.is_empty() && stale.is_empty()) => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
 
         let scip = match &args.scip {
             None => "not_checked",

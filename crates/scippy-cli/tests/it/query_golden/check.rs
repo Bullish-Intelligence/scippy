@@ -44,13 +44,8 @@ pub fn indexed_copy(name: &str) -> Copy {
 
 #[test]
 fn fresh_index_exits_0() {
-    golden("fresh", &["check"]);
-}
-
-#[test]
-fn discover_finds_nothing_new_in_a_fresh_project() {
     // The skipped and shadowed files have a manifest row, so they are not new.
-    golden("discover-fresh", &["check", "--discover"]);
+    golden("fresh", &["check"]);
 }
 
 #[test]
@@ -97,13 +92,11 @@ fn missing_file_exits_3() {
 }
 
 #[test]
-fn discover_reports_a_new_file() {
+fn a_new_file_exits_3() {
     let copy = indexed_copy("check-new");
     fs::write(copy.root.join("pkg/extra.py"), "VALUE = 1\n").unwrap();
     fs::write(copy.root.join("notes/extra.md"), "# Extra\n").unwrap();
-    // Without the option the check does not look for new files.
-    golden_db("new-not-discovered", &copy.db, &["check"], 0);
-    golden_db("new", &copy.db, &["check", "--discover"], 3);
+    golden_db("new", &copy.db, &["check"], 3);
 }
 
 #[test]

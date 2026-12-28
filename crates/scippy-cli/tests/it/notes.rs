@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use protobuf::Message;
 use scip::types::{Index, SymbolRole};
@@ -243,7 +243,7 @@ fn the_summary_counts_the_links_by_their_result() {
 
 /// The answer of a `metalayer` command on `database`: the exit code and the value.
 fn metalayer(database: &Path, args: &[&str]) -> (Option<i32>, serde_json::Value) {
-    let run = Command::new(env!("CARGO_BIN_EXE_scippy"))
+    let run = crate::common::scippy()
         .arg("metalayer")
         .args(args)
         .arg("--json")
@@ -501,7 +501,7 @@ fn the_global_ignore_file_of_git_hides_notes() {
     write(&root, "a.md", "# A\n");
     write(&root, "sub/private.md", "# P\n");
     let indexed = |config: &str| {
-        let run = Command::new(env!("CARGO_BIN_EXE_scippy"))
+        let run = crate::common::scippy()
             .args(["index", "--json", "-o"])
             .arg(dir.path().join("index.scip"))
             .arg(&root)
