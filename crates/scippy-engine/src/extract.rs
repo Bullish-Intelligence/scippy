@@ -92,11 +92,17 @@ impl<'a> Collector<'a> {
         }
     }
 
+    /// Add what a match states. A match that lacks a part which its rule needs states nothing.
     fn take(&mut self, rule: &Rule, m: &Match, text: &str) {
+        // `None` says only that a part is missing.
+        let _ = self.read(rule, m, text);
+    }
+
+    fn read(&mut self, rule: &Rule, m: &Match, text: &str) -> Option<()> {
         match rule {
             Rule::Scope(r) => self.drafts.scopes.push(ScopeDraft {
-                span: m.one(r.whole),
-                inner: r.inner.map(|s| m.one(s)),
+                span: m.first(r.whole)?,
+                inner: r.inner.and_then(|s| m.first(s)),
                 hide_from_children: r.hide_from_children,
                 members: r.members,
                 in_order: r.in_order,
@@ -107,7 +113,7 @@ impl<'a> Collector<'a> {
                 expression: r.expression,
             }),
             Rule::Definition(r) => {
-                let mut draft = definition(r, m);
+                let mut draft = definition(r, m)?;
                 if r.element_by_position {
                     draft.written.element = self.tree.place_among_siblings(draft.name_span);
                 }
@@ -117,23 +123,26 @@ impl<'a> Collector<'a> {
                 self.drafts.defs.push(draft);
             }
             Rule::Import(r) => {
-                let module = m.one(r.module);
+                let module = m.first(r.module)?;
                 self.drafts.imports.push(ImportDraft {
-                    name_span: r.name.map_or(module, |s| m.one(s)),
+                    name_span: match r.name {
+                        Some(name) => m.first(name)?,
+                        None => module,
+                    },
                     named_by_target: r.name.is_none(),
-                    whole: m.one(r.whole),
+                    whole: m.first(r.whole)?,
                     module: slice(text, module).to_owned(),
                     item: r.item.and_then(|s| m.first(s)),
                 });
             }
             Rule::Glob { module } => self.drafts.globs.push(Glob {
-                module: slice(text, m.one(*module)).to_owned(),
-                whole: m.one(*module),
+                module: slice(text, m.first(*module)?).to_owned(),
+                whole: m.first(*module)?,
                 public: false,
             }),
-            Rule::ImportTree(slot) => self.import_tree(m.one(*slot), text),
+            Rule::ImportTree(slot) => self.import_tree(m.first(*slot)?, text),
             Rule::ModuleFile { name, path } => self.drafts.module_files.push((
-                m.one(*name),
+                m.first(*name)?,
                 path.and_then(|p| m.first(p))
                     .map(|p| slice(text, p).to_owned()),
             )),
@@ -142,16 +151,25 @@ impl<'a> Collector<'a> {
                 body,
                 ty,
                 interface,
-            } => self.drafts.extensions.push(Extension {
-                whole: m.one(*whole),
-                body: m.one(*body),
-                ty: m.one(*ty),
-                named: m.one(*ty),
-                interface: interface.and_then(|i| m.first(i)),
-            }),
+            } => {
+                let (whole, body) = (m.first(*whole)?, m.first(*body)?);
+                match m.first(*ty) {
+                    Some(ty) => self.drafts.extensions.push(Extension {
+                        whole,
+                        body,
+                        ty,
+                        named: ty,
+                        interface: interface.and_then(|i| m.first(i)),
+                    }),
+                    // A block whose type a syntax error took has no container that the file
+                    // writes. It is as a scope without a name: nothing outside its file can
+                    // name what it holds.
+                    None => self.drafts.nameless.push(whole),
+                }
+            }
             Rule::ExtensionParameter { block, name } => {
-                let head = self.heads.entry(m.one(*block)).or_default();
-                head.parameters.push(m.one(*name));
+                let head = self.heads.entry(m.first(*block)?).or_default();
+                head.parameters.push(m.first(*name)?);
             }
             Rule::ExtensionArgument {
                 block,
@@ -159,43 +177,43 @@ impl<'a> Collector<'a> {
                 argument,
                 elided,
             } => {
-                let head = self.heads.entry(m.one(*block)).or_default();
-                head.base = Some(m.one(*base));
-                let argument = m.one(*argument);
+                let head = self.heads.entry(m.first(*block)?).or_default();
+                head.base = Some(m.first(*base)?);
+                let argument = m.first(*argument)?;
                 if elided.as_deref() != Some(slice(text, argument)) {
                     head.arguments.push(argument);
                 }
             }
-            Rule::Public(slot) => self.drafts.public.push(m.one(*slot)),
+            Rule::Public(slot) => self.drafts.public.push(m.first(*slot)?),
             Rule::UnitName(slot) => {
                 // The name declares nothing and refers to nothing.
-                let span = m.one(*slot);
+                let span = m.first(*slot)?;
                 self.drafts.unit_name.get_or_insert(span);
                 self.drafts.ignore.push(span);
                 self.drafts.undeclared.push(span);
             }
-            Rule::Scoped(r) => self.scoped(r, m),
-            Rule::Plain(slot) => self.offer(m.one(*slot), RefKind::Plain),
-            Rule::PlainType(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, TYPES),
-            Rule::PlainAny(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, ANY),
-            Rule::PlainLabel(slot) => self.offer_ns(m.one(*slot), RefKind::Plain, LABELS),
-            Rule::Member(r) => self.member(r, m),
+            Rule::Scoped(r) => self.scoped(r, m)?,
+            Rule::Plain(slot) => self.offer(m.first(*slot)?, RefKind::Plain),
+            Rule::PlainType(slot) => self.offer_ns(m.first(*slot)?, RefKind::Plain, TYPES),
+            Rule::PlainAny(slot) => self.offer_ns(m.first(*slot)?, RefKind::Plain, ANY),
+            Rule::PlainLabel(slot) => self.offer_ns(m.first(*slot)?, RefKind::Plain, LABELS),
+            Rule::Member(r) => self.member(r, m)?,
             Rule::Named { name, callee } => {
                 let kind = RefKind::Named {
-                    callee: m.one(*callee),
+                    callee: m.first(*callee)?,
                 };
-                self.offer(m.one(*name), kind);
+                self.offer(m.first(*name)?, kind);
             }
             Rule::Field { name, of } => {
-                let kind = RefKind::Field { of: m.one(*of) };
-                self.offer(m.one(*name), kind);
+                let kind = RefKind::Field { of: m.first(*of)? };
+                self.offer(m.first(*name)?, kind);
             }
             Rule::PathSegment {
                 segment,
                 module,
                 dots,
             } => {
-                let (segment, module) = (m.one(*segment), m.one(*module));
+                let (segment, module) = (m.first(*segment)?, m.first(*module)?);
                 let dots = dots.and_then(|d| m.first(d)).map_or("", |d| slice(text, d));
                 let prefix = format!(
                     "{dots}{}",
@@ -203,68 +221,70 @@ impl<'a> Collector<'a> {
                 );
                 self.offer(segment, RefKind::PathSegment { prefix, tree: None });
             }
-            Rule::Ignore(slot) => self.drafts.ignore.push(m.one(*slot)),
-            Rule::Unbind(slot) => self.drafts.unbind.push(m.one(*slot)),
-            Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.one(*slot)),
-            Rule::Loop(slot) => self.drafts.loops.push(m.one(*slot)),
+            Rule::Ignore(slot) => self.drafts.ignore.push(m.first(*slot)?),
+            Rule::Unbind(slot) => self.drafts.unbind.push(m.first(*slot)?),
+            Rule::NoDefinition(slot) => self.drafts.undeclared.push(m.first(*slot)?),
+            Rule::Loop(slot) => self.drafts.loops.push(m.first(*slot)?),
             Rule::Choice {
                 whole,
                 branch,
                 default,
             } => self.drafts.branches.push(Branch {
-                statement: m.one(*whole),
-                span: m.one(*branch),
+                statement: m.first(*whole)?,
+                span: m.first(*branch)?,
                 default: *default,
             }),
-            Rule::Rebinds(slot) => self.drafts.rebinds.push(m.one(*slot)),
-            Rule::Built(slot) => self.drafts.built.push(m.one(*slot)),
-            Rule::Maybe(slot) => self.drafts.maybe.push(m.one(*slot)),
-            Rule::Binds(r) => self.binds(r, m, text),
-            Rule::NoReceiver(slot) => self.drafts.not_receivers.push(m.one(*slot)),
-            Rule::Embedded(slot) => self.embedded.push(m.one(*slot)),
+            Rule::Rebinds(slot) => self.drafts.rebinds.push(m.first(*slot)?),
+            Rule::Built(slot) => self.drafts.built.push(m.first(*slot)?),
+            Rule::Maybe(slot) => self.drafts.maybe.push(m.first(*slot)?),
+            Rule::Binds(r) => self.binds(r, m, text)?,
+            Rule::NoReceiver(slot) => self.drafts.not_receivers.push(m.first(*slot)?),
+            Rule::Embedded(slot) => self.embedded.push(m.first(*slot)?),
             Rule::Dotted { whole, segment } => {
                 self.paths
-                    .entry(m.one(*whole))
+                    .entry(m.first(*whole)?)
                     .or_default()
-                    .push(m.one(*segment));
+                    .push(m.first(*segment)?);
             }
-            Rule::Deferred(slot) => self.drafts.deferred.push(m.one(*slot)),
+            Rule::Deferred(slot) => self.drafts.deferred.push(m.first(*slot)?),
             Rule::Literal { whole, class } => {
-                self.drafts.literals.insert(m.one(*whole), class.clone());
+                self.drafts.literals.insert(m.first(*whole)?, class.clone());
             }
             Rule::Decorated { whole, definition } => self
                 .drafts
                 .decorated
-                .push((m.one(*definition), m.one(*whole))),
+                .push((m.first(*definition)?, m.first(*whole)?)),
             Rule::Export(r) => self.drafts.exports.push(ExportDraft {
-                source: m.one(r.source),
+                source: m.first(r.source)?,
                 sequence: r.sequence.is_some(),
                 element: r.element.and_then(|s| m.first(s)),
                 item: r.item.and_then(|s| m.first(s)),
             }),
-            Rule::Expr(r) => self.expression(r, m, text),
+            Rule::Expr(r) => self.expression(r, m, text)?,
             Rule::Narrow {
                 name,
                 ty,
                 range,
                 after,
             } => {
-                let whole = m.one(*range);
-                let range = after.map_or(whole, |a| {
-                    Span::new(m.one(a).end as usize, whole.end as usize)
-                });
+                let whole = m.first(*range)?;
+                let range = match after {
+                    Some(after) => Span::new(m.first(*after)?.end as usize, whole.end as usize),
+                    None => whole,
+                };
                 self.drafts.narrows.push(Narrow {
-                    name: slice(text, m.one(*name)).to_owned(),
-                    ty: m.one(*ty),
+                    name: slice(text, m.first(*name)?).to_owned(),
+                    ty: m.first(*ty)?,
                     range,
                 });
             }
             Rule::TypeParam { name, ty, range } => self.drafts.type_params.push(TypeParam {
-                name: slice(text, m.one(*name)).to_owned(),
-                bound: m.one(*ty),
-                range: m.one(*range),
+                name: slice(text, m.first(*name)?).to_owned(),
+                bound: m.first(*ty)?,
+                range: m.first(*range)?,
             }),
         }
+        Some(())
     }
 
     /// The code in the strings that the pack marks. A string with an escape, or code that does not
@@ -318,8 +338,8 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn scoped(&mut self, rule: &ScopedRule, m: &Match) {
-        let name = m.one(rule.name);
+    fn scoped(&mut self, rule: &ScopedRule, m: &Match) -> Option<()> {
+        let name = m.first(rule.name)?;
         let scope = rule.scope.and_then(|s| m.first(s));
         if let (Some(whole), Some(head)) = (rule.whole.and_then(|w| m.first(w)), scope) {
             self.drafts
@@ -328,6 +348,7 @@ impl<'a> Collector<'a> {
         }
         let own = rule.own;
         self.offer_ns(name, RefKind::Scoped { scope, own }, rule.namespace);
+        Some(())
     }
 
     /// The imports of a tree of paths. Every name of a path is a segment, and the last one is the
@@ -398,12 +419,10 @@ impl<'a> Collector<'a> {
     }
 
     /// Every name of a target is a variable.
-    fn binds(&mut self, rule: &BindsRule, m: &Match, text: &str) {
-        let Some(targets) = &self.pack.targets else {
-            return;
-        };
+    fn binds(&mut self, rule: &BindsRule, m: &Match, text: &str) -> Option<()> {
+        let targets = self.pack.targets.as_ref()?;
         let names = self.tree.leaves(
-            m.one(rule.target),
+            m.first(rule.target)?,
             &targets.containers,
             &targets.leaves,
             &targets.skip,
@@ -434,23 +453,25 @@ impl<'a> Collector<'a> {
                 namespace: None,
             });
         }
+        Some(())
     }
 
-    fn member(&mut self, rule: &MemberRule, m: &Match) {
+    fn member(&mut self, rule: &MemberRule, m: &Match) -> Option<()> {
         match rule {
-            MemberRule::Bare { name } => self.offer(m.one(*name), RefKind::Member),
+            MemberRule::Bare { name } => self.offer(m.first(*name)?, RefKind::Member),
             MemberRule::Qualified {
                 name,
                 object,
                 whole,
             } => {
                 let kind = RefKind::Qualified {
-                    object: m.one(*object),
-                    whole: m.one(*whole),
+                    object: m.first(*object)?,
+                    whole: m.first(*whole)?,
                 };
-                self.offer(m.one(*name), kind);
+                self.offer(m.first(*name)?, kind);
             }
         }
+        Some(())
     }
 
     fn offer(&mut self, span: Span, kind: RefKind) {
@@ -473,7 +494,7 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn expression(&mut self, rule: &ExprRule, m: &Match, _text: &str) {
+    fn expression(&mut self, rule: &ExprRule, m: &Match, _text: &str) -> Option<()> {
         let args = |slot: &Option<crate::syntax::Slot>| -> Vec<Span> {
             slot.iter().flat_map(|s| m.all(*s)).collect()
         };
@@ -489,18 +510,38 @@ impl<'a> Collector<'a> {
             } => (
                 *whole,
                 Expr::Attr {
-                    head: m.one(*head),
-                    member: m.one(*member),
+                    head: m.first(*head)?,
+                    member: m.first(*member)?,
                 },
             ),
-            ExprRule::Call { whole, head } => (*whole, Expr::Call { head: m.one(*head) }),
-            ExprRule::Await { whole, head } => (*whole, Expr::Await { head: m.one(*head) }),
-            ExprRule::Wrap { whole, head } => (*whole, Expr::Wrap { head: m.one(*head) }),
-            ExprRule::Slice { whole, head } => (*whole, Expr::Slice { head: m.one(*head) }),
+            ExprRule::Call { whole, head } => (
+                *whole,
+                Expr::Call {
+                    head: m.first(*head)?,
+                },
+            ),
+            ExprRule::Await { whole, head } => (
+                *whole,
+                Expr::Await {
+                    head: m.first(*head)?,
+                },
+            ),
+            ExprRule::Wrap { whole, head } => (
+                *whole,
+                Expr::Wrap {
+                    head: m.first(*head)?,
+                },
+            ),
+            ExprRule::Slice { whole, head } => (
+                *whole,
+                Expr::Slice {
+                    head: m.first(*head)?,
+                },
+            ),
             ExprRule::Element { whole, head, key } => (
                 *whole,
                 Expr::Element {
-                    head: m.one(*head),
+                    head: m.first(*head)?,
                     key: *key,
                 },
             ),
@@ -511,15 +552,25 @@ impl<'a> Collector<'a> {
             } => (
                 *whole,
                 Expr::Index {
-                    head: m.one(*head),
+                    head: m.first(*head)?,
                     args: args(a),
                 },
             ),
             ExprRule::Union { whole, args: a } => (*whole, Expr::Union(args(a))),
             ExprRule::Tuple { whole, args: a } => (*whole, Expr::Tuple(args(a))),
-            ExprRule::Str { whole, text: t } => (*whole, Expr::Str { content: m.one(*t) }),
+            ExprRule::Str { whole, text: t } => (
+                *whole,
+                Expr::Str {
+                    content: m.first(*t)?,
+                },
+            ),
             ExprRule::None { whole } => (*whole, Expr::None),
-            ExprRule::Cast { whole, head } => (*whole, Expr::Cast { ty: m.one(*head) }),
+            ExprRule::Cast { whole, head } => (
+                *whole,
+                Expr::Cast {
+                    ty: m.first(*head)?,
+                },
+            ),
             ExprRule::Container {
                 whole,
                 class,
@@ -531,21 +582,23 @@ impl<'a> Collector<'a> {
                     args: args(a),
                 },
             ),
-            ExprRule::Builtin { .. } => return,
+            ExprRule::Builtin { .. } => return None,
         };
         let expr = match builtin {
             Some(name) => Expr::Builtin {
-                name: m.one(name),
+                name: m.first(name)?,
                 value: Box::new(expr),
             },
             None => expr,
         };
-        match self.drafts.exprs.get_mut(&m.one(whole)) {
+        let at = m.first(whole)?;
+        match self.drafts.exprs.get_mut(&at) {
             Some(old) => absorb(old, expr),
             None => {
-                self.drafts.exprs.insert(m.one(whole), expr);
+                self.drafts.exprs.insert(at, expr);
             }
         }
+        Some(())
     }
 
     fn finish(mut self, text: &str) -> Drafts {
@@ -613,15 +666,19 @@ fn range(rule: &RangeRule, m: &Match) -> VisibleRange {
     }
 }
 
-fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
+fn definition(rule: &DefinitionRule, m: &Match) -> Option<DefDraft> {
     let first = |slot: Option<crate::syntax::Slot>| slot.and_then(|s| m.first(s));
-    DefDraft {
+    let owner = match rule.owner {
+        Some(slot) => Some(m.first(slot)?),
+        None => None,
+    };
+    Some(DefDraft {
         kind: rule.kind,
-        name_span: m.one(rule.name),
-        extent: m.one(rule.whole),
+        name_span: m.first(rule.name)?,
+        extent: m.first(rule.whole)?,
         body: first(rule.body),
         visible: first(rule.visible),
-        owner: rule.owner.map(|slot| m.one(slot)),
+        owner,
         member_of: first(rule.member_of),
         also_reference: rule.also_reference,
         redeclares: rule.redeclares,
@@ -646,5 +703,5 @@ fn definition(rule: &DefinitionRule, m: &Match) -> DefDraft {
         },
         range: range(&rule.range, m),
         namespace: rule.namespace,
-    }
+    })
 }

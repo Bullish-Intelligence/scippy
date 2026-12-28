@@ -81,14 +81,9 @@ fn unfit(package: &Package, descriptors: &[Descriptor]) -> Option<&'static str> 
     if descriptors.is_empty() {
         return Some("a global symbol needs at least one descriptor");
     }
-    for field in [&package.manager, &package.name, &package.version] {
-        if field == "." {
-            return Some("a lone dot in the package reads as an empty field");
-        }
-        // A space in a field is written twice, and one space ends the field before it.
-        if field.starts_with(' ') {
-            return Some("a field of the package starts with a space");
-        }
+    let fields = [&package.manager, &package.name, &package.version];
+    if let Some(reason) = fields.into_iter().find_map(|f| unfit_field(f)) {
+        return Some(reason);
     }
     for descriptor in descriptors {
         let (name, _, disambiguator) = descriptor.parts();
@@ -100,6 +95,17 @@ fn unfit(package: &Package, descriptors: &[Descriptor]) -> Option<&'static str> 
         }
     }
     None
+}
+
+/// Why a text cannot be a field of the package of a symbol, or `None` when it can.
+pub fn unfit_field(field: &str) -> Option<&'static str> {
+    if field == "." {
+        return Some("a lone dot in the package reads as an empty field");
+    }
+    // A space in a field is written twice, and one space ends the field before it.
+    field
+        .starts_with(' ')
+        .then_some("a field of the package starts with a space")
 }
 
 /// A valid SCIP symbol string. Only [`SymbolId::local`], [`SymbolId::global`], [`SymbolId::parse`],

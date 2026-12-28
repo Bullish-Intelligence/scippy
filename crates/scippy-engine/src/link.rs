@@ -1,6 +1,6 @@
 //! Linked facts: every reference of every file has exactly one outcome.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use scippy_model::{DeclKind, InputLoss, LossReason, ReferenceKind, Role};
 
@@ -278,16 +278,18 @@ impl<'a> LinkedFacts<'a> {
 
     /// The extents of the nameless function scopes of a file, such as a lambda: a scope that runs
     /// later than the code around it and that no declaration owns. Its names are not visible
-    /// outside it.
+    /// outside it. A block whose type a syntax error took is one too.
     pub fn nameless_scopes(&self, id: FileId) -> Vec<Span> {
         let facts = self.file(id).facts();
-        facts
+        let lambdas = facts
             .scopes
             .0
             .iter()
             .filter(|s| s.deferred && !facts.index.by_extent.contains_key(&s.span))
-            .map(|s| s.span)
-            .collect()
+            .map(|s| s.span);
+        // A set: two patterns can find one block.
+        let all: BTreeSet<Span> = lambdas.chain(facts.nameless.iter().copied()).collect();
+        all.into_iter().collect()
     }
 
     /// The blocks that hold declarations and are no declaration of a container themselves, with a

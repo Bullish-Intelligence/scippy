@@ -70,6 +70,8 @@ pub struct Drafts {
     pub public: Vec<Span>,
     /// The name that the file gives its unit.
     pub unit_name: Option<Span>,
+    /// The blocks that add to a type which the file does not write.
+    pub nameless: Vec<Span>,
 }
 
 pub struct ScopeDraft {
@@ -241,6 +243,7 @@ fn assemble_parts(
         deferred: disjoint(&drafts.deferred),
         exports: export_list(text, &drafts.exports),
         extensions: drafts.extensions,
+        nameless: drafts.nameless,
         imported_paths,
         unit_name: drafts.unit_name.map(|s| (s, slice(text, s).to_owned())),
         syntax_error: tree.is_some_and(Tree::has_error),

@@ -446,6 +446,8 @@ pub struct FileFacts {
     /// The names that the module lists as its exports, when it lists them in full.
     pub(crate) exports: Option<Vec<String>>,
     pub(crate) extensions: Vec<Extension>,
+    /// The blocks whose type the file does not write, see `LinkedFacts::nameless_scopes`.
+    pub(crate) nameless: Vec<Span>,
     /// The name that the file gives its unit.
     pub(crate) unit_name: Option<(Span, String)>,
     pub(crate) syntax_error: bool,

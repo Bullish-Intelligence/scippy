@@ -11,6 +11,11 @@ Symbols of Rust code change once with this release. Make each index again. In an
 
 - Rust: the names in an inherent `impl` whose type arguments are just its own parameters or `'_` stand under the type without them: `Stack#push()` for `impl<T> Stack<T>`, and not `` `Stack<T>`#push() ``. Other `impl` blocks, such as `impl Stack<u8>` and `impl<T> Drop for Stack<T>`, keep their names.
 
+### Fixed
+
+- A file with a syntax error no longer stops a run with `invalid symbol`. The parser can go on with a name that it made up and that has no text: such a name is no declaration and no reference. The names in an `impl` block whose type is made up so are local to their file. The file is reported as before.
+- A name or a version in a manifest that no symbol can hold, such as one that starts with a space, no longer stops a run. The run reports it and goes on without it.
+
 ## [0.9.0] - 2026-12-27
 
 ### Changed

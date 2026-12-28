@@ -179,7 +179,10 @@ impl Tree {
         let mut open = vec![node];
         while let Some(node) = open.pop() {
             if leaf.iter().any(|l| l == node.kind()) {
-                found.push(span_of(node));
+                // As in a match: a node with no width is no name.
+                if node.start_byte() < node.end_byte() {
+                    found.push(span_of(node));
+                }
             } else if containers.iter().any(|c| c == node.kind()) {
                 for i in 0..node.child_count() {
                     let skipped = node
@@ -475,6 +478,8 @@ impl Query {
             let captures: Vec<(Slot, Span)> = found
                 .captures()
                 .iter()
+                // The root of an empty file has no width, and the parser did not make it up.
+                .filter(|c| c.node == root || c.node.start_byte() < c.node.end_byte())
                 .map(|c| {
                     // The root node starts after the blank lines at the top of the text. What a
                     // query says about the root holds for the whole text.
@@ -506,6 +511,10 @@ impl Query {
 }
 
 /// One match of a pattern: its captures in the order of the tree.
+///
+/// After a syntax error, the parser can go on with a node that it made up: the node has no width,
+/// and no name or other part of the code can be read from it. A match holds no capture of such a
+/// node, so no caller gets an empty text.
 pub struct Match {
     pub pattern: usize,
     captures: Vec<(Slot, Span)>,
@@ -520,14 +529,10 @@ impl Match {
             .map(|c| c.1)
     }
 
+    /// The first span that `slot` captured. It is `None` for a capture that the pattern does not
+    /// hold, and for a part that the file does not write.
     pub fn first(&self, slot: Slot) -> Option<Span> {
         self.all(slot).next()
-    }
-
-    /// The span of a capture that the pack proved is present in every match of the pattern.
-    pub fn one(&self, slot: Slot) -> Span {
-        self.first(slot)
-            .expect("the pack load proved that this capture is present")
     }
 }
 

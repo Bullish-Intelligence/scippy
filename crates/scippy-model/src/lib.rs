@@ -32,4 +32,4 @@ pub use records::{
     OutlineRecord, PathProbe,
 };
 pub use span::{LineIndex, Range};
-pub use symbol::{Descriptor, SymbolError, SymbolId, SymbolKind};
+pub use symbol::{Descriptor, SymbolError, SymbolId, SymbolKind, unfit_field};

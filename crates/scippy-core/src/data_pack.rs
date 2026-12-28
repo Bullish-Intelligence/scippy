@@ -10,7 +10,7 @@ use std::sync::Arc;
 use scippy_engine::{Claim, Listing, ModuleNames, Outside, Pack, Prefixes, ProjectName};
 use scippy_model::{
     DeclKind, Descriptor, InputProblem, LossReason, Package, ProjectRelativePath, Scope, Severity,
-    Stage, SymbolKind,
+    Stage, SymbolKind, unfit_field,
 };
 
 use crate::engine::analyze_with_engine;
@@ -91,6 +91,7 @@ impl PreparedPack for DataPack {
                 Some(doc) => {
                     if root {
                         name = self.0.symbols().project_name(&doc);
+                        leave_unfit(&mut name, &m.path, lose);
                     }
                     documents.push((&m.path, doc));
                 }
@@ -128,6 +129,26 @@ impl PreparedPack for DataPack {
 
     fn analyze(&self, input: &PackInput) -> PackOutput {
         analyze_with_engine(&self.0, input)
+    }
+}
+
+/// Take out of the name of the project what no symbol can hold, and report it.
+fn leave_unfit(
+    name: &mut ProjectName,
+    manifest: &ProjectRelativePath,
+    lose: &mut dyn FnMut(InputProblem),
+) {
+    for (what, field) in [("name", &mut name.name), ("version", &mut name.version)] {
+        if let Some(reason) = field.as_deref().and_then(unfit_field) {
+            lose(InputProblem::at(
+                Severity::Warning,
+                Stage::Discover,
+                LossReason::ManifestError,
+                manifest.as_str(),
+                format!("the project gets no {what} from the manifest: {reason}"),
+            ));
+            *field = None;
+        }
     }
 }
 
