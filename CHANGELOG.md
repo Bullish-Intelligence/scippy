@@ -19,6 +19,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Notes: a tag value of the front matter without brackets, such as `tags: a, b`, gives each tag, and not one tag with the comma in its name. A tag holds no white space, so `a b` is two tags too.
+- Notes: a comment in the front matter is no part of a tag, an alias or an id. `#tag` where a list item starts, such as `[#a, #b]`, is still a tag. An id with a comment behind it changes to the id alone: annotations of the old id can become `orphaned`.
+- Notes: a comma inside quotes no longer splits an alias in brackets.
+- Notes: a tag of the front matter has the place of its own item, and no longer the first place where its text stands.
+- Notes: the front matter of a note that starts with a byte order mark is read.
 - `metalayer check` no longer reports a stale index directly after a run for a manifest that cannot be read.
 
 ## [0.10.0] - 2026-12-28

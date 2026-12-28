@@ -47,6 +47,10 @@ The path of a `.py` or `.rs` file in the text or in inline code is a reference t
 the folder of the note, and then from each folder above it up to the project root. A path that names no
 file or no declaration of the project is only text, and the result does not list it.
 
+The front matter is read line by line, not as full YAML. `tags` can be a list or a plain value, and commas
+and white space separate its tags. `aliases` without brackets is one alias, also with a comma. A `#` at the
+start of a value or after white space starts a comment, but `#tag` where a list item starts is a tag.
+
 A tag in the text, such as `#area/sub`, is the same tag as one in the front matter, and the case of a tag does
 not count. Reference links (`[text][label]`) work, and `%20` and the like are decoded in a path. A link to a
 file or a folder that exists and that no pack indexes, such as an image, has the state `unindexed`, not

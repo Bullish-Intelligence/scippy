@@ -5,6 +5,7 @@
 mod reference;
 mod settings;
 mod tags;
+mod values;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -165,34 +166,15 @@ fn span_of_line(starts: &[u32], text: &str, line: usize) -> (u32, u32) {
 }
 
 #[derive(Default)]
-struct Front {
+struct Front<'t> {
     id: Option<String>,
     aliases: Vec<String>,
-    tags: Vec<String>,
+    /// Each tag with its place in the note, as a byte offset.
+    tags: Vec<(usize, &'t str)>,
     end_line: usize,
 }
 
-fn unquote(text: &str) -> String {
-    let t = text.trim();
-    t.trim_matches(|c| c == '"' || c == '\'').to_owned()
-}
-
-fn parse_list(text: &str) -> Vec<String> {
-    let t = text.trim();
-    if t.starts_with('[') && t.ends_with(']') {
-        t[1..t.len() - 1]
-            .split(',')
-            .map(unquote)
-            .filter(|s| !s.is_empty())
-            .collect()
-    } else if !t.is_empty() {
-        vec![unquote(t)]
-    } else {
-        Vec::new()
-    }
-}
-
-impl Front {
+impl Front<'_> {
     /// The first line of the text below the front matter, from 0.
     fn body_line(&self) -> usize {
         if self.end_line == 0 {
@@ -205,9 +187,12 @@ impl Front {
 
 /// Read the front matter: the block between two lines `---` at the start of the text. `id_keys`
 /// are the keys that can hold the id, the strongest first.
-fn front_matter(text: &str, id_keys: &[String]) -> Front {
+fn front_matter<'t>(text: &'t str, id_keys: &[String]) -> Front<'t> {
     let lines: Vec<&str> = text.lines().collect();
-    if lines.first().map(|l| l.trim()) != Some("---") {
+    let first = lines
+        .first()
+        .map(|l| l.trim_start_matches('\u{feff}').trim());
+    if first != Some("---") {
         return Front::default();
     }
     let Some(end) = lines.iter().skip(1).position(|l| l.trim() == "---") else {
@@ -219,13 +204,14 @@ fn front_matter(text: &str, id_keys: &[String]) -> Front {
     };
     let mut ids: Vec<Option<String>> = vec![None; id_keys.len()];
     let mut offer = |key: &str, value: &str| {
-        let value = unquote(value);
+        let value = values::scalar(value);
         if let Some(n) = id_keys.iter().position(|k| k == key)
             && !value.is_empty()
         {
-            ids[n].get_or_insert(value);
+            ids[n].get_or_insert_with(|| value.to_owned());
         }
     };
+    let mut tags = Vec::new();
     // The key of the last line and the keys that hold it, from the outermost, with their indents.
     let mut open: Vec<(usize, &str)> = Vec::new();
     for line in &lines[1..=end] {
@@ -235,8 +221,10 @@ fn front_matter(text: &str, id_keys: &[String]) -> Front {
         }
         if let Some(item) = trimmed.strip_prefix("- ") {
             match open.last() {
-                Some((_, "aliases" | "alias")) => front.aliases.push(unquote(item)),
-                Some((_, "tags" | "tag")) => front.tags.push(unquote(item)),
+                Some((_, "aliases" | "alias")) => {
+                    front.aliases.push(values::scalar(item).to_owned());
+                }
+                Some((_, "tags" | "tag")) => tags.push(values::scalar(item)),
                 _ => {}
             }
             continue;
@@ -244,18 +232,21 @@ fn front_matter(text: &str, id_keys: &[String]) -> Front {
         let Some((key, value)) = trimmed.split_once(':') else {
             continue;
         };
-        let (key, value) = (key.trim(), value.trim());
+        let (key, value) = (key.trim(), values::uncommented(value));
         let indent = line.len() - line.trim_start().len();
         open.retain(|(i, _)| *i < indent);
         open.push((indent, key));
         let path = open.iter().map(|(_, k)| *k).collect::<Vec<_>>().join(".");
         match key {
-            "aliases" | "alias" => front.aliases.extend(parse_list(value)),
-            "tags" | "tag" => front.tags.extend(parse_list(value)),
+            "aliases" | "alias" => {
+                let aliases = values::list(value).into_iter().map(str::to_owned);
+                front.aliases.extend(aliases);
+            }
+            "tags" | "tag" => tags.extend(values::list(value)),
             _ => match value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
                 // A block on one line: `zettel: { id: "x" }`.
-                Some(block) => block
-                    .split(',')
+                Some(block) => values::split(block)
+                    .into_iter()
                     .filter_map(|part| part.split_once(':'))
                     .for_each(|(k, v)| offer(&format!("{path}.{}", k.trim()), v)),
                 None => offer(&path, value),
@@ -264,11 +255,15 @@ fn front_matter(text: &str, id_keys: &[String]) -> Front {
     }
     front.id = ids.into_iter().flatten().next();
     front.aliases.retain(|a| !a.is_empty());
-    // `#tag` and `tag` are one tag, as in the text.
-    for tag in &mut front.tags {
-        *tag = tag.trim_start_matches('#').to_owned();
-    }
-    front.tags.retain(|t| !t.is_empty());
+    // A tag holds no comma and no white space, so `a, b` and `a b` are two tags. `#tag` and `tag`
+    // are one tag, as in the text.
+    front.tags = tags
+        .iter()
+        .flat_map(|item| item.split(|c: char| c == ',' || c.is_whitespace()))
+        .map(|tag| tag.trim_matches(['"', '\'']).trim_start_matches('#'))
+        .filter(|tag| !tag.is_empty())
+        .map(|tag| (tag.as_ptr().addr() - text.as_ptr().addr(), tag))
+        .collect();
     front
 }
 
@@ -845,10 +840,7 @@ fn analyze_notes(input: &PackInput, id_keys: &[String]) -> PackOutput {
         // the front matter or in the text. Its case does not count, as for an alias. Its symbol and
         // its name are in lower case, so they do not depend on which note comes first. A span is
         // of the text as written, which can have another length.
-        let front_tags = front.tags.iter().map(|tag| {
-            let at = text[..body].find(tag.as_str());
-            (tag.as_str(), at)
-        });
+        let front_tags = front.tags.iter().map(|(at, tag)| (*tag, Some(*at)));
         let inline = tags::inline_tags(text, &code, &markup, &links);
         let inline = inline.iter().map(|(tag, at)| (*tag, Some(*at)));
         let mut references = Vec::new();
@@ -932,7 +924,100 @@ mod tests {
         );
         assert_eq!(front.id.as_deref(), Some("a"));
         assert_eq!(front.aliases, ["Foo", "Bar"]);
-        assert_eq!(front.tags, ["s", "t"]);
+        assert_eq!(names(&front), ["s", "t"]);
+    }
+
+    fn read(front: &str) -> (Vec<String>, Vec<String>) {
+        let text = format!("---\n{front}---\n");
+        let front = front_matter(&text, &[]);
+        let tags = names(&front).into_iter().map(str::to_owned).collect();
+        (tags, front.aliases)
+    }
+
+    fn names<'t>(front: &Front<'t>) -> Vec<&'t str> {
+        front.tags.iter().map(|(_, tag)| *tag).collect()
+    }
+
+    #[test]
+    fn a_tag_value_splits_at_commas_and_white_space() {
+        let tags = |front: &str| read(front).0;
+        assert_eq!(tags("tags: Foo, Bar\n"), ["Foo", "Bar"]);
+        assert_eq!(tags("tags: a b,c\n"), ["a", "b", "c"]);
+        assert_eq!(tags("tags: \"a, b\"\n"), ["a", "b"]);
+        assert_eq!(tags("tags: ['a', \"#b\"]\n"), ["a", "b"]);
+        assert_eq!(tags("tags:\n- a, b\n- a\n"), ["a", "b", "a"]);
+        assert_eq!(tags("loci:\n  tags: [s, t]\n"), ["s", "t"]);
+    }
+
+    #[test]
+    fn an_alias_without_brackets_is_one_alias() {
+        let aliases = |front: &str| read(front).1;
+        assert_eq!(aliases("aliases: Smith, John\n"), ["Smith, John"]);
+        assert_eq!(aliases("aliases: [\"Foo, Bar\", B]\n"), ["Foo, Bar", "B"]);
+        assert_eq!(
+            aliases("aliases: [it's, 'a, b', 'it''s, x', '90s, c]\n"),
+            ["it's", "a, b", "it''s, x", "'90s", "c"]
+        );
+        assert_eq!(aliases("aliases: [WIP] plan\n"), ["[WIP] plan"]);
+        assert_eq!(
+            aliases("aliases: [\u{c9}t\u{e9}, \u{3a3}]\n"),
+            ["\u{c9}t\u{e9}", "\u{3a3}"]
+        );
+    }
+
+    #[test]
+    fn a_comment_of_the_front_matter_is_no_part_of_a_value() {
+        assert_eq!(read("tags: [A] # c, d\n"), (vec!["A".into()], vec![]));
+        assert_eq!(read("tags: [A] #c\n").0, ["A"]);
+        assert_eq!(read("tags: a # c\n").0, ["a"]);
+        assert_eq!(read("tags: # c\n- a # c\n").0, ["a"]);
+        assert_eq!(read("tags:\n- # c\n").0, [""; 0]);
+        assert_eq!(read("aliases: [A, B] # c\n").1, ["A", "B"]);
+        assert_eq!(read("aliases: C# and F#\n").1, ["C# and F#"]);
+        assert_eq!(read("aliases: \"x # y\" # c\n").1, ["x # y"]);
+        assert_eq!(read("aliases:\n- A # c\n").1, ["A"]);
+        // Obsidian users write these, and they are no comments.
+        assert_eq!(read("tags: [#a, #b]\n").0, ["a", "b"]);
+        assert_eq!(read("tags: #a\n").0, ["a"]);
+        assert_eq!(read("tags:\n- #a\n").0, ["a"]);
+        assert_eq!(id(&["id"], "id: x # c\n").as_deref(), Some("x"));
+        assert_eq!(id(&["id"], "id: a#b\n").as_deref(), Some("a#b"));
+        assert_eq!(id(&["id"], "id: \"#1\" # c\n").as_deref(), Some("#1"));
+        assert_eq!(id(&["id"], "id: # c\n"), None);
+        assert_eq!(
+            id(&["a.id"], "a: { id: \"x # y\" } # c\n").as_deref(),
+            Some("x # y")
+        );
+    }
+
+    #[test]
+    fn an_empty_list_and_an_open_bracket_are_read() {
+        assert_eq!(read("tags: []\naliases: [ ]\n"), (vec![], vec![]));
+        assert_eq!(read("tags: [a, b\naliases: [\"c\n").0, ["a", "b"]);
+        assert_eq!(read("aliases: [\"c\n").1, ["\"c"]);
+        assert_eq!(read("tags: [\n").0, [""; 0]);
+    }
+
+    #[test]
+    fn a_front_matter_tag_has_the_place_of_its_item() {
+        let note = "\u{feff}---\r\ntags: [ags, Tag, a/b, A, b, #b]\r\n# \u{e9}\r\nloci:\r\n  tag: \u{e9}t\u{e9} # c\r\n---\r\n";
+        let front = front_matter(note, &[]);
+        let after = |mark: &str, tag| (note.find(mark).unwrap() + mark.len(), tag);
+        assert_eq!(
+            front.tags,
+            [
+                after("[", "ags"),
+                after("ags, ", "Tag"),
+                after("Tag, ", "a/b"),
+                after("a/b, ", "A"),
+                after("A, ", "b"),
+                after("b, #", "b"),
+                after("tag: ", "\u{e9}t\u{e9}"),
+            ]
+        );
+        let (_, uses) = tag_uses(&[note]);
+        assert_eq!(uses.len(), 7);
+        assert!(uses.iter().all(|(w, n)| w.to_lowercase() == *n));
     }
 
     /// The names of the tags of these notes, and each use of one: its text and its name.
