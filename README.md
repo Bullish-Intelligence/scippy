@@ -64,8 +64,9 @@ ignored file only by its name, in another folder, is `missing`.
 changed, disappeared or is new, also the settings, the ignore files and the manifests. It walks the
 project to find the new files, so a new note that a `[[name]]` link reaches from another folder
 makes the index stale. Some changes it does not see: a file that the run skipped and that is fixed
-or removed, a new symbolic link, a new folder that cannot be read, and, for a link to a file that no
-pack indexes, a file that appears elsewhere or becomes a folder.
+or removed, a new symbolic link, a file that is replaced by a link to the same content, a new folder
+that cannot be read, and, for a link to a file that no pack indexes, a file that appears elsewhere or
+becomes a folder.
 
 An annotation follows a note by the id in its front matter, or else by its path. The id is the key
 `id` in a block `loci`, or else the key `id`. `scippy.toml` can name other keys, the strongest
