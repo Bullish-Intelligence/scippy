@@ -1,7 +1,8 @@
 //! Matches to drafts: run the queries of a pack on a tree and report what each match says.
 //!
 //! The extractor reads rules and spans. It holds no language knowledge, and it never fails: the
-//! load of the pack proved that each rule finds its captures in every match.
+//! load of the pack proved that each pattern has the captures of its rule, and a match that lacks
+//! one after a syntax error states nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
