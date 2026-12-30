@@ -84,6 +84,8 @@ pub(crate) struct Tree {
     wide: OnceCell<Vec<(Wide, Block)>>,
     /// The words of the code that a macro can change.
     reached: OnceCell<HashSet<String>>,
+    /// The names that the project declares, and those of its methods.
+    declared: OnceCell<(HashSet<String>, HashSet<String>)>,
     /// Whether a file writes the name of an interface, as far as the run asked.
     named: RefCell<HashMap<(FileId, DefId), bool>>,
 }
@@ -233,6 +235,11 @@ impl Resolver<'_> {
             RefKind::Plain => self.name_at(file, name, at, r.namespace),
             RefKind::Scoped { scope } => self.scoped(file, name, at, *scope, r.namespace),
             RefKind::Qualified { object, .. } => {
+                // Without a declaration of the name in the project, the type of the value costs
+                // time and says nothing. Only a method can be called.
+                if !self.can_be_part(name, r.namespace) {
+                    return Answer::unresolved(Reason::MemberNotFound);
+                }
                 let object = self.ty_of_expr(file, *object);
                 return self.member_of(file, &object, r.span);
             }
@@ -871,6 +878,25 @@ impl Resolver<'_> {
         *named
             .entry((file, id))
             .or_insert_with(|| self.file(file).text().contains(&self.def(id).name))
+    }
+
+    /// The project declares something that `value.name` can stand for in the namespace.
+    fn can_be_part(&self, name: &str, namespace: u8) -> bool {
+        let (all, methods) = self.tree().declared.get_or_init(|| {
+            let (mut all, mut methods) = (HashSet::new(), HashSet::new());
+            for file in self.inventory().ids() {
+                let facts = self.facts(file);
+                for def in facts.def_ids().map(|local| facts.def(local)) {
+                    all.insert(def.name.clone());
+                    if def.written().is_some_and(|w| w.takes.is_some()) {
+                        methods.insert(def.name.clone());
+                    }
+                }
+            }
+            (all, methods)
+        });
+        let names = if namespace == VALUES { methods } else { all };
+        names.contains(name)
     }
 
     pub(crate) fn wide_blocks(&self, kind: &Wide) -> impl Iterator<Item = &Block> {

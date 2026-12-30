@@ -910,3 +910,21 @@ fn an_implementation_for_every_type_gives_the_method_of_a_supertrait() {
         ],
     );
 }
+
+#[test]
+fn a_macro_can_give_a_name_another_meaning() {
+    let index = single(
+        "pub struct A;\nimpl A {\n    fn go(&self) {}\n}\npub struct B;\nimpl B {\n    fn go(&self) {}\n}\nfn guard(y: A, o: Option<B>) {\n    matches!(o, Some(y) if y.go(/*bound*/));\n    y.go(/*outer*/);\n}\nfn item(a: A) {\n    declare!(A);\n    let v: A = a;\n    v.go(/*declared*/);\n}\nfn mutable(x: A) {\n    x.go(/*first*/);\n    bind!(mut x = 1);\n    x.go(/*then*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("y.<<go>>(/*bound*/)", "none"),
+            ("y.<<go>>(/*outer*/)", "src/lib.rs:3"),
+            ("v.<<go>>(/*declared*/)", "none"),
+            ("x.<<go>>(/*first*/)", "src/lib.rs:3"),
+            ("x.<<go>>(/*then*/)", "none"),
+        ],
+    );
+}

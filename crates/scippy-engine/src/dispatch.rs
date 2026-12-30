@@ -411,6 +411,28 @@ impl Resolver<'_> {
             .any(|s| self.words_in(file, *s).any(|w| w == name))
     }
 
+    /// A macro can declare another type under the name that stands at `span` for the
+    /// declaration: it takes the name in a scope around `span` that does not bind the name itself.
+    pub(crate) fn a_macro_declares(&self, file: FileId, span: Span, id: DefId) -> bool {
+        let name = &self.def(id).name;
+        if self.file(file).slice(span) != name.as_str() {
+            return false;
+        }
+        let facts = self.facts(file);
+        let mut around = facts.scope_chain(facts.scopes.span_at(span.start));
+        around.any(|scope| {
+            let mut own = facts.defs_named(name).iter();
+            if own.any(|d| facts.def(*d).scope == scope) {
+                return false;
+            }
+            facts
+                .macro_reach
+                .iter()
+                .filter(|s| facts.scopes.span_at(s.start) == scope)
+                .any(|s| self.words_in(file, *s).any(|w| w == name))
+        })
+    }
+
     /// The words of the code at `span`.
     pub(crate) fn words_in(&self, file: FileId, span: Span) -> impl Iterator<Item = &str> {
         let text = self.file(file).slice(span);

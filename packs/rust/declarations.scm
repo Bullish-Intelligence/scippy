@@ -92,30 +92,41 @@
 ; Names that the text of a macro call binds: closures, `let`, and `for`. The text is a list of
 ; tokens. A `|` after an opening bracket or a comma opens the parameters of a closure.
 ((token_tree
-    ["(" "[" "{" "," "=" "=>" "move"] @_before . "|" @_open .
+    "|" @_open .
     (identifier) @name @definition.parameter @visible.after . ["|" "," ":"] @_after) @visible.until
   (#match? @name "^[a-z_]")
-  (#adjacent? @_before @_open) (#adjacent? @_open @name) (#adjacent? @name @_after))
+  (#follows-adjacent? @_open "(" "[" "{" "," "=" "=>" "move") (#adjacent? @_open @name) (#adjacent? @name @_after))
 ((token_tree
-    ["(" "[" "{" "," "=" "=>" "move"] @_before . "|" @_open . ["&" (mutable_specifier)] @_mark .
+    "|" @_open . ["&" (mutable_specifier)] @_mark .
     (identifier) @name @definition.parameter @visible.after . ["|" "," ":"] @_after) @visible.until
   (#match? @name "^[a-z_]")
-  (#adjacent? @_before @_open) (#adjacent? @_open @_mark)
+  (#follows-adjacent? @_open "(" "[" "{" "," "=" "=>" "move") (#adjacent? @_open @_mark)
   (#adjacent? @_mark @name) (#adjacent? @name @_after))
 ((token_tree
-    ["(" "[" "{" "," "=" "=>" "move"] @_before . "|" @_open . (identifier) @_first . "," @_comma .
+    "|" @_open . (identifier) @_first . "," @_comma .
     (identifier) @name @definition.parameter @visible.after . ["|" ":"] @_after) @visible.until
   (#match? @name "^[a-z_]")
-  (#adjacent? @_before @_open) (#adjacent? @_open @_first) (#adjacent? @_first @_comma)
+  (#follows-adjacent? @_open "(" "[" "{" "," "=" "=>" "move") (#adjacent? @_open @_first) (#adjacent? @_first @_comma)
   (#adjacent? @_comma @name) (#adjacent? @name @_after))
 ((token_tree
-    ["(" "[" "{" "," "=" "=>" "move"] @_before . "|" @_open .
+    "|" @_open .
     (token_tree (identifier) @name @definition.parameter) @visible.after . ["|" "," ":"] @_after) @visible.until
   (#match? @name "^[a-z_]")
-  (#adjacent? @_before @_open) (#adjacent? @_open @visible.after) (#adjacent? @visible.after @_after))
+  (#follows-adjacent? @_open "(" "[" "{" "," "=" "=>" "move") (#adjacent? @_open @visible.after) (#adjacent? @visible.after @_after))
 (token_tree "let" . (mutable_specifier)? . (identifier) @name @definition.variable
   ";" @visible.after) @visible.until
 (token_tree "for" . (identifier) @name @definition.variable . "in" @visible.after) @visible.until
+
+; A pattern of `matches!` binds its names for the guard. The pattern starts after the first comma.
+((macro_invocation macro: (_) @_macro
+    (token_tree "," (identifier) @name @definition.variable . "if" @visible.after) @visible.until)
+  (#eq? @_macro "matches") (#match? @name "^[a-z_]"))
+((macro_invocation macro: (_) @_macro
+    (token_tree ","
+      [(token_tree (identifier) @name @definition.variable . [")" "]" "}" "," "|" "@"])
+       (token_tree (token_tree (identifier) @name @definition.variable . [")" "]" "}" "," "|" "@"]))]
+      "if" @visible.after) @visible.until)
+  (#eq? @_macro "matches") (#match? @name "^[a-z_]"))
 
 ; The items that code outside their module can use.
 (_ (visibility_modifier)) @public

@@ -82,16 +82,19 @@ its type as written. Type arguments that are just parameters of the block or `'_
   parameter. A method of a trait that returns `Self`, called on the trait.
 - A method that `Deref` adds, or that a macro or a `derive` makes. A trait method on a type that a macro
   of the project can add items to.
-- A value that a macro can bind again, because the macro takes its name as a whole argument. The macros of
-  the standard library that only use a value, and those of logs, do not. The text of `stringify!`.
+- A value or a type that a macro can bind or declare again, because the macro takes its name as a whole
+  argument. The macros of the standard library that only use a value, and those of logs, do not. The text
+  of `stringify!`.
+- A macro that takes a call apart is not seen. With `($a:ident . $m:ident ()) => { other.$m() }`, the call
+  `redirect!(a.go())` still links to the `go` of the type of `a`.
 - A type that two builds declare in different ways, such as two `mod` of one name under opposite `cfg`
   where one takes the type from another crate, and two type aliases of one name.
 - The bounds of an `impl<T: A> B for T` are not checked: such a method competes with those of every type.
 - `value.name` in a macro call, unless it stands at the start of an argument: `a.b.name` there has no link.
 - A wrapper under a name that the pack does not list, such as `PyResult`.
 - Names of macros, and items that a macro makes. The text of `macro_rules!` is not read.
-- Bindings of a pattern inside a macro call, such as `matches!(x, Some(y) if y > 1)`. If a name outside the
-  macro has the same name, the use in the guard links to that one.
+- Bindings of a pattern inside a macro call, such as `matches!(x, Some(y))`, except for the guard of
+  `matches!`: in `matches!(x, Some(y) if y > 1)` the `y` of the guard is the one of the pattern.
 - Attributes, lifetimes, labels, and the names in a format string such as `"{name}"`.
 - The bounds in a `where` clause.
 - `cfg` has no meaning: two versions of one item are one symbol with two places, and two items of different

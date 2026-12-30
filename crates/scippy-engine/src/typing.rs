@@ -233,7 +233,9 @@ impl Resolver<'_> {
                 // Each declaration of a name can stand for another type.
                 let mut out = Ty::new();
                 for &id in entity.sites() {
-                    let one = if self.pack.modules.is_some() && self.has_other_twin(id) {
+                    let one = if self.pack.modules.is_some()
+                        && (self.has_other_twin(id) || self.a_macro_declares(file, span, id))
+                    {
                         unknown()
                     } else {
                         self.project_type(id, args.clone())

@@ -364,6 +364,61 @@ pub struct Query {
     inner: tree_sitter::Query,
     /// The captures of `#adjacent?` of each pattern: only whitespace stands between them.
     adjacent: Vec<Vec<(Slot, Slot)>>,
+    /// The `#follows?` and `#touches-before?` predicates of each pattern.
+    follows: Vec<Vec<Follows>>,
+}
+
+/// `(#follows? @a "(" ",")`: one of these tokens stands before the capture, with no named node
+/// between them. `#follows-adjacent?` asks that the token stands right before it, with only
+/// whitespace between. A pattern can start at the capture then, which is much faster than a
+/// pattern that starts at each of these tokens.
+struct Follows {
+    capture: Slot,
+    tokens: Vec<Box<str>>,
+    adjacent: bool,
+}
+
+fn follows(predicate: &tree_sitter::QueryPredicate) -> Option<Follows> {
+    use tree_sitter::QueryPredicateArg::{Capture, String};
+    let adjacent = match &*predicate.operator {
+        "follows?" => false,
+        "follows-adjacent?" => true,
+        _ => return None,
+    };
+    let [Capture(capture), tokens @ ..] = &*predicate.args else {
+        return None;
+    };
+    let tokens = tokens.iter().map(|token| match token {
+        String(token) => Some(token.clone()),
+        Capture(_) => None,
+    });
+    Some(Follows {
+        capture: Slot(*capture as usize),
+        tokens: tokens.collect::<Option<_>>()?,
+        adjacent,
+    })
+}
+
+impl Follows {
+    fn holds(&self, captures: &[tree_sitter::QueryCapture<'_>], text: &str) -> bool {
+        let mut nodes = captures
+            .iter()
+            .filter(|c| c.index as usize == self.capture.0)
+            .map(|c| c.node);
+        nodes.all(|node| {
+            let listed = |b: tree_sitter::Node<'_>| self.tokens.iter().any(|t| **t == *b.kind());
+            let mut tokens = std::iter::successors(node.prev_sibling(), |b| b.prev_sibling())
+                .filter(|b| !b.is_extra())
+                .take_while(|b| !b.is_named());
+            if self.adjacent {
+                tokens.next().is_some_and(|b| {
+                    listed(b) && text[b.end_byte()..node.start_byte()].trim().is_empty()
+                })
+            } else {
+                tokens.any(listed)
+            }
+        })
+    }
 }
 
 /// The two captures of `(#adjacent? @a @b)`. The anchor of a query does not see the punctuation
@@ -387,18 +442,24 @@ impl Query {
             ))
         })?;
         let mut pairs = Vec::with_capacity(query.pattern_count());
+        let mut before = Vec::new();
         for pattern in 0..query.pattern_count() {
             let mut of_pattern = Vec::new();
+            let mut tokens = Vec::new();
             for predicate in query.general_predicates(pattern) {
-                let pair = adjacent(predicate).ok_or_else(|| {
-                    QueryError(format!(
+                if let Some(pair) = adjacent(predicate) {
+                    of_pattern.push(pair);
+                } else if let Some(follows) = follows(predicate) {
+                    tokens.push(follows);
+                } else {
+                    return Err(QueryError(format!(
                         "pattern {}: unknown predicate or directive #{}",
                         pattern + 1,
                         predicate.operator
-                    ))
-                })?;
-                of_pattern.push(pair);
+                    )));
+                }
             }
+            before.push(tokens);
             pairs.push(of_pattern);
             if let Some((property, _)) = query.property_predicates(pattern).first() {
                 return Err(QueryError(format!(
@@ -411,6 +472,7 @@ impl Query {
         Ok(Self {
             inner: query,
             adjacent: pairs,
+            follows: before,
         })
     }
 
@@ -473,6 +535,10 @@ impl Query {
             // A wildcard must not take a comment, which can stand anywhere, for the node that
             // the pattern means.
             if found.captures().iter().any(|c| c.node.is_extra()) {
+                continue;
+            }
+            let follows = &self.follows[found.pattern_index];
+            if !follows.iter().all(|f| f.holds(found.captures(), text)) {
                 continue;
             }
             let captures: Vec<(Slot, Span)> = found

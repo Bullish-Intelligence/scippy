@@ -58,19 +58,21 @@
   (#set! path.namespace "any"))
 ; A part of a value in a macro: `self.name` and `x.name`, at the start of an argument.
 ((token_tree
-    ["(" "[" "{" "," "&" "!" "==" "!=" "=" "&&" "||" ":" "=>"] @_before .
     [(identifier) (self)] @reference.object . "." @_dot .
     (identifier) @reference.member @reference.qualified . (token_tree "(") @_call)
   (#adjacent? @reference.object @_dot)
   (#adjacent? @_dot @reference.member)
-  (#adjacent? @reference.member @_call))
+  (#adjacent? @reference.member @_call)
+  (#follows? @reference.object
+    "(" "[" "{" "," "&" "!" "==" "!=" "=" "&&" "||" ":" "=>"))
 ((token_tree
-    ["(" "[" "{" "," "&" "!" "==" "!=" "=" "&&" "||" ":" "=>"] @_before .
     [(identifier) (self)] @reference.object . "." @_dot .
     (identifier) @reference.member @reference.qualified . [")" "]" "}" "," ";" "." "?" "==" "!=" "&&" "||" "=>"] @_after)
   (#adjacent? @reference.object @_dot)
   (#adjacent? @_dot @reference.member)
   (#adjacent? @reference.member @_after)
+  (#follows? @reference.object
+    "(" "[" "{" "," "&" "!" "==" "!=" "=" "&&" "||" ":" "=>")
   (#set! reference.namespace "field"))
 ; `name: value` names a field of a literal, and `name = value` a setting of the macro.
 ((token_tree (identifier) @path.scope . (token_tree . "{" (identifier) @path.name . ":" @_colon) @_body)
@@ -107,10 +109,11 @@
 ((token_tree (identifier) @_macro . "!" . (token_tree) @ignore)
   (#eq? @_macro "stringify"))
 
-; A macro can bind a name that it takes as a whole argument. Those of the standard library that
+; A macro can bind or declare a name that it takes as a whole argument. Those of the standard library that
 ; are used with a value do not, and nor do those of a log.
 ((macro_invocation macro: (_) @_macro
-    (token_tree ["(" "[" "{" ","] . (identifier) @macro.reach . [")" "]" "}" ","]))
+    (token_tree ["(" "[" "{" "," ";" (mutable_specifier)] . (identifier) @macro.reach
+      . [")" "]" "}" "," ";" ":" "=" "=>"]))
   (#not-match? @_macro
     "(^|::)((debug_)?assert(_eq|_ne)?|dbg|e?print(ln)?|format(_args)?|matches|panic|todo|unimplemented|unreachable|vec|write(ln)?|trace|debug|info|warn|error)$"))
 
