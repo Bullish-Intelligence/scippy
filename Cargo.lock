@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "scippy"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "protobuf",
  "rusqlite",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "clap",
  "jsonschema",
@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ignore",
  "protobuf",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-engine"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "scippy-model",
  "serde",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-model"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "scip",
  "serde",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-notes"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "regex",
  "scippy-core",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-packs"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "protobuf",
  "scip",
@@ -1042,7 +1042,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-scip"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "protobuf",
  "scip",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "scippy-store"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "rusqlite",
  "scippy-model",

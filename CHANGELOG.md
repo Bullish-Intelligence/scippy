@@ -3,7 +3,9 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.12.0] - 2026-12-29
+
+Notes can have more missing links than before: a path to a declaration or a line that is gone now counts.
 
 ### Changed
 
