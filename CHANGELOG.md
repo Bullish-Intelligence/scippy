@@ -3,15 +3,17 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.13.0] - 2026-12-30
 
-Make each index of Rust code again: it has more links. Also make the index again of each project that has a lane or another second working copy inside it.
+Make each index of Rust code again: it has more links. Make the index of each project again that has a lane or another second working copy inside it.
 
 ### Changed
 
+- A second working copy of a repository inside the project is not indexed: a jj workspace such as a `projectman` lane, and a git worktree. Before, each of its files was in the index twice, and code could link to the copy. Submodules, nested repositories, and a project that is itself such a copy are indexed as before. A note link to a file in such a copy is `unindexed`.
 - Rust: `value.field` and `value.method()` have a link when the code writes the type of `value`: a parameter, a field, a `let` with a type, a struct literal, a call of a function with a written return type, and chains of these, also through `?`, `unwrap`, `.await`, `Box`, `Rc` and `Arc`, and at the start of an argument of a macro call. A value of an unsure type has no link, and nor has a call where the code leaves open which of several methods Rust takes.
-- A second working copy of a repository inside the project is not indexed: a jj workspace such as a `projectman` lane, and a git worktree. Before, each of its files was in the index twice, and code could link to the copy. Submodules, nested repositories, and a project that is itself such a copy are indexed as before.
+- Rust: in the guard of `matches!`, a name that the pattern binds is the one of the pattern. Before, it linked to a variable of the same name outside.
 - A new edge kind, `implementation`: a type and the trait of an `impl` block of it, also a trait outside the project whose path the code gives. Each method of such a block has an `override` edge to the method of the trait, when the trait is of the project. SCIP holds both as `is_implementation`. `metalayer show` counts the new kind for every project, and `metalayer edges --kind implementation` lists it.
+- Indexing Rust code can take more CPU time, up to about a fifth more on the projects that were measured.
 
 ## [0.12.0] - 2026-12-29
 
