@@ -407,8 +407,9 @@ pub enum LinkStyle {
     Wiki,
     /// `[text](path)`: a path next to the document, else from the project root.
     Markdown,
-    /// A path in plain text. It is a guess: when no file or no place matches, the path is text,
-    /// and the facts hold no reference for it.
+    /// A path in plain text. It is a guess: when no file matches, the path is text, and the facts
+    /// hold no reference for it. When the file exists and the place in it does not, the link is
+    /// missing.
     Mention,
 }
 

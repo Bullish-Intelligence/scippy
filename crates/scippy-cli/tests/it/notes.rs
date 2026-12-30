@@ -152,8 +152,9 @@ fn a_heading_that_is_a_link_keeps_its_target() {
     );
 }
 
-/// A path of a source file in plain text or inline code is a reference when the file and the place
-/// exist. Any other path is text: it adds nothing, not even a missing link.
+/// A path of a source file in plain text or inline code is a reference when the file exists. A line
+/// or a declaration that the file does not hold is a missing link. Any other path is text: it adds
+/// nothing.
 #[test]
 fn a_path_of_a_source_file_in_the_text_links_to_the_code() {
     let dir = tempfile::tempdir().unwrap();
@@ -179,7 +180,9 @@ fn a_path_of_a_source_file_in_the_text_links_to_the_code() {
     );
     assert_eq!(run.status.code(), Some(0), "{run:?}");
     let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
-    assert_eq!(json["value"]["references"]["unresolved"], 0);
+    // `pkg/app.py:99` and `pkg/app.py::gone`.
+    let reasons = serde_json::json!({"missing-target": 2});
+    assert_eq!(json["value"]["references"]["unresolved_reasons"], reasons);
     let index = Index::parse_from_bytes(&fs::read(&output).unwrap()).unwrap();
     let note = index
         .documents

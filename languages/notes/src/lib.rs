@@ -611,8 +611,8 @@ const SOURCE_FILES: [&str; 3] = [".go", ".py", ".rs"];
 
 /// The paths of source files in the text, with the place that follows: `a.py:12`, `a.py:12-20`,
 /// `a.py#L12` or `a.py::Class.method`. A path in inline code counts, since that is the usual way
-/// to write one. A path in a code block, in a link or in a definition does not. The core keeps the ones that
-/// exist.
+/// to write one. A path in a code block, in a link or in a definition does not. The core keeps the ones
+/// whose file exists.
 fn code_mentions(text: &str, body: usize, code: &Code, links: &[(usize, usize)]) -> Vec<PackLink> {
     let in_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '@');
     let mut out = Vec::new();

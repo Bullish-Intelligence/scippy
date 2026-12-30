@@ -3,6 +3,12 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Notes: the path of a source file in the text, such as `src/app.py::gone` or `src/app.py:999`, is a missing link when the file exists and the declaration or the line does not. Before, the index did not hold it. A path that names no file is still text.
+
 ## [0.11.0] - 2026-12-28
 
 Make each index of notes again: tags have other symbols and places.

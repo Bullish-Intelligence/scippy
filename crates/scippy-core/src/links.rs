@@ -636,12 +636,13 @@ impl<'a> Links<'a> {
     }
 
     /// The target of a link in the document at `from`. `None`: the link is a mention that names
-    /// nothing, so it is text.
+    /// no file, so it is text.
     pub fn target(&mut self, from: &str, link: &PackLink) -> Option<LinkTarget> {
         let one = |entity| LinkTarget::Entities(BTreeSet::from([entity]));
         if link.style == LinkStyle::Mention {
             let found = self.directory.mentioned(from, &link.path)?;
-            return self.documents[found].at(&link.place, link.style).map(one);
+            let place = self.documents[found].at(&link.place, link.style);
+            return Some(place.map_or(LinkTarget::Missing(MISSING), one));
         }
         let mut place = link.place.clone();
         let mut path = link.path.clone();
