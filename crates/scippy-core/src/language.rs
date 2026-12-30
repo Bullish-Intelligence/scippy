@@ -307,6 +307,9 @@ pub struct PackDeclaration {
     /// declarations with one number are one symbol, and any other is another symbol, also with the
     /// same name in the same function. `None`: the project model decides the reach.
     pub local: Option<u32>,
+    /// The method of an interface that this method implements, as its document and its position
+    /// in the declarations of that document.
+    pub implements: Option<(usize, usize)>,
 }
 
 impl PackDeclaration {
@@ -323,6 +326,7 @@ impl PackDeclaration {
             outline: None,
             owner: None,
             local: None,
+            implements: None,
         }
     }
 }
@@ -358,6 +362,9 @@ pub struct PackReference {
     /// The reference names a supertype in the head of a class: the position of that class in the
     /// declarations of the document.
     pub supertype_of: Option<usize>,
+    /// The reference names an interface in the head of a block that implements it: the type that
+    /// so implements it, as its document and its position in the declarations of that document.
+    pub implementer: Option<(usize, usize)>,
     /// The object before the name has several types, and each target is the member of one of them.
     /// `false`: several targets compete, and the pack does not say which one is right.
     pub union: bool,
@@ -378,6 +385,7 @@ impl PackReference {
             reason: None,
             kind: None,
             supertype_of: None,
+            implementer: None,
             union: false,
             unordered: false,
             beside_declaration: false,

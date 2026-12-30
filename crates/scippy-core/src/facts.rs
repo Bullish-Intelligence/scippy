@@ -79,6 +79,7 @@ struct Merged<'p> {
     competing: bool,
     unordered: bool,
     supertype_of: Option<usize>,
+    implementer: Option<(usize, usize)>,
     beside_declaration: bool,
 }
 
@@ -345,6 +346,7 @@ impl Facts {
             merged.unordered |= r.unordered;
             merged.beside_declaration |= r.beside_declaration;
             merged.supertype_of = merged.supertype_of.or(r.supertype_of);
+            merged.implementer = merged.implementer.or(r.implementer);
         }
         for (span, merged) in places {
             let own = names.get(&span).filter(|_| !merged.beside_declaration);
@@ -360,6 +362,11 @@ impl Facts {
             };
             if let (Some(to), Some(class)) = (resolved, merged.supertype_of) {
                 self.add_supertype(*file, span, declarations[class], to);
+            }
+            if let (Some(to), Some(ty)) = (resolved, merged.implementer)
+                && let Some(ty) = self.named_from(unit, at, ty)
+            {
+                self.add_implementation(*file, span, ty, to);
             }
             let usage = if own.is_some() {
                 ReferenceUse::Definition
@@ -379,6 +386,41 @@ impl Facts {
             };
             self.push_reference(*file, span, usage, merged.kind, outcome);
         }
+        for (method, declaration) in document.declarations.iter().zip(declarations) {
+            let base = method.implements.and_then(|b| self.named_from(unit, at, b));
+            if let Some(base) = base
+                && !self.entities[declaration.0 as usize].is_local()
+            {
+                self.hierarchy.add_implementation(*declaration, base);
+            }
+        }
+    }
+
+    /// The entity of a declaration of the unit, when the document at `at` can name it: only the
+    /// document that declares a local entity can.
+    fn named_from(
+        &self,
+        unit: &Unit,
+        at: usize,
+        (document, declaration): (usize, usize),
+    ) -> Option<EntityId> {
+        let entity = unit.documents[document].declarations[declaration];
+        let hidden = document != at && self.entities[entity.0 as usize].is_local();
+        (!hidden).then_some(entity)
+    }
+
+    fn add_implementation(&mut self, file: FileIx, span: (u32, u32), ty: EntityId, to: Target) {
+        if self.entities[ty.0 as usize].is_local() {
+            return;
+        }
+        self.edges.push(Edge {
+            kind: EdgeKind::Implementation,
+            file,
+            span: Some(Span::new(span.0, span.1)),
+            from: Some(Target::Entity(ty)),
+            to: Outcome::resolved(to),
+            link: None,
+        });
     }
 
     /// The targets of a reference, each one once. A target in the project wins over one outside.

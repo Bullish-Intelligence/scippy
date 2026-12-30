@@ -14,5 +14,5 @@ schema_version  <schema_version>
 files  failed=0 indexed=11 shadowed=0 skipped=1
 symbols  29
 references  ambiguous=2 resolved=20 unresolved=3
-edges  embed=1 import=13 inheritance=1 link=5 override=0
+edges  embed=1 implementation=0 import=13 inheritance=1 link=5 override=0
 diagnostics  error=0 info=0 warning=1

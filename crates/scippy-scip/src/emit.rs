@@ -31,7 +31,8 @@ pub type Texts = BTreeMap<ProjectRelativePath, Arc<str>>;
 ///   is the empty range at the start.
 /// - A resolved reference is an occurrence of its target. A union is one occurrence of each
 ///   candidate, all at one range: SCIP allows this. A tie and an unresolved reference have none.
-/// - A method that overrides others has an `is_implementation` relationship to each.
+/// - A method that overrides others, and a type that implements an interface, have an
+///   `is_implementation` relationship to each.
 pub fn encode(root: &Path, snapshot: &Snapshot, texts: &Texts) -> Result<Vec<u8>, ScipError> {
     index(root, snapshot, texts)?
         .write_to_bytes()
@@ -41,8 +42,11 @@ pub fn encode(root: &Path, snapshot: &Snapshot, texts: &Texts) -> Result<Vec<u8>
 fn index(root: &Path, snapshot: &Snapshot, texts: &Texts) -> Result<Index, ScipError> {
     let mut implements: BTreeMap<EntityId, BTreeSet<&str>> = BTreeMap::new();
     for edge in &snapshot.edges {
-        if let (EdgeKind::Override, Some(Target::Entity(from)), Some(to)) =
-            (edge.kind, edge.from, edge.to.target())
+        if let (
+            EdgeKind::Override | EdgeKind::Implementation,
+            Some(Target::Entity(from)),
+            Some(to),
+        ) = (edge.kind, edge.from, edge.to.target())
         {
             let bases = implements.entry(from).or_default();
             bases.insert(symbol(snapshot, *to));

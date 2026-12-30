@@ -328,6 +328,8 @@ pub struct Reference {
 #[serde(rename_all = "lowercase")]
 pub enum EdgeKind {
     Embed,
+    /// A type implements an interface and takes no members from it as from a base.
+    Implementation,
     Import,
     Inheritance,
     Link,
@@ -335,8 +337,9 @@ pub enum EdgeKind {
 }
 
 impl EdgeKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Embed,
+        Self::Implementation,
         Self::Import,
         Self::Inheritance,
         Self::Link,
@@ -347,6 +350,7 @@ impl EdgeKind {
     pub fn code(self) -> &'static str {
         match self {
             Self::Embed => "embed",
+            Self::Implementation => "implementation",
             Self::Import => "import",
             Self::Inheritance => "inheritance",
             Self::Link => "link",

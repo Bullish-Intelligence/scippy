@@ -15,7 +15,7 @@ use super::common::{Common, Output, execute, list_value, symbol_value, target_op
 pub struct Args {
     #[command(flatten)]
     common: Common,
-    /// Keep this kind: import, inheritance, override, alias, link, or embed. Repeat the option
+    /// Keep this kind: implementation, import, inheritance, override, alias, link, or embed. Repeat the option
     /// to keep several kinds.
     #[arg(long, value_name = "K", value_parser = clap::builder::PossibleValuesParser::new(EdgeKind::ALL.map(EdgeKind::code)))]
     kind: Vec<String>,

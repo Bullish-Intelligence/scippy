@@ -6,6 +6,7 @@ use scippy_model::{DeclKind, InputLoss, LossReason, ReferenceKind, Role};
 
 use crate::facts::{Def, Reach, RefKind, ScopeId};
 use crate::inventory::{FileId, Inventory};
+use crate::modules::Implementations;
 use crate::outcome::{DefId, Linked};
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::resolver::Resolver;
@@ -19,6 +20,7 @@ pub struct LinkedFacts<'a> {
     unordered: Vec<DefId>,
     /// The type of each declaration that stands outside the body of its type.
     owners: HashMap<DefId, DefId>,
+    implementations: Implementations,
     losses: Vec<InputLoss>,
 }
 
@@ -29,6 +31,7 @@ struct Answers {
     /// The classes whose bases have no consistent order.
     unordered: Vec<DefId>,
     owners: HashMap<DefId, DefId>,
+    implementations: Implementations,
 }
 
 /// A declaration, as the encoders read it.
@@ -42,6 +45,8 @@ pub struct Declaration<'f> {
     pub name: &'f str,
     pub kind: DeclKind,
     pub name_span: Span,
+    /// The method of an interface that this method of an extension implements.
+    pub implements: Option<DefId>,
     pub extent: Span,
     pub body: Option<Span>,
     /// The span that a summary covers. It is the extent, and for a declaration with decorators it
@@ -72,6 +77,9 @@ pub struct ReferenceSite<'f> {
     pub role: Role,
     /// The reference names a base class in the head of a class.
     pub base: Option<BaseOf>,
+    /// The reference names an interface in the head of an extension: the type of the project
+    /// that so implements it.
+    pub implementer: Option<DefId>,
 }
 
 /// The unit of a file, as the encoders read it.
@@ -155,6 +163,7 @@ fn answers_here(
         linked: linked.into_iter().map(Option::unwrap_or_default).collect(),
         unordered: classes.filter(|c| resolver.has_no_order(*c)).collect(),
         owners: owners(&resolver),
+        implementations: resolver.implementations(),
     }
 }
 
@@ -188,6 +197,7 @@ impl<'a> LinkedFacts<'a> {
             linked,
             unordered,
             owners,
+            implementations,
         } = answers(&parsed, file_order, reverse_refs);
         let mut losses = parsed.inventory().losses().to_vec();
         let broken = parsed.iter().filter(|f| f.facts().has_syntax_error());
@@ -202,6 +212,7 @@ impl<'a> LinkedFacts<'a> {
             linked,
             unordered,
             owners,
+            implementations,
             losses,
         }
     }
@@ -255,6 +266,11 @@ impl<'a> LinkedFacts<'a> {
                     index: b.index,
                     arguments: b.arguments,
                 }),
+            implementer: self
+                .implementations
+                .types
+                .get(&(id, reference.span))
+                .copied(),
             kind: match reference.kind {
                 RefKind::Plain
                 | RefKind::ImportName { .. }
@@ -368,6 +384,7 @@ impl<'a> LinkedFacts<'a> {
             name: &def.name,
             kind: decl.kind,
             name_span: def.name_span,
+            implements: self.implementations.methods.get(&id).copied(),
             extent: def.extent,
             body: decl.body,
             summary: decl.summary,

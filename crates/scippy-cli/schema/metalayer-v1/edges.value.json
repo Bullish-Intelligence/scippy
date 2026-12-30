@@ -27,7 +27,7 @@
         "properties": {
           "kind": {
             "type": "string",
-            "examples": ["import", "inheritance", "override", "link", "embed"]
+            "examples": ["implementation", "import", "inheritance", "override", "link", "embed"]
           },
           "path": {"type": "string", "description": "The file of the source site."},
           "span": {

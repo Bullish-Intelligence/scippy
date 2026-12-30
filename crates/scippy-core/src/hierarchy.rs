@@ -11,6 +11,8 @@ pub(crate) struct Hierarchy {
     supertypes: BTreeMap<EntityId, Vec<Target>>,
     /// The methods of a class by name. The first declaration of a name counts.
     methods: BTreeMap<EntityId, BTreeMap<String, EntityId>>,
+    /// The methods that a method implements and that its pack names one by one.
+    implemented: BTreeMap<EntityId, BTreeSet<EntityId>>,
 }
 
 impl Hierarchy {
@@ -28,6 +30,13 @@ impl Hierarchy {
         methods.entry(name.to_owned()).or_insert(method);
     }
 
+    /// Record that `method` implements `base`, with no rule of names or supertypes.
+    pub fn add_implementation(&mut self, method: EntityId, base: EntityId) {
+        if method != base {
+            self.implemented.entry(method).or_default().insert(base);
+        }
+    }
+
     fn supertypes(&self, class: EntityId) -> impl Iterator<Item = EntityId> {
         let targets = self.supertypes.get(&class).into_iter().flatten();
         targets.filter_map(|target| match target {
@@ -39,7 +48,7 @@ impl Hierarchy {
     /// Each method with the methods that it overrides: the nearest one on each branch of the
     /// supertypes of its class.
     pub fn overrides(&self) -> BTreeMap<EntityId, BTreeSet<EntityId>> {
-        let mut out: BTreeMap<EntityId, BTreeSet<EntityId>> = BTreeMap::new();
+        let mut out = self.implemented.clone();
         for (class, methods) in &self.methods {
             for (name, method) in methods {
                 let mut found = BTreeSet::new();

@@ -45,6 +45,16 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
 - **Macro calls.** The text of a call is a list of tokens. The pack reads names, paths, struct literals,
   closures, `let` and `for` in it.
 
+## Implementations
+
+- An `impl Trait for Type` block says that `Type`, a type of the project, implements `Trait`: an
+  `implementation` edge, also for a trait outside the project whose path the code gives. A trait of the
+  standard prelude that the code does not import, such as `Clone` or `Iterator`, has no edge.
+- Each method of the block implements the method of the trait of its name, when the trait is of the
+  project: an `override` edge.
+- A `derive`, a macro, and an `impl` for every type with a bound (`impl<T: A> B for T`) give no edge.
+  SCIP holds both kinds as `is_implementation`.
+
 ## Symbols
 
 The names of an `impl Trait for Type` block stand under `` `<Type as Trait>` ``, those of an inherent block under

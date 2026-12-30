@@ -386,7 +386,14 @@ fn counts_hold_every_key_with_zero() {
     );
     assert_eq!(
         keys(&counts.edges),
-        ["embed", "import", "inheritance", "link", "override"]
+        [
+            "embed",
+            "implementation",
+            "import",
+            "inheritance",
+            "link",
+            "override"
+        ]
     );
     assert_eq!(keys(&counts.diagnostics), ["error", "info", "warning"]);
 }
@@ -410,7 +417,7 @@ fn counts_follow_the_facts() {
     // The values are in the order of the keys.
     assert_eq!(values(&counts.files), [1, 2, 1, 1]);
     assert_eq!(values(&counts.references), [1, 6, 1]);
-    assert_eq!(values(&counts.edges), [0, 1, 0, 0, 0]);
+    assert_eq!(values(&counts.edges), [0, 0, 1, 0, 0, 0]);
     assert_eq!(values(&counts.diagnostics), [1, 2, 0]);
 }
 

@@ -21,7 +21,7 @@
           "$ref": "#/$defs/counts"
         },
         "edges": {
-          "description": "The edges by kind: import, inheritance, override, link, embed.",
+          "description": "The edges by kind: implementation, import, inheritance, override, link, embed.",
           "$ref": "#/$defs/counts"
         },
         "diagnostics": {

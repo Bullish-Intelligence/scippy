@@ -167,6 +167,10 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
                     })
                     .or_else(|| d.member_of.map(|name| Owner::Written(name.to_owned()))),
                 local: local.get(&d.id).copied(),
+                implements: d.implements.and_then(|base| {
+                    let at = *declarations.get(&base)?;
+                    Some((documents[&base.file()], at))
+                }),
             })
             .collect();
         document.scopes = linked.nameless_scopes(id).into_iter().map(span).collect();
@@ -224,6 +228,10 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
                 reason,
                 kind: Some(site.kind),
                 supertype_of: site.base.and_then(|b| declarations.get(&b.class).copied()),
+                implementer: site.implementer.and_then(|ty| {
+                    let at = *declarations.get(&ty)?;
+                    Some((documents[&ty.file()], at))
+                }),
                 union: one.route() == Some(Route::Union),
                 unordered: one.route() == Some(Route::Unordered),
                 beside_declaration: names.contains(&site.span),

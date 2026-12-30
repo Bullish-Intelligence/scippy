@@ -124,6 +124,16 @@ impl Tree {
     }
 }
 
+/// What the extensions that implement an interface say.
+#[derive(Default)]
+pub(crate) struct Implementations {
+    /// The type of the project that implements the interface, by the place of the name of the
+    /// interface in the head of the extension.
+    pub types: HashMap<(FileId, Span), DefId>,
+    /// The method of an interface of the project that each method of such a block implements.
+    pub methods: HashMap<DefId, DefId>,
+}
+
 impl Resolver<'_> {
     /// The file that a module declaration names.
     fn module_file(&self, id: DefId, written: Option<&str>, beside: bool) -> Option<FileId> {
@@ -804,6 +814,72 @@ impl Resolver<'_> {
             }
         }
         let _ = self.tree().blocks.set(found);
+    }
+
+    /// What the extensions that implement an interface say: see [`Implementations`].
+    pub(crate) fn implementations(&self) -> Implementations {
+        let mut found = Implementations::default();
+        for file in self.inventory().ids() {
+            let facts = self.facts(file);
+            for extension in &facts.extensions {
+                let Some(written) = extension.interface else {
+                    continue;
+                };
+                self.begin_reference();
+                let interface = self.place_at(file, written);
+                let ty = self.behind_alias(self.place_at(file, extension.ty));
+                if self.limit_hit() {
+                    continue;
+                }
+                if let Place::Type(entity) = ty {
+                    let id = entity.sites()[0];
+                    // An implementation for every type that satisfies a bound is of no one type.
+                    if self.def(id).kind() != Some(DeclKind::TypeParameter) {
+                        let name = self.name_of_written(file, written);
+                        found.types.insert((file, name), id);
+                    }
+                }
+                let body = facts.scope_of_extent(extension.body);
+                if let (Place::Type(interface), Some(body)) = (interface, body) {
+                    self.implemented_methods(&interface, file, body, &mut found);
+                }
+            }
+        }
+        found
+    }
+
+    /// Each method in the body of an extension implements the one of its name in the interface.
+    fn implemented_methods(
+        &self,
+        interface: &Entity,
+        file: FileId,
+        body: ScopeId,
+        found: &mut Implementations,
+    ) {
+        let facts = self.facts(file);
+        for local in facts.def_ids() {
+            let def = facts.def(local);
+            if def.scope != body || def.kind() != Some(DeclKind::Function) {
+                continue;
+            }
+            let declared = self.own_parts(interface, &def.name, def.namespace);
+            if let [one] = self.entities(&declared).as_slice() {
+                let id = DefId { file, local };
+                found.methods.insert(id, one.sites()[0]);
+            }
+        }
+    }
+
+    /// The last name of a written type or path: the reference that names it.
+    fn name_of_written(&self, file: FileId, span: Span) -> Span {
+        let facts = self.facts(file);
+        match facts.exprs.get(&span) {
+            Some(Expr::Wrap { head } | Expr::Index { head, .. }) => {
+                self.name_of_written(file, *head)
+            }
+            Some(Expr::Attr { member, .. }) => *member,
+            _ => span,
+        }
     }
 
     /// The type that an alias stands for. An alias that leads to itself stands for none.

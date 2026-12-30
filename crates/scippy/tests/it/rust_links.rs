@@ -702,3 +702,41 @@ fn f<T: Tr>(x: A, o: Option<B>, v: Vec<B>, w: Wrapper, a: Arc<A>, t: T, d: Box<d
         ],
     );
 }
+
+/// An `impl` block of a trait says that its type implements the trait, and each of its methods
+/// implements the method of the trait.
+#[test]
+fn an_impl_block_of_a_trait_gives_implementations() {
+    let index = Index::of(&[
+        (
+            "src/lib.rs",
+            "mod show;\nuse std::fmt;\nuse show::Show;\npub struct A;\nimpl A {\n    fn show(&self) {}\n}\nimpl Show for A {\n    fn show(&self) {}\n}\nimpl fmt::Display for A {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Ok(()) }\n}\npub struct W<T>(T);\nimpl<T> Show for W<T> {\n    fn show(&self) {}\n}\nimpl<T: Show> Missing for T {}\n",
+        ),
+        ("src/show.rs", "pub trait Show {\n    fn show(&self);\n}\n"),
+    ]);
+    let mut found: Vec<String> = Vec::new();
+    for document in &index.scip.documents {
+        for symbol in &document.symbols {
+            for relation in &symbol.relationships {
+                assert!(relation.is_implementation);
+                let short = |s: &str| s.splitn(5, ' ').last().unwrap().to_owned();
+                found.push(format!(
+                    "{} -> {}",
+                    short(&symbol.symbol),
+                    short(&relation.symbol)
+                ));
+            }
+        }
+    }
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "src/lib/A# -> src/show/Show#",
+            "src/lib/A# -> std/fmt/Display.",
+            "src/lib/W# -> src/show/Show#",
+            "src/lib/`<A as Show>`#show(). -> src/show/Show#show().",
+            "src/lib/`<W<T> as Show>`#show(). -> src/show/Show#show().",
+        ]
+    );
+}
