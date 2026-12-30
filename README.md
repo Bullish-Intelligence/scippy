@@ -60,6 +60,14 @@ patterns count also for files that git tracks, and generated code that git ignor
 the index. A link from a note to an ignored file is `unindexed`, but a wikilink that names an
 ignored file only by its name, in another folder, is `missing`.
 
+A second working copy of a repository inside the project is not indexed, so no file is in the
+index twice: a jj workspace other than the main one, such as a `projectman` lane below
+`.workspaces/`, and a git worktree, such as those below `.claude/worktrees/`. The walk knows them
+by their marks, not by their names: `.jj/repo` is a file, or `.git` is a file that points into a
+`worktrees/` folder. A submodule and a nested repository are indexed. When the root of the project
+is such a copy, it is indexed like any other project. A link from a note to a file in such a copy
+is `unindexed`.
+
 `metalayer check` says whether the index holds what a run would read now. It reports each file that
 changed, disappeared or is new, also the settings, the ignore files and the manifests. It walks the
 project to find the new files, so a new note that a `[[name]]` link reaches from another folder

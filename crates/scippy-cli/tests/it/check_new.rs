@@ -363,3 +363,19 @@ fn what_a_run_skips_or_writes_is_not_new() {
         }
     }
 }
+
+/// A second working copy of the repository inside the project is no part of it.
+#[test]
+fn opening_and_closing_a_lane_leaves_the_index_fresh() {
+    let project = Project::new(&[("app.py", "x = 1\n"), ("home.md", "# Home\n")]);
+    project.index();
+    project.write(".workspaces/lane/.jj/repo", "../../../.jj/repo");
+    project.write(".workspaces/lane/.gitignore", "x\n");
+    project.write(".workspaces/lane/pyproject.toml", "[project]\n");
+    project.write(".workspaces/lane/app.py", "x = 1\n");
+    assert_fresh(&project.database());
+    project.index();
+    assert_fresh(&project.database());
+    fs::remove_dir_all(project.root().join(".workspaces")).unwrap();
+    assert_fresh(&project.database());
+}

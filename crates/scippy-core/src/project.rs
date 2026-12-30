@@ -87,6 +87,25 @@ const IGNORED_DIRS: &[&str] = &[
     "target",
 ];
 
+/// A folder that holds a second working copy of a repository: a jj workspace that is not the main
+/// one, or a git worktree. Its files are those of the repository once more. A submodule and a
+/// nested repository are no such copy.
+fn is_linked_working_copy(dir: &Path) -> bool {
+    // A workspace names its repository in a file. The main one holds it in a folder.
+    if dir.join(".jj/repo").is_file() {
+        return true;
+    }
+    // A worktree has the file `.git`, which names `…/worktrees/NAME`. That of a submodule names
+    // `…/modules/NAME`. A `.git` that is a folder or not there is not read.
+    let git = fs::read_to_string(dir.join(".git"));
+    git.ok()
+        .and_then(|text| {
+            let named = Path::new(text.strip_prefix("gitdir:")?.trim());
+            Some(named.parent()?.file_name()? == "worktrees")
+        })
+        .unwrap_or(false)
+}
+
 /// A regular file that the walker saw. A pack sees all of them, not only its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFile {
@@ -246,7 +265,8 @@ impl Walk<'_> {
             }
 
             if kind.is_dir() {
-                if utf8.is_some_and(|n| IGNORED_DIRS.contains(&n)) {
+                if utf8.is_some_and(|n| IGNORED_DIRS.contains(&n)) || is_linked_working_copy(&path)
+                {
                     continue;
                 }
                 match utf8 {
@@ -533,6 +553,104 @@ mod tests {
         assert_eq!(paths, ["a.py", "b.py", "pkg/y.py", "pkg/z.py"]);
         assert_eq!(found.files_discovered, 5);
         assert!(found.diagnostics.is_empty());
+    }
+
+    fn mark(root: &Path, relative: &str, text: &str) {
+        touch(root, relative);
+        fs::write(root.join(relative), text).unwrap();
+    }
+
+    fn walked(root: &Path) -> Vec<String> {
+        let py = Ext("python", "py");
+        let output = root.join("index.scip");
+        let found = discover(root, &output, &[&py], &[InputLimits::default()]).unwrap();
+        assert!(found.diagnostics.is_empty());
+        assert_eq!(found.all_files.len(), found.files_discovered);
+        let files = found.files.into_iter();
+        files.map(|f| f.path.as_str().to_owned()).collect()
+    }
+
+    #[test]
+    fn enters_no_linked_working_copy_below_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(root, "a.py");
+        // A jj workspace, also one that has the file of a git worktree.
+        mark(root, ".workspaces/lane/.jj/repo", "../../../.jj/repo");
+        mark(
+            root,
+            ".workspaces/lane/.git",
+            "gitdir: ../../.git/worktrees/lane\n",
+        );
+        touch(root, ".workspaces/lane/a.py");
+        mark(root, "other/place/.jj/repo", "../../../.jj/repo");
+        touch(root, "other/place/a.py");
+        // Git worktrees, with a relative and an absolute path.
+        mark(
+            root,
+            ".claude/worktrees/one/.git",
+            "gitdir: ../../../.git/worktrees/one\n",
+        );
+        touch(root, ".claude/worktrees/one/a.py");
+        mark(root, "two/.git", "gitdir: /elsewhere/.git/worktrees/two\n");
+        touch(root, "two/a.py");
+        // A worktree of a submodule.
+        mark(
+            root,
+            "three/.git",
+            "gitdir: ../.git/modules/sub/worktrees/three\n",
+        );
+        touch(root, "three/a.py");
+        assert_eq!(walked(root), ["a.py"]);
+    }
+
+    #[test]
+    fn enters_a_submodule_and_a_nested_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        mark(root, "sub/.git", "gitdir: ../.git/modules/sub\n");
+        touch(root, "sub/a.py");
+        // A submodule of a worktree.
+        mark(
+            root,
+            "deep/.git",
+            "gitdir: ../.git/worktrees/w/modules/deep\n",
+        );
+        touch(root, "deep/a.py");
+        touch(root, "git/.git/HEAD");
+        touch(root, "git/a.py");
+        touch(root, "jj/.jj/repo/store/type");
+        touch(root, "jj/a.py");
+        // A repository whose git folder stands elsewhere, and a `.git` that says nothing.
+        mark(root, "apart/.git", "gitdir: /elsewhere/apart.git\n");
+        touch(root, "apart/a.py");
+        mark(root, "odd/.git", "worktrees/odd\n");
+        touch(root, "odd/a.py");
+        assert_eq!(
+            walked(root),
+            [
+                "apart/a.py",
+                "deep/a.py",
+                "git/a.py",
+                "jj/a.py",
+                "odd/a.py",
+                "sub/a.py"
+            ]
+        );
+    }
+
+    #[test]
+    fn indexes_a_root_that_is_a_linked_working_copy() {
+        for (file, text) in [
+            (".jj/repo", "../../../.jj/repo"),
+            (".git", "gitdir: ../../.git/worktrees/lane\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            mark(dir.path(), file, text);
+            touch(dir.path(), "a.py");
+            touch(dir.path(), "pkg/b.py");
+            assert_eq!(walked(dir.path()), ["a.py", "pkg/b.py"], "{file}");
+        }
     }
 
     /// A pack that hides the paths of its own ignore rules.
