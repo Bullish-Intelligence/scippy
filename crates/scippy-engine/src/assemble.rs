@@ -50,6 +50,8 @@ pub struct Drafts {
     pub globs: Vec<Glob>,
     /// Loops: their code can run again.
     pub loops: Vec<Span>,
+    /// Code that a macro can change.
+    pub macro_reach: Vec<Span>,
     /// The branches of the statements that run one branch at most.
     pub branches: Vec<Branch>,
     /// The declarations that always bind their name anew.
@@ -240,6 +242,12 @@ fn assemble_parts(
         narrows: drafts.narrows,
         type_params: drafts.type_params,
         loops: disjoint(&drafts.loops),
+        macro_reach: {
+            let mut reach = drafts.macro_reach;
+            reach.sort();
+            reach.dedup();
+            reach
+        },
         deferred: disjoint(&drafts.deferred),
         exports: export_list(text, &drafts.exports),
         extensions: drafts.extensions,
@@ -380,6 +388,7 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     a.merged_bases |= b.merged_bases;
     a.positional_only |= b.positional_only;
     a.is_async |= b.is_async;
+    a.takes = a.takes.max(b.takes);
     a.property |= b.property;
     for (mine, theirs) in [
         (&mut a.values, b.values),

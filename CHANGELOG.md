@@ -9,7 +9,7 @@ Make each index of Rust code again: it has more links.
 
 ### Changed
 
-- Rust: `value.field` and `value.method()` have a link when the code writes the type of `value`: a parameter, a field, a `let` with a type, a struct literal, a call of a function with a written return type, and chains of these, also through `?`, `unwrap`, `.await`, `Box`, `Rc` and `Arc`, and at the start of an argument of a macro call. A value of an unsure type has no link.
+- Rust: `value.field` and `value.method()` have a link when the code writes the type of `value`: a parameter, a field, a `let` with a type, a struct literal, a call of a function with a written return type, and chains of these, also through `?`, `unwrap`, `.await`, `Box`, `Rc` and `Arc`, and at the start of an argument of a macro call. A value of an unsure type has no link, and nor has a call where the code leaves open which of several methods Rust takes.
 - A new edge kind, `implementation`: a type and the trait of an `impl` block of it, also a trait outside the project whose path the code gives. Each method of such a block has an `override` edge to the method of the trait, when the trait is of the project. SCIP holds both as `is_implementation`. `metalayer show` counts the new kind for every project, and `metalayer edges --kind implementation` lists it.
 
 ## [0.12.0] - 2026-12-29

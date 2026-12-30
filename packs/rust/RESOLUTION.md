@@ -39,6 +39,19 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
   `Option`, `Result` and `anyhow::Result`, `.await` out of an `async` function, and `Box`, `Rc` and `Arc`
   pass a member on unless it is their own. A type parameter and `dyn Trait` give the methods of their
   traits. A standard type is known by its path, so a type of the project with such a name is its own type.
+- **Which method.** Rust tries a value as it is, behind `&` and behind `&mut`, and at each step the methods
+  of the type before those of traits. A call has a link only when no other method can come first:
+  - Only a function with `self` can be called on a value.
+  - A method of the type itself has no link when a trait has one of the name that takes `self` another way.
+  - Of several traits with the method, the one that the code of the call names counts. Else there is no link.
+    A trait of the project takes part only if the file writes its name, or a star import stands around the
+    call.
+  - A method of an `impl` block for some type arguments, such as `impl G<u8>`, is for a value whose type
+    arguments are written so. When they are unknown, there is no link.
+  - An `impl` block for `&T`, `Box<T>` and the like comes before the methods of `T`: where one declares the
+    name, there is no link.
+  - Where an `impl<T> Trait for T` writes a method of a trait that a struct or an enum has, the call goes
+    to that block. A call on a type parameter or a `dyn Trait` goes to the method of the trait.
 - **Local names.** Names that `let`, `if let`, `while let`, `for`, `match`, closures and parameters bind,
   from the place on where they are visible. Each `let` of one name is a symbol of its own. Generic
   parameters. A nested function does not see the variables around it.
@@ -67,7 +80,13 @@ its type as written. Type arguments that are just parameters of the block or `'_
   a pattern binds, a tuple element, an index, the result of a function outside the project, and the value
   of a call of a macro. A field or return type that names a type parameter, for the parts of that
   parameter. A method of a trait that returns `Self`, called on the trait.
-- A method that `Deref` adds, or that a macro or a `derive` makes.
+- A method that `Deref` adds, or that a macro or a `derive` makes. A trait method on a type that a macro
+  of the project can add items to.
+- A value that a macro can bind again, because the macro takes its name as a whole argument. The macros of
+  the standard library that only use a value, and those of logs, do not. The text of `stringify!`.
+- A type that two builds declare in different ways, such as two `mod` of one name under opposite `cfg`
+  where one takes the type from another crate, and two type aliases of one name.
+- The bounds of an `impl<T: A> B for T` are not checked: such a method competes with those of every type.
 - `value.name` in a macro call, unless it stands at the start of an argument: `a.b.name` there has no link.
 - A wrapper under a name that the pack does not list, such as `PyResult`.
 - Names of macros, and items that a macro makes. The text of `macro_rules!` is not read.

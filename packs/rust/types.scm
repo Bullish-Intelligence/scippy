@@ -23,3 +23,20 @@
 (reference_type type: (_) @expr.head) @expr.wrap
 (dynamic_type trait: (_) @expr.head) @expr.wrap
 (abstract_type trait: (_) @expr.head) @expr.wrap
+
+; How a method takes its receiver. A function with no receiver is no method.
+([(function_item name: (identifier) @name parameters: (parameters (self_parameter)))
+  (function_signature_item name: (identifier) @name parameters: (parameters (self_parameter)))]
+  @definition.function (#set! definition.takes "value"))
+([(function_item name: (identifier) @name parameters: (parameters (self_parameter "&")))
+  (function_signature_item name: (identifier) @name parameters: (parameters (self_parameter "&")))]
+  @definition.function (#set! definition.takes "ref"))
+([(function_item name: (identifier) @name
+    parameters: (parameters (self_parameter "&" (mutable_specifier))))
+  (function_signature_item name: (identifier) @name
+    parameters: (parameters (self_parameter "&" (mutable_specifier))))]
+  @definition.function (#set! definition.takes "mut"))
+([(function_item name: (identifier) @name parameters: (parameters (parameter pattern: (self))))
+  (function_signature_item name: (identifier) @name
+    parameters: (parameters (parameter pattern: (self))))]
+  @definition.function (#set! definition.takes "other"))

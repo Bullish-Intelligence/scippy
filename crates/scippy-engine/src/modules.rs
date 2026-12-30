@@ -14,6 +14,7 @@
 //! target, also when another scope has a declaration of that name.
 
 use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use scippy_model::DeclKind;
@@ -28,15 +29,16 @@ use crate::resolver::{Answer, QueryKey, QueryValue, Reached, Resolver, Settled};
 use crate::roots::{dir_of, join};
 use crate::span::Span;
 use crate::tables::ModuleTable;
+use crate::typing::Atom;
 
 /// A module: a file and the scope of the module in it.
 pub(crate) type Module = (FileId, ScopeId);
 
 /// A place in the code: a file and a byte of it.
-type Spot = (FileId, u32);
+pub(crate) type Spot = (FileId, u32);
 
 /// What a name of a path stands for, as the place to look the next name up.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Module(Module),
     /// A type, an interface, or a variant of a type.
@@ -50,10 +52,23 @@ pub(crate) enum Place {
 
 /// An extension of a type: the scope of its names, and the interface that it implements.
 #[derive(Clone, Copy, Debug)]
-struct Block {
-    file: FileId,
-    body: ScopeId,
-    interface: Option<Span>,
+pub(crate) struct Block {
+    pub file: FileId,
+    pub body: ScopeId,
+    /// The type that the head of the block names.
+    pub ty: Span,
+    pub interface: Option<Span>,
+}
+
+/// The implementations that are not for one type of the project.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Wide {
+    /// For every type with the bounds.
+    Any,
+    /// For a reference to every such type.
+    ByRef,
+    /// For a pointer of the pack, by its path.
+    Pointer(String),
 }
 
 /// The module tree of a project.
@@ -65,11 +80,17 @@ pub(crate) struct Tree {
     parents: HashMap<FileId, Module>,
     /// The extensions of each type.
     blocks: OnceCell<HashMap<DefId, Vec<Block>>>,
+    /// The extensions that are not for one type.
+    wide: OnceCell<Vec<(Wide, Block)>>,
+    /// The words of the code that a macro can change.
+    reached: OnceCell<HashSet<String>>,
+    /// Whether a file writes the name of an interface, as far as the run asked.
+    named: RefCell<HashMap<(FileId, DefId), bool>>,
 }
 
 /// Whether a name can come through a star import.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Globs {
+pub(crate) enum Globs {
     Follow,
     /// The name is the first name of the path of a star import. It can come through a star import
     /// whose own first name needs none.
@@ -168,7 +189,7 @@ impl Resolver<'_> {
     }
 
     /// The module that holds the scope.
-    fn module_of_scope(&self, file: FileId, scope: ScopeId) -> Module {
+    pub(crate) fn module_of_scope(&self, file: FileId, scope: ScopeId) -> Module {
         let facts = self.facts(file);
         let found = facts.scope_chain(scope).find(|s| facts.scope(*s).isolated);
         (file, found.unwrap_or(ScopeId::ROOT))
@@ -331,7 +352,7 @@ impl Resolver<'_> {
     }
 
     /// The nearest binding of a name that the code at `at` sees.
-    fn lexical(
+    pub(crate) fn lexical(
         &self,
         file: FileId,
         name: &str,
@@ -597,7 +618,12 @@ impl Resolver<'_> {
     }
 
     /// The bindings that a module writes for a name.
-    fn names_in(&self, (file, scope): Module, name: &str, namespace: u8) -> Vec<LocalDef> {
+    pub(crate) fn names_in(
+        &self,
+        (file, scope): Module,
+        name: &str,
+        namespace: u8,
+    ) -> Vec<LocalDef> {
         let facts = self.facts(file);
         facts
             .defs_named(name)
@@ -614,7 +640,7 @@ impl Resolver<'_> {
     }
 
     /// The code at `from` can use the private names of the scope.
-    fn sees_private(&self, from: Spot, scope: Module) -> bool {
+    pub(crate) fn sees_private(&self, from: Spot, scope: Module) -> bool {
         let module = self.module_of_scope(scope.0, scope.1);
         self.modules_above(self.module_at(from.0, from.1))
             .contains(&module)
@@ -671,7 +697,7 @@ impl Resolver<'_> {
     }
 
     /// The names of a scope that code reaches through a path only.
-    fn parts_of_scope(
+    pub(crate) fn parts_of_scope(
         &self,
         file: FileId,
         scope: ScopeId,
@@ -694,7 +720,7 @@ impl Resolver<'_> {
     }
 
     /// The names in the body of a type.
-    fn own_parts(&self, entity: &Entity, name: &str, namespace: u8) -> Vec<DefId> {
+    pub(crate) fn own_parts(&self, entity: &Entity, name: &str, namespace: u8) -> Vec<DefId> {
         let mut found = Vec::new();
         for id in entity.sites() {
             let body = self.def(*id).decl().and_then(|d| d.body);
@@ -786,13 +812,14 @@ impl Resolver<'_> {
 
     /// The extensions of each type of the project. While the resolver collects them, there are none:
     /// the head of an extension cannot name its type through an extension.
-    fn blocks_of(&self, id: DefId) -> &[Block] {
+    pub(crate) fn blocks_of(&self, id: DefId) -> &[Block] {
         let blocks = self.tree().blocks.get();
         blocks.and_then(|b| b.get(&id)).map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn collect_blocks(&self) {
         let mut found: HashMap<DefId, Vec<Block>> = HashMap::new();
+        let mut wide = Vec::new();
         for file in self.inventory().ids() {
             let facts = self.facts(file);
             for extension in &facts.extensions {
@@ -802,18 +829,92 @@ impl Resolver<'_> {
                 let block = Block {
                     file,
                     body,
+                    ty: extension.ty,
                     interface: extension.interface,
                 };
                 self.queries.reset();
                 let place = self.behind_alias(self.place_at(file, extension.ty));
-                if let (Place::Type(entity), false) = (place, self.limit_hit()) {
-                    for id in entity.sites() {
-                        found.entry(*id).or_default().push(block);
+                if self.limit_hit() {
+                    continue;
+                }
+                match place {
+                    Place::Type(entity)
+                        if self.def(entity.sites()[0]).kind() != Some(DeclKind::TypeParameter) =>
+                    {
+                        for id in entity.sites() {
+                            found.entry(*id).or_default().push(block);
+                        }
+                    }
+                    Place::Type(_) => {
+                        let wrapped = matches!(facts.exprs.get(&block.ty), Some(Expr::Wrap { .. }));
+                        let kind = if wrapped { Wide::ByRef } else { Wide::Any };
+                        wide.push((kind, block));
+                    }
+                    _ => {
+                        let head = self.ty_of_annotation(file, extension.ty, None);
+                        if let [Atom::Ext(path, _)] = head.as_slice()
+                            && self.pack.types.pointers.contains_key(path)
+                        {
+                            wide.push((Wide::Pointer(path.clone()), block));
+                        }
                     }
                 }
             }
         }
         let _ = self.tree().blocks.set(found);
+        let _ = self.tree().wide.set(wide);
+    }
+
+    /// The text of the file holds the name of the declaration.
+    pub(crate) fn writes_name_of(&self, file: FileId, id: DefId) -> bool {
+        let mut named = self.tree().named.borrow_mut();
+        *named
+            .entry((file, id))
+            .or_insert_with(|| self.file(file).text().contains(&self.def(id).name))
+    }
+
+    pub(crate) fn wide_blocks(&self, kind: &Wide) -> impl Iterator<Item = &Block> {
+        let all = self.tree().wide.get().map_or(&[][..], Vec::as_slice);
+        let wanted = kind.clone();
+        all.iter()
+            .filter(move |(k, _)| *k == wanted)
+            .map(|(_, b)| b)
+    }
+
+    pub(crate) fn reached_by_macros(&self) -> &HashSet<String> {
+        self.tree().reached.get_or_init(|| {
+            let mut words = HashSet::new();
+            for file in self.inventory().ids() {
+                for span in &self.facts(file).macro_reach {
+                    words.extend(self.words_in(file, *span).map(str::to_owned));
+                }
+            }
+            words
+        })
+    }
+
+    /// The declaration that declares the module. A file that none declares has none.
+    pub(crate) fn declaration_of_module(&self, (file, scope): Module) -> Option<DefId> {
+        if scope != ScopeId::ROOT {
+            let owner = self.facts(file).index.owner_of.get(&scope);
+            return owner.map(|local| DefId {
+                file,
+                local: *local,
+            });
+        }
+        let files = self.tree().files.iter();
+        let declaring = files.filter(|(_, child)| **child == file);
+        declaring.map(|(id, _)| *id).min()
+    }
+
+    /// The module that the declaration of a module declares.
+    pub(crate) fn module_declared_by(&self, id: DefId) -> Option<Module> {
+        if let Some(file) = self.tree().files.get(&id) {
+            return Some((*file, ScopeId::ROOT));
+        }
+        let body = self.def(id).decl().and_then(|d| d.body)?;
+        let scope = self.facts(id.file).scope_of_extent(body)?;
+        Some((id.file, scope))
     }
 
     /// What the extensions that implement an interface say: see [`Implementations`].
@@ -981,7 +1082,7 @@ impl Resolver<'_> {
         self.place_of(&outcome)
     }
 
-    fn place_of(&self, outcome: &Outcome) -> Place {
+    pub(crate) fn place_of(&self, outcome: &Outcome) -> Place {
         match outcome {
             Outcome::Resolved(Target::Module(file)) => Place::Module((*file, ScopeId::ROOT)),
             Outcome::Resolved(Target::Entity(entity)) => {

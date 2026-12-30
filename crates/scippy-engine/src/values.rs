@@ -5,9 +5,10 @@
 
 use scippy_model::DeclKind;
 
-use crate::facts::{Def, Expr, RefKind};
+use crate::facts::{Def, Expr, RefKind, VALUES};
 use crate::inventory::FileId;
 use crate::members::{Lookup, Search};
+use crate::modules::{Spot, Wide};
 use crate::order::Ancestor;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{Resolver, in_own_value};
@@ -155,13 +156,30 @@ impl Resolver<'_> {
 
     /// The type of the declarations that bind the name where the code at `span` reads it.
     fn declared_ty(&self, file: FileId, name: &str, span: Span) -> Ty {
-        match self.meaning(file, name, span) {
+        let meant = self.meaning(file, name, span);
+        if self.pack.modules.is_some() && self.a_macro_takes(file, name, span, &meant) {
+            return unknown();
+        }
+        match meant {
             Outcome::Resolved(Target::Builtin(DeclKind::Class)) => {
                 vec![Atom::Builtin(name.to_owned(), Vec::new())]
             }
             Outcome::Resolved(Target::Builtin(_)) => vec![Atom::Ext(name.to_owned(), Vec::new())],
             other => self.ty_of_outcome(&other),
         }
+    }
+
+    /// A macro can bind the name again between its declaration and the code at `span`.
+    fn a_macro_takes(&self, file: FileId, name: &str, span: Span, meant: &Outcome) -> bool {
+        let Outcome::Resolved(Target::Entity(entity)) = meant else {
+            return false;
+        };
+        entity.sites().iter().any(|site| {
+            let def = self.def(*site);
+            def.is_local()
+                && site.file() == file
+                && self.macro_takes(file, name, def.name_span.end, span.start)
+        })
     }
 
     /// The type of a name that a test narrows. A declared class that is the tested class or one
@@ -291,16 +309,18 @@ impl Resolver<'_> {
             }
             [Atom::Ext(..)] if keeps => Some(object),
             [Atom::Inst(class, _)]
-                if keeps
-                    && matches!(
-                        self.members_at(file, member, *class, Search::OwnAndBases),
-                        Lookup::Missing
-                    ) =>
+                if keeps && !self.declares(*class, name, (file, member.start)) =>
             {
                 Some(object)
             }
             _ => None,
         }
+    }
+
+    /// The type has a declaration of the name, its own or one that an interface gives.
+    fn declares(&self, class: DefId, name: &str, from: Spot) -> bool {
+        let entity = self.entity_of(class);
+        !self.parts_of_type(&entity, name, VALUES, from).is_empty()
     }
 
     /// The value that a wrapper of the pack holds.
@@ -330,7 +350,9 @@ impl Resolver<'_> {
                         .types
                         .pointers
                         .get(path)
-                        .is_some_and(|own| !own.iter().any(|m| m == name)) =>
+                        .is_some_and(|own| !own.iter().any(|m| m == name))
+                        // An implementation for the pointer comes before those of its value.
+                        && !self.wide_declares(&Wide::Pointer(path.clone()), name) =>
                 {
                     let held = args.first().cloned().unwrap_or_else(unknown);
                     self.through_pointers(&held, name)

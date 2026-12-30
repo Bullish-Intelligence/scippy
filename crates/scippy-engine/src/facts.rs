@@ -2,6 +2,7 @@
 //! type layer reads. Only [`crate::assemble`] makes them, so every id and every span in them
 //! belongs to the file that holds them.
 
+use crate::capture::SelfForm;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scippy_model::DeclKind;
@@ -155,6 +156,8 @@ pub struct Written {
     /// The parameter is positional-only: a named argument never names it.
     pub positional_only: bool,
     pub is_async: bool,
+    /// How the function takes its receiver. `None`: it takes none.
+    pub takes: Option<SelfForm>,
     /// Reading the name calls the function.
     pub property: bool,
     /// `a, b = value`: the name is this element of the value.
@@ -441,6 +444,8 @@ pub struct FileFacts {
     pub(crate) type_params: Vec<TypeParam>,
     /// The loops, outermost only: their code can run again.
     pub(crate) loops: Vec<Span>,
+    /// Code that a macro can change, in the order of the file.
+    pub(crate) macro_reach: Vec<Span>,
     /// Spans of code that run later than their place in the text says.
     pub(crate) deferred: Vec<Span>,
     /// The module paths that the code imports: each segment of the path of an import statement.

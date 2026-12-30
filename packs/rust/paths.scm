@@ -24,7 +24,10 @@
 (scoped_identifier path: (_) @expr.head name: (super) @expr.member) @expr.attr
 
 (generic_type type: (_) @expr.head
-  type_arguments: (type_arguments (_) @expr.arg)) @expr.index
+  type_arguments: (type_arguments
+    [(type_identifier) (primitive_type) (scoped_type_identifier) (generic_type) (reference_type)
+     (tuple_type) (array_type) (unit_type) (dynamic_type) (abstract_type) (function_type)
+     (pointer_type) (integer_literal) (block)]? @expr.arg)) @expr.index
 ; Vec::<T>::new, <T>::new, and <T as Trait>::new, which names the part of the trait.
 (bracketed_type (qualified_type alias: (_) @expr.head)) @expr.wrap
 (bracketed_type [(type_identifier) (scoped_type_identifier) (generic_type)] @expr.head) @expr.wrap
@@ -97,3 +100,23 @@
 (scoped_identifier path: (self) @ignore)
 ((token_tree (self) @ignore . "::" @_dots)
   (#adjacent? @ignore @_dots))
+
+; The text of `stringify!` is no code.
+((macro_invocation macro: (_) @_macro (token_tree) @ignore)
+  (#eq? @_macro "stringify"))
+((token_tree (identifier) @_macro . "!" . (token_tree) @ignore)
+  (#eq? @_macro "stringify"))
+
+; A macro can bind a name that it takes as a whole argument. Those of the standard library that
+; are used with a value do not, and nor do those of a log.
+((macro_invocation macro: (_) @_macro
+    (token_tree ["(" "[" "{" ","] . (identifier) @macro.reach . [")" "]" "}" ","]))
+  (#not-match? @_macro
+    "(^|::)((debug_)?assert(_eq|_ne)?|dbg|e?print(ln)?|format(_args)?|matches|panic|todo|unimplemented|unreachable|vec|write(ln)?|trace|debug|info|warn|error)$"))
+
+; A macro can add items to a type that its code or its arguments name.
+(macro_definition) @macro.reach
+([(source_file (macro_invocation) @macro.reach)
+  (source_file (expression_statement (macro_invocation) @macro.reach))
+  (mod_item body: (declaration_list (macro_invocation) @macro.reach))])
+((impl_item body: (declaration_list (macro_invocation))) @macro.reach)

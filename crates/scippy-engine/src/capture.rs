@@ -62,6 +62,16 @@ impl ExprKind {
     }
 }
 
+/// How a method takes its receiver. Of several that fit, the last one counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SelfForm {
+    Value,
+    Ref,
+    Mut,
+    /// Written with a type of its own.
+    Other,
+}
+
 /// What the first parameter of a method holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receiver {
@@ -117,6 +127,7 @@ enum Capture {
     ChoiceDefault,
     Rebinds,
     Maybe,
+    MacroReach,
     Deferred,
     Literal,
     Binds,
@@ -187,7 +198,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 86] = [
+const FIXED: [(&str, Capture); 87] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -225,6 +236,7 @@ const FIXED: [(&str, Capture); 86] = [
     ("choice.default", Capture::ChoiceDefault),
     ("rebinds", Capture::Rebinds),
     ("maybe", Capture::Maybe),
+    ("macro.reach", Capture::MacroReach),
     ("deferred", Capture::Deferred),
     ("literal", Capture::Literal),
     ("binds", Capture::Binds),
@@ -386,6 +398,8 @@ pub(crate) enum Rule {
     /// Code that can bind nothing: it can be skipped, as a block can, or it only names what it
     /// declares.
     Maybe(Slot),
+    /// Code that a macro can change.
+    MacroReach(Slot),
     /// Code in this span runs later than its place in the text says, such as an annotation that
     /// the program reads as a text. It sees every binding.
     Deferred(Slot),
@@ -523,6 +537,7 @@ pub(crate) struct DefinitionRule {
     /// The name binds in the nearest scope around it that is no part of an expression.
     pub outward: bool,
     pub is_async: bool,
+    pub takes: Option<SelfForm>,
     pub property: bool,
     pub element: Option<usize>,
     pub receiver: Option<Receiver>,
@@ -914,6 +929,7 @@ impl<'q> Shape<'q> {
             Anchor::Rebinds => Rule::Rebinds(self.required(C::Rebinds)?),
             Anchor::Built => Rule::Built(self.required(C::Built)?),
             Anchor::Maybe => Rule::Maybe(self.required(C::Maybe)?),
+            Anchor::MacroReach => Rule::MacroReach(self.required(C::MacroReach)?),
             Anchor::Literal => Rule::Literal {
                 whole: self.required(C::Literal)?,
                 class: self
@@ -1014,6 +1030,15 @@ impl<'q> Shape<'q> {
             positional_only: self.flag("definition.positional")?,
             outward: self.flag("definition.outward")?,
             is_async: self.flag("definition.async")?,
+            takes: self.choice(
+                "definition.takes",
+                &[
+                    ("value", SelfForm::Value),
+                    ("ref", SelfForm::Ref),
+                    ("mut", SelfForm::Mut),
+                    ("other", SelfForm::Other),
+                ],
+            )?,
             property: self.flag("definition.property")?,
             element,
             receiver: self.choice(
@@ -1193,6 +1218,7 @@ enum Anchor {
     Rebinds,
     Built,
     Maybe,
+    MacroReach,
     Deferred,
     Literal,
     Binds,
@@ -1237,6 +1263,7 @@ impl Anchor {
             Capture::Rebinds => Self::Rebinds,
             Capture::Built => Self::Built,
             Capture::Maybe => Self::Maybe,
+            Capture::MacroReach => Self::MacroReach,
             Capture::Deferred => Self::Deferred,
             Capture::Literal => Self::Literal,
             Capture::Binds => Self::Binds,

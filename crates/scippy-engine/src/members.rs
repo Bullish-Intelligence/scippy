@@ -5,14 +5,14 @@ use std::collections::{HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
-use crate::facts::{Binding, ScopeId};
+use crate::facts::{Binding, ScopeId, VALUES};
 use crate::inventory::FileId;
 use crate::order::{Ancestor, Failure};
 use crate::outcome::DefId;
 use crate::resolver::Resolver;
 use crate::span::Span;
 use crate::tables::ClassOrder;
-use crate::typing::Atom;
+use crate::typing::{Atom, Ty};
 
 /// The members of a class by name.
 pub(crate) enum Lookup {
@@ -150,7 +150,14 @@ impl Resolver<'_> {
 
     /// The members of a type that the name at `member` can denote. A pack with a module tree
     /// finds them in the body of the type and in the blocks that add to it.
-    pub fn members_at(&self, file: FileId, member: Span, class: DefId, search: Search) -> Lookup {
+    pub fn members_at(
+        &self,
+        file: FileId,
+        member: Span,
+        class: DefId,
+        args: &[Ty],
+        search: Search,
+    ) -> Lookup {
         let facts = self.facts(file);
         let Some(reference) = facts.ref_at(member).map(|r| facts.reference(r)) else {
             return Lookup::Missing;
@@ -158,9 +165,13 @@ impl Resolver<'_> {
         if self.pack.modules.is_none() {
             return self.class_members(class, &reference.name, search);
         }
-        let entity = self.entity_of(class);
         let from = (file, member.start);
-        let found = self.parts_of_type(&entity, &reference.name, reference.namespace, from);
+        let found = if reference.namespace == VALUES {
+            self.method_of(class, args, &reference.name, from)
+        } else {
+            let entity = self.entity_of(class);
+            self.parts_of_type(&entity, &reference.name, reference.namespace, from)
+        };
         if found.is_empty() {
             Lookup::Missing
         } else {

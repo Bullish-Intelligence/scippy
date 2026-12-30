@@ -19,6 +19,7 @@ mod assemble;
 mod binding_order;
 mod builtins;
 mod capture;
+mod dispatch;
 mod exports;
 mod extract;
 mod facts;

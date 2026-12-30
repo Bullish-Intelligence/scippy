@@ -229,15 +229,38 @@ impl Resolver<'_> {
 
     fn named_type(&self, file: FileId, span: Span, args: Vec<Ty>) -> Ty {
         let path = match self.place_at(file, span) {
-            Place::Type(entity) => return self.project_type(entity.sites()[0], args),
+            Place::Type(entity) => {
+                // Each declaration of a name can stand for another type.
+                let mut out = Ty::new();
+                for &id in entity.sites() {
+                    let one = if self.pack.modules.is_some() && self.has_other_twin(id) {
+                        unknown()
+                    } else {
+                        self.project_type(id, args.clone())
+                    };
+                    extend_unique(&mut out, one);
+                    if self.def(id).kind() != Some(DeclKind::TypeAlias) {
+                        break;
+                    }
+                }
+                return out;
+            }
             Place::Outside(path, _) => {
                 let paths = self.pack.paths.as_ref();
                 paths.map(|p| path.join(&p.separator))
             }
-            // A name that nothing binds is one that every module has.
-            Place::No(Reason::NoBinding) => {
-                let name = self.facts(file).name_at(span);
-                name.and_then(|n| self.pack.types.prelude.get(n).cloned())
+            // A name that nothing binds is one that every module has. A module tree has no other
+            // ones, so there it stands for the type that it names.
+            Place::No(Reason::NoBinding) => self.facts(file).name_at(span).and_then(|n| {
+                let listed = self.pack.types.prelude.get(n).cloned();
+                listed.or_else(|| self.pack.modules.is_some().then(|| n.to_owned()))
+            }),
+            Place::No(_)
+                if self.pack.modules.is_some() && self.facts(file).ref_at(span).is_none() =>
+            {
+                // A word with no reference, such as the name of a primitive type.
+                let word = self.words_in(file, span).next().unwrap_or_default();
+                (word == self.file(file).slice(span)).then(|| word.to_owned())
             }
             Place::Module(_) | Place::Block(..) | Place::No(_) => None,
         };
@@ -317,14 +340,13 @@ impl Resolver<'_> {
     fn receiver_ty(&self, id: DefId, receiver: Receiver, written: Option<Span>) -> Ty {
         let facts = self.facts(id.file());
         let def = self.def(id);
-        let class = if self.pack.modules.is_some() {
-            self.type_around(id.file(), def.name_span.start)
-        } else {
-            let around = facts.scope(def.scope).parent;
-            around
-                .filter(|p| facts.scope(*p).members)
-                .and_then(|p| self.class_of_scope(id.file(), p))
-        };
+        if self.pack.modules.is_some() {
+            return self.self_ty(id.file(), def.name_span.start);
+        }
+        let around = facts.scope(def.scope).parent;
+        let class = around
+            .filter(|p| facts.scope(*p).members)
+            .and_then(|p| self.class_of_scope(id.file(), p));
         let Some(class) = class else {
             return unknown();
         };

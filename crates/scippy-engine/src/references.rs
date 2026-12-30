@@ -132,7 +132,10 @@ impl Resolver<'_> {
             return Answer::unresolved(Reason::TooDeep);
         }
         let unknown = |a: &Atom| matches!(a, Atom::Unknown | Atom::OutsideModule(_));
-        if object.is_empty() || object.iter().any(unknown) {
+        // In a pack with a module tree a value has one type: several say that the code leaves it
+        // open.
+        let open = self.pack.modules.is_some() && object.len() > 1;
+        if object.is_empty() || open || object.iter().any(unknown) {
             return Answer::unresolved(Reason::ReceiverUnknown);
         }
         let mut groups: Vec<Entity> = Vec::new();
@@ -145,12 +148,16 @@ impl Resolver<'_> {
         for atom in object {
             match atom {
                 Atom::Inst(class, _) | Atom::Class(class) | Atom::Super(class) => {
+                    let args = match atom {
+                        Atom::Inst(_, args) => args.as_slice(),
+                        _ => &[],
+                    };
                     let search = if matches!(atom, Atom::Super(_)) {
                         Search::BasesOnly
                     } else {
                         Search::OwnAndBases
                     };
-                    match self.members_at(file, member, *class, search) {
+                    match self.members_at(file, member, *class, args, search) {
                         Lookup::Found(sites) => {
                             if sites != previous {
                                 groups.extend(self.entities(&sites));

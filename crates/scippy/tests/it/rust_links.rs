@@ -740,3 +740,173 @@ fn an_impl_block_of_a_trait_gives_implementations() {
         ]
     );
 }
+
+#[test]
+fn a_function_with_no_receiver_is_no_method() {
+    let index = single(
+        "pub struct S;\npub struct N;\nimpl N {\n    pub fn top() -> Self { N }\n}\npub trait Root {\n    fn root(&self) {}\n}\nimpl S {\n    pub fn root() -> Self { S }\n}\nimpl Root for S {}\nfn f(s: S, n: N) {\n    s.root(/*trait*/);\n    n.top(/*none*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("s.<<root>>(/*trait*/)", "src/lib.rs:7"),
+            ("n.<<top>>(/*none*/)", "none"),
+        ],
+    );
+}
+
+/// A method of the type itself comes first only when no trait method takes the receiver in
+/// another way.
+#[test]
+fn a_method_is_linked_only_when_no_other_one_can_come_first() {
+    let index = single(
+        "pub struct S;\nimpl S {\n    fn show(&mut self) {}\n    fn same(&self) {}\n}\npub trait T {\n    fn show(&self);\n    fn same(&self);\n}\nimpl T for S {\n    fn show(&self) {}\n    fn same(&self) {}\n}\nfn f(s: S) {\n    s.show(/*forms*/);\n    s.same(/*inherent*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("s.<<show>>(/*forms*/)", "none"),
+            ("s.<<same>>(/*inherent*/)", "src/lib.rs:4"),
+        ],
+    );
+}
+
+#[test]
+fn of_several_traits_the_one_that_is_in_scope_gives_the_method() {
+    let index = single(
+        "pub struct S;\npub mod a {\n    pub trait T {\n        fn go(&self);\n    }\n    impl T for crate::S {\n        fn go(&self) {}\n    }\n}\npub mod b {\n    pub trait U {\n        fn go(&self);\n    }\n    impl U for crate::S {\n        fn go(&self) {}\n    }\n}\nmod one {\n    use crate::a::T;\n    fn f(s: crate::S) {\n        s.go(/*named*/);\n    }\n}\nmod both {\n    use crate::a::T;\n    use crate::b::U;\n    fn f(s: crate::S) {\n        s.go(/*both*/);\n    }\n}\nfn twice(s: &S) {\n    s.go(/*neither*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("s.<<go>>(/*named*/)", "src/lib.rs:7"),
+            ("s.<<go>>(/*both*/)", "none"),
+            ("s.<<go>>(/*neither*/)", "none"),
+        ],
+    );
+}
+
+#[test]
+fn a_block_for_one_instance_gives_its_methods_to_that_instance_only() {
+    let index = single(
+        "pub struct G<T>(T);\nimpl G<u8> {\n    fn kind(&self) {}\n}\nimpl G<u16> {\n    fn kind(&self) {\n        self.kind(/*own*/);\n    }\n}\nimpl<T> G<T> {\n    fn all(&self) {\n        self.kind(/*open*/);\n    }\n}\nfn f(a: G<u8>, b: &G<u16>) {\n    a.kind(/*u8*/);\n    b.kind(/*u16*/);\n    b.all(/*any*/);\n    G(1).kind(/*unknown*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("self.<<kind>>(/*own*/)", "src/lib.rs:6"),
+            ("self.<<kind>>(/*open*/)", "none"),
+            ("a.<<kind>>(/*u8*/)", "src/lib.rs:3"),
+            ("b.<<kind>>(/*u16*/)", "src/lib.rs:6"),
+            ("b.<<all>>(/*any*/)", "src/lib.rs:11"),
+            ("G(1).<<kind>>(/*unknown*/)", "none"),
+        ],
+    );
+}
+
+#[test]
+fn an_implementation_for_a_pointer_comes_before_those_of_its_value() {
+    let index = single(
+        "pub trait T {\n    fn go(&self) {}\n    fn other(&self) {}\n}\nimpl<X: T + ?Sized> T for Box<X> {\n    fn go(&self) {}\n}\nfn f(b: Box<dyn T>, d: &dyn T) {\n    b.go(/*boxed*/);\n    d.go(/*bare*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("b.<<go>>(/*boxed*/)", "none"),
+            ("d.<<go>>(/*bare*/)", "src/lib.rs:2"),
+        ],
+    );
+}
+
+/// A name that two builds declare in different ways has no one type.
+#[test]
+fn a_type_that_another_build_takes_from_elsewhere_has_no_link() {
+    let index = single(
+        "#[cfg(x)]\nmod shim {\n    pub struct Lock;\n    impl Lock {\n        pub fn lock(&self) {}\n    }\n}\n#[cfg(not(x))]\nmod shim {\n    pub use other::Lock;\n}\npub struct A;\npub struct B;\nimpl A {\n    fn go(&self) {}\n}\nimpl B {\n    fn go(&self) {}\n}\n#[cfg(x)]\npub type C = A;\n#[cfg(not(x))]\npub type C = B;\nfn f(l: shim::Lock, c: C) {\n    l.lock(/*twin*/);\n    c.go(/*alias*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("l.<<lock>>(/*twin*/)", "none"),
+            ("c.<<go>>(/*alias*/)", "none"),
+        ],
+    );
+}
+
+#[test]
+fn a_macro_can_change_what_a_call_reaches() {
+    let index = single(
+        "pub struct A;\nimpl A {\n    fn go(&self) {}\n}\npub struct L;\npub trait T {\n    fn label(&self) {}\n}\nimpl T for L {}\nmacro_rules! add {\n    () => {\n        impl L {\n            fn label(&self) {}\n        }\n    };\n}\nadd!();\nfn f(a: A, l: L) {\n    let s = stringify!(a.go(/*text*/));\n    a.go(/*before*/);\n    l.label(/*made*/);\n    bind!(a);\n    a.go(/*after*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("a.<<go>>(/*text*/)", "none"),
+            ("a.<<go>>(/*before*/)", "src/lib.rs:3"),
+            ("l.<<label>>(/*made*/)", "none"),
+            ("a.<<go>>(/*after*/)", "none"),
+        ],
+    );
+}
+
+/// A method of a trait can come first only where the trait is in scope.
+#[test]
+fn a_trait_that_is_not_in_scope_takes_no_part() {
+    let index = Index::of(&[
+        (
+            "src/lib.rs",
+            "mod a;\nmod b;\npub struct S;\nimpl S {\n    pub fn go(&self) {}\n}\n",
+        ),
+        (
+            "src/a.rs",
+            "pub trait Every {\n    fn go(self);\n}\nimpl<T> Every for T {\n    fn go(self) {}\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "fn f(s: crate::S) {\n    s.go(/*unseen*/);\n}\nmod seen {\n    use crate::a::Every;\n    fn f(s: crate::S) {\n        s.go(/*seen*/);\n    }\n}\n",
+        ),
+    ]);
+    check(&index, "src/b.rs", &[("s.<<go>>(/*seen*/)", "none")]);
+    let other = Index::of(&[
+        (
+            "src/lib.rs",
+            "mod a;\nmod b;\npub struct S;\nimpl S {\n    pub fn go(&self) {}\n}\n",
+        ),
+        (
+            "src/a.rs",
+            "pub trait Every {\n    fn go(self);\n}\nimpl<T> Every for T {\n    fn go(self) {}\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "fn f(s: crate::S) {\n    s.go(/*unseen*/);\n}\n",
+        ),
+    ]);
+    check(
+        &other,
+        "src/b.rs",
+        &[("s.<<go>>(/*unseen*/)", "src/lib.rs:5")],
+    );
+}
+
+/// The implementation for every type is the one of each type that has the trait.
+#[test]
+fn an_implementation_for_every_type_gives_the_method_of_a_supertrait() {
+    let index = single(
+        "pub trait Base {\n    fn name(&self);\n}\npub trait Full: Base {}\nimpl<T: Full> Base for T {\n    fn name(&self) {}\n}\npub struct S;\nimpl Full for S {}\nfn f(s: S, x: &dyn Full) {\n    s.name(/*every*/);\n    x.name(/*dyn*/);\n}\n",
+    );
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("s.<<name>>(/*every*/)", "src/lib.rs:6"),
+            ("x.<<name>>(/*dyn*/)", "src/lib.rs:2"),
+        ],
+    );
+}
