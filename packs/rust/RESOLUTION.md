@@ -1,19 +1,22 @@
 # What the Rust pack resolves
 
-The pack is tier 1: it reads the code and the manifests, and it does no type inference. It follows the
-rules of the language for names, and it does not guess. A name that it cannot place has no target.
+The pack is tier 1: it reads the code and the manifests. It follows the rules of the language for names,
+and the types that the code writes. It infers no type and it does not guess. A name that it cannot place
+has no target.
 
 ## Files
 
 - `pack.toml`: the table. `[modules]` names the words of a path and the files whose modules lie beside
   them. `[import-tree]` names the nodes of a `use`. `[targets]` names the nodes of a pattern.
-  `[paths.manifests.packages]` names the keys of `Cargo.toml`.
+  `[paths.manifests.packages]` names the keys of `Cargo.toml`. `[types]` names the standard pointers and
+  wrappers by their paths.
 - `declarations.scm`: declarations, patterns, parameters, visibility, and plain references.
-- `paths.scm`: paths, fields of literals, `self.x`, the text of macro calls, and `use`.
+- `paths.scm`: paths, fields of literals, the text of macro calls, and `use`.
+- `types.scm`: the types that the code writes, and the values that have them.
 - `scopes.scm`: scopes, modules, and `impl` blocks.
 
-The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports, types) and
-`packages.rs` (crates). They hold no language name: any pack with a `[modules]` table gets them.
+The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports, parts of types), in
+`typing.rs` and `values.rs` (the type layer, which other packs use too) and in `packages.rs` (crates). They hold no language name: any pack with a `[modules]` table gets them.
 
 ## Resolved
 
@@ -29,7 +32,13 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
   `<T as Trait>::name`.
 - **Types.** The fields and variants of a type, the names in its `impl` blocks in any file, and the default
   methods of its traits. A name of the type itself wins over one of a trait. The fields of a struct
-  literal and of a struct pattern, and `self.field` and `self.method()`.
+  literal and of a struct pattern.
+- **Values.** `value.field` and `value.method()` when the code writes the type of `value`: `self`, a
+  parameter, a field, a `let` with a type, a struct literal, a call of a function or method of the project
+  with a written return type, and chains of these. `?` and `unwrap`/`expect` take the value out of
+  `Option`, `Result` and `anyhow::Result`, `.await` out of an `async` function, and `Box`, `Rc` and `Arc`
+  pass a member on unless it is their own. A type parameter and `dyn Trait` give the methods of their
+  traits. A standard type is known by its path, so a type of the project with such a name is its own type.
 - **Local names.** Names that `let`, `if let`, `while let`, `for`, `match`, closures and parameters bind,
   from the place on where they are visible. Each `let` of one name is a symbol of its own. Generic
   parameters. A nested function does not see the variables around it.
@@ -44,8 +53,13 @@ its type as written. Type arguments that are just parameters of the block or `'_
 
 ## Not resolved
 
-- A field or a method of a value other than `self`: `value.name` needs the type of `value`. This is most of
-  what is missing.
+- A part of a value whose type the code does not write: a closure parameter, a loop variable, a name that
+  a pattern binds, a tuple element, an index, the result of a function outside the project, and the value
+  of a call of a macro. A field or return type that names a type parameter, for the parts of that
+  parameter. A method of a trait that returns `Self`, called on the trait.
+- A method that `Deref` adds, or that a macro or a `derive` makes.
+- `value.name` in a macro call, unless it stands at the start of an argument: `a.b.name` there has no link.
+- A wrapper under a name that the pack does not list, such as `PyResult`.
 - Names of macros, and items that a macro makes. The text of `macro_rules!` is not read.
 - Bindings of a pattern inside a macro call, such as `matches!(x, Some(y) if y > 1)`. If a name outside the
   macro has the same name, the use in the guard links to that one.

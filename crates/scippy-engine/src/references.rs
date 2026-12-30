@@ -62,7 +62,7 @@ impl Resolver<'_> {
             RefKind::ImportName { binding } => self.import_name(file, *binding, r.namespace),
             RefKind::Qualified { object, .. } => {
                 let object_ty = self.ty_of_expr(file, *object);
-                self.member_of(file, &object_ty, name)
+                self.member_of(file, &object_ty, r.span)
             }
         }
     }
@@ -78,7 +78,7 @@ impl Resolver<'_> {
         if self.is_private(&r.name) && !ty.is_empty() && ty.iter().all(outside) {
             return self.plain_ns(file, &r.name, r.span.start, r.namespace);
         }
-        let answer = self.member_of(file, ty, &r.name);
+        let answer = self.member_of(file, ty, r.span);
         let field = |entity: &Entity| {
             let mut kinds = entity.sites().iter().map(|s| self.def(*s).kind());
             kinds.any(|k| k == Some(DeclKind::Field))
@@ -118,8 +118,10 @@ impl Resolver<'_> {
         }
     }
 
-    /// The declarations that a member name denotes on the type of its object.
-    fn member_of(&self, file: FileId, object: &Ty, name: &str) -> Answer {
+    /// The declarations that the member name at `member` denotes on the type of its object.
+    pub(crate) fn member_of(&self, file: FileId, object: &Ty, member: Span) -> Answer {
+        let name = self.facts(file).name_at(member).unwrap_or_default();
+        let object = &self.through_pointers(object, name);
         if let [Atom::Module(unit)] = object.as_slice() {
             return self.module_member(*unit, name);
         }
@@ -148,7 +150,7 @@ impl Resolver<'_> {
                     } else {
                         Search::OwnAndBases
                     };
-                    match self.class_members(*class, name, search) {
+                    match self.members_at(file, member, *class, search) {
                         Lookup::Found(sites) => {
                             if sites != previous {
                                 groups.extend(self.entities(&sites));

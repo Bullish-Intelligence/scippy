@@ -3,6 +3,14 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Make each index of Rust code again: it has more links.
+
+### Changed
+
+- Rust: `value.field` and `value.method()` have a link when the code writes the type of `value`: a parameter, a field, a `let` with a type, a struct literal, a call of a function with a written return type, and chains of these, also through `?`, `unwrap`, `.await`, `Box`, `Rc` and `Arc`, and at the start of an argument of a macro call. A value of an unsure type has no link.
+
 ## [0.12.0] - 2026-12-29
 
 Notes can have more missing links than before: a path to a declaration or a line that is gone now counts.

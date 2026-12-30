@@ -347,8 +347,7 @@ impl<'a> Collector<'a> {
                 .exprs
                 .insert(whole, Expr::Attr { head, member: name });
         }
-        let own = rule.own;
-        self.offer_ns(name, RefKind::Scoped { scope, own }, rule.namespace);
+        self.offer_ns(name, RefKind::Scoped { scope }, rule.namespace);
         Some(())
     }
 
@@ -464,12 +463,13 @@ impl<'a> Collector<'a> {
                 name,
                 object,
                 whole,
+                namespace,
             } => {
                 let kind = RefKind::Qualified {
                     object: m.first(*object)?,
                     whole: m.first(*whole)?,
                 };
-                self.offer(m.first(*name)?, kind);
+                self.offer_ns(m.first(*name)?, kind, *namespace);
             }
         }
         Some(())
@@ -481,9 +481,9 @@ impl<'a> Collector<'a> {
 
     fn offer_ns(&mut self, span: Span, kind: RefKind, namespace: u8) {
         // The general pattern takes every name as a value. A pattern that says more wins.
-        // A call of a part of the own type says more than the name after the dot alone.
+        // A call of a part of a value says more than the name after the dot alone.
         let weight = |kind: &RefKind, namespace: u8| match kind {
-            RefKind::Scoped { own: true, .. } => (rank(kind), FIELDS - namespace),
+            RefKind::Qualified { .. } => (rank(kind), FIELDS - namespace),
             _ => (rank(kind), namespace),
         };
         let kept = self
@@ -524,6 +524,12 @@ impl<'a> Collector<'a> {
             ExprRule::Await { whole, head } => (
                 *whole,
                 Expr::Await {
+                    head: m.first(*head)?,
+                },
+            ),
+            ExprRule::Try { whole, head } => (
+                *whole,
+                Expr::Try {
                     head: m.first(*head)?,
                 },
             ),

@@ -12,6 +12,7 @@ use scippy_model::DeclKind;
 use crate::capture::{Packing, Receiver};
 use crate::facts::{Binding, Expr, RefKind, Written};
 use crate::inventory::FileId;
+use crate::modules::Place;
 use crate::outcome::{DefId, Outcome, Outside, Reason, Target};
 use crate::resolver::{QueryKey, QueryValue, Resolver};
 use crate::span::Span;
@@ -170,6 +171,100 @@ impl Resolver<'_> {
         out.into_ty()
     }
 
+    /// What a name in the code means: in a pack with a module tree what its reference resolves
+    /// to, and else what the name means where it stands.
+    pub(crate) fn meaning(&self, file: FileId, name: &str, span: Span) -> Outcome {
+        let facts = self.facts(file);
+        let reference = facts.ref_at(span);
+        match reference {
+            Some(r) if self.pack.modules.is_some() => self.resolve_reference_inner(file, r).outcome,
+            _ => {
+                let namespace = reference.map_or(0, |r| facts.reference(r).namespace);
+                self.plain_ns(file, name, span.start, namespace).outcome
+            }
+        }
+    }
+
+    /// The type of a written type that other code reads, such as a return type or the type of a
+    /// field. A type variable says nothing there: a call or an instance fixes it.
+    pub(crate) fn outward_ty(&self, file: FileId, span: Span, holder: Option<Atom>) -> Ty {
+        if self.pack.modules.is_some() {
+            let ty = self.ty_of_annotation(file, span, holder);
+            return ty.into_iter().map(|atom| self.closed(atom)).collect();
+        }
+        if self.names_open_variable(file, span, holder.as_ref()) {
+            return unknown();
+        }
+        self.ty_of_annotation(file, span, holder)
+    }
+
+    /// The atom with each type variable in it unknown.
+    fn closed(&self, atom: Atom) -> Atom {
+        let all = |args: Vec<Ty>| {
+            let close = |arg: Ty| arg.into_iter().map(|a| self.closed(a)).collect();
+            args.into_iter().map(close).collect()
+        };
+        match atom {
+            Atom::Inst(class, _) if self.def(class).kind() == Some(DeclKind::TypeParameter) => {
+                Atom::Unknown
+            }
+            Atom::Inst(class, args) => Atom::Inst(class, all(args)),
+            Atom::Ext(name, args) => Atom::Ext(name, all(args)),
+            other => other,
+        }
+    }
+
+    /// A written type in a pack with a module tree: the type or the path that it names, with its
+    /// arguments.
+    fn placed_ty(&self, file: FileId, span: Span) -> Ty {
+        match self.facts(file).exprs.get(&span) {
+            Some(Expr::Wrap { head }) => self.ty_of_annotation(file, *head, None),
+            Some(Expr::Index { head, args }) => {
+                let args = self.annotation_args(file, args, None);
+                self.named_type(file, *head, args)
+            }
+            _ => self.named_type(file, span, Vec::new()),
+        }
+    }
+
+    fn named_type(&self, file: FileId, span: Span, args: Vec<Ty>) -> Ty {
+        let path = match self.place_at(file, span) {
+            Place::Type(entity) => return self.project_type(entity.sites()[0], args),
+            Place::Outside(path, _) => {
+                let paths = self.pack.paths.as_ref();
+                paths.map(|p| path.join(&p.separator))
+            }
+            // A name that nothing binds is one that every module has.
+            Place::No(Reason::NoBinding) => {
+                let name = self.facts(file).name_at(span);
+                name.and_then(|n| self.pack.types.prelude.get(n).cloned())
+            }
+            Place::Module(_) | Place::Block(..) | Place::No(_) => None,
+        };
+        path.map_or_else(unknown, |path| vec![Atom::Ext(path, args)])
+    }
+
+    /// A type of the project with the arguments that the code wrote. A name for another type
+    /// stands for that type. Its first argument can be the one of the name.
+    fn project_type(&self, id: DefId, args: Vec<Ty>) -> Ty {
+        let def = self.def(id);
+        if def.kind() != Some(DeclKind::TypeAlias) {
+            return vec![Atom::Inst(id, args)];
+        }
+        let Some(aliased) = def.written().and_then(|w| w.ty) else {
+            return unknown();
+        };
+        let mut ty = self.ty_of_annotation(id.file(), aliased, None);
+        if let [Atom::Ext(_, inner)] = ty.as_mut_slice()
+            && let (Some(first), Some(given)) = (inner.first_mut(), args.first())
+            && matches!(first.as_slice(), [Atom::Inst(p, _)]
+                if self.def(*p).kind() == Some(DeclKind::TypeParameter))
+        {
+            first.clone_from(given);
+        }
+        ty
+    }
+
     /// The type of a declaration. A name that depends on its own type has the least type that
     /// holds all of its sources: a cycle adds nothing.
     pub fn def_ty(&self, id: DefId) -> Ty {
@@ -198,10 +293,15 @@ impl Resolver<'_> {
             return self.receiver_ty(id, receiver, written.ty);
         }
         if let Some(ty) = written.ty {
-            if self.is_member(id) && self.names_open_variable(id.file(), ty, None) {
-                return unknown();
-            }
-            return self.packed(written.packing, self.ty_of_annotation(id.file(), ty, None));
+            // A field is read through a value, also where the scope of its type holds no
+            // members.
+            let field = self.pack.modules.is_some() && def.kind() == Some(DeclKind::Field);
+            let ty = if field || self.is_member(id) {
+                self.outward_ty(id.file(), ty, None)
+            } else {
+                self.ty_of_annotation(id.file(), ty, None)
+            };
+            return self.packed(written.packing, ty);
         }
         self.ty_of_assignment(id, written)
     }
@@ -216,11 +316,15 @@ impl Resolver<'_> {
     /// names nothing the engine knows, such as a type variable with no bound, says nothing.
     fn receiver_ty(&self, id: DefId, receiver: Receiver, written: Option<Span>) -> Ty {
         let facts = self.facts(id.file());
-        let class = facts
-            .scope(self.def(id).scope)
-            .parent
-            .filter(|p| facts.scope(*p).members)
-            .and_then(|p| self.class_of_scope(id.file(), p));
+        let def = self.def(id);
+        let class = if self.pack.modules.is_some() {
+            self.type_around(id.file(), def.name_span.start)
+        } else {
+            let around = facts.scope(def.scope).parent;
+            around
+                .filter(|p| facts.scope(*p).members)
+                .and_then(|p| self.class_of_scope(id.file(), p))
+        };
         let Some(class) = class else {
             return unknown();
         };
@@ -307,6 +411,9 @@ impl Resolver<'_> {
         if let Some(class) = self.written_class(file, span) {
             return vec![Atom::Inst(class, Vec::new())];
         }
+        if self.pack.modules.is_some() {
+            return self.placed_ty(file, span);
+        }
         let Some(expr) = self.facts(file).exprs.get(&span) else {
             return self.annotation_name(file, span, holder);
         };
@@ -348,9 +455,11 @@ impl Resolver<'_> {
                 }
                 vec![Atom::Builtin(class.clone(), args)]
             }
-            Expr::Call { .. } | Expr::Builtin { .. } | Expr::Await { .. } | Expr::Slice { .. } => {
-                unknown()
-            }
+            Expr::Call { .. }
+            | Expr::Builtin { .. }
+            | Expr::Await { .. }
+            | Expr::Try { .. }
+            | Expr::Slice { .. } => unknown(),
         }
     }
 

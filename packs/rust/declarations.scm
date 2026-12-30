@@ -50,7 +50,8 @@
 ; Parameters of functions and of closures.
 (parameter pattern: (identifier) @name @definition.parameter)
 (closure_parameters (identifier) @name @definition.parameter)
-(self_parameter (self) @name @definition.parameter)
+((self_parameter (self) @name @definition.parameter)
+  (#set! definition.receiver "instance"))
 (function_item
   parameters: (parameters (parameter pattern: [
     (tuple_pattern) (tuple_struct_pattern) (struct_pattern) (slice_pattern) (ref_pattern)
@@ -125,5 +126,8 @@
 (identifier) @reference
 (type_identifier) @reference.type
 (self) @reference
-; A field or a method of a value. The type of the value decides, and the pack does not know it.
-(field_expression field: (field_identifier) @reference.member)
+; A field or a method of a value. The type of the value decides. A call names a method.
+((field_expression value: (_) @reference.object field: (field_identifier) @reference.member) @reference.qualified
+  (#set! reference.namespace "field"))
+((call_expression function: (field_expression value: (_) @reference.object field: (field_identifier) @reference.member) @reference.qualified))
+((generic_function function: (field_expression value: (_) @reference.object field: (field_identifier) @reference.member) @reference.qualified))

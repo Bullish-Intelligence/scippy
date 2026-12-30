@@ -83,6 +83,14 @@ pub(crate) struct RawTypes {
     #[serde(default)]
     base_members: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    prelude: BTreeMap<String, String>,
+    #[serde(default)]
+    pointers: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    unwraps: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    keeps_type: Vec<String>,
+    #[serde(default)]
     class_wrappers: Vec<String>,
     #[serde(default)]
     wrapping_builtins: Vec<String>,
@@ -178,6 +186,16 @@ pub(crate) struct TypeTable {
     /// Built-in classes whose call gives what their argument is or does, not one of their
     /// instances.
     pub wrapping_builtins: Vec<String>,
+    /// The path of each name that every module of a pack with a module tree has.
+    pub prelude: BTreeMap<String, String>,
+    /// The paths of the types that pass a member on to the value that they hold, each with the
+    /// members that are its own.
+    pub pointers: BTreeMap<String, Vec<String>>,
+    /// The paths of the wrappers, each with the methods that take the value out. An expression
+    /// that the queries mark as such takes it out too.
+    pub unwraps: BTreeMap<String, Vec<String>>,
+    /// Methods that give the type of their object, when its type declares no such method.
+    pub keeps_type: Vec<String>,
     /// Written wrappers that name the class itself, not its instances.
     pub class_wrappers: Vec<String>,
     /// Containers: the arguments that a loop yields.
@@ -212,6 +230,10 @@ impl TryFrom<RawTypes> for TypeTable {
             super_names: raw.super_names,
             base_members: raw.base_members,
             wrappers: picks(raw.wrappers).map_err(|e| bad(format!("types.wrappers {e}")))?,
+            prelude: raw.prelude,
+            pointers: raw.pointers,
+            unwraps: raw.unwraps,
+            keeps_type: raw.keeps_type,
             class_wrappers: raw.class_wrappers,
             wrapping_builtins: raw.wrapping_builtins,
             iterate: picks(raw.iterate).map_err(|e| bad(format!("types.iterate {e}")))?,

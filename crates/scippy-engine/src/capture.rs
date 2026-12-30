@@ -19,6 +19,7 @@ pub(crate) enum ExprKind {
     Attr,
     Call,
     Await,
+    Try,
     Index,
     Slice,
     Wrap,
@@ -32,10 +33,11 @@ pub(crate) enum ExprKind {
 }
 
 impl ExprKind {
-    const ALL: [(&'static str, ExprKind); 13] = [
+    const ALL: [(&'static str, ExprKind); 14] = [
         ("attr", Self::Attr),
         ("call", Self::Call),
         ("await", Self::Await),
+        ("try", Self::Try),
         ("index", Self::Index),
         ("slice", Self::Slice),
         ("wrap", Self::Wrap),
@@ -455,8 +457,6 @@ pub(crate) struct ScopedRule {
     pub scope: Option<Slot>,
     pub name: Slot,
     pub namespace: u8,
-    /// The scope is a value of the type that holds the code.
-    pub own: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -549,6 +549,7 @@ pub(crate) enum MemberRule {
         name: Slot,
         object: Slot,
         whole: Slot,
+        namespace: u8,
     },
 }
 
@@ -565,6 +566,10 @@ pub(crate) enum ExprRule {
         head: Slot,
     },
     Await {
+        whole: Slot,
+        head: Slot,
+    },
+    Try {
         whole: Slot,
         head: Slot,
     },
@@ -851,7 +856,6 @@ impl<'q> Shape<'q> {
                 namespace: self
                     .namespace("path.namespace")?
                     .ok_or_else(|| RuleError::new("the rule needs path.namespace"))?,
-                own: self.flag("path.own")?,
             }),
             Anchor::ImportTree => Rule::ImportTree(self.required(C::ImportTree)?),
             Anchor::ModuleFile => Rule::ModuleFile {
@@ -1085,6 +1089,7 @@ impl<'q> Shape<'q> {
             name,
             object: self.required(C::ReferenceObject)?,
             whole: self.required(C::ReferenceQualified)?,
+            namespace: self.namespace("reference.namespace")?.unwrap_or(VALUES),
         })
     }
 
@@ -1111,6 +1116,10 @@ impl<'q> Shape<'q> {
                 head: self.required(C::ExprHead)?,
             },
             ExprKind::Await => ExprRule::Await {
+                whole,
+                head: self.required(C::ExprHead)?,
+            },
+            ExprKind::Try => ExprRule::Try {
                 whole,
                 head: self.required(C::ExprHead)?,
             },

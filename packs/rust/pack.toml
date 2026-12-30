@@ -1,12 +1,12 @@
 # The Rust pack, tier 1: the table. The queries are in the `.scm` files of this folder.
-# `RESOLUTION.md` says what the pack resolves. It does no type inference.
+# `RESOLUTION.md` says what the pack resolves. It reads written types and infers none.
 [pack]
 id = "rust"
 name = "Rust"
 grammar = "rust"
 extensions = [".rs"]
 skip_dirs = [".git", "target"]
-queries = ["declarations.scm", "paths.scm", "scopes.scm"]
+queries = ["declarations.scm", "paths.scm", "scopes.scm", "types.scm"]
 
 # What the symbols are made of. The module of a file has its whole path: a crate can hold both
 # `src/lib.rs` and `src/main.rs`, and they are two modules.
@@ -78,3 +78,22 @@ is_shared = "workspace"
 
 [types]
 class_order = "c3"
+keeps_type = ["clone"]
+
+# The names of the standard types that every module has. A type is known by its path.
+[types.prelude]
+Box = "std::boxed::Box"
+Option = "std::option::Option"
+Result = "std::result::Result"
+
+# A call through a pointer reaches the value that it holds, unless the method is the pointer's.
+[types.pointers]
+"std::boxed::Box" = ["clone", "as_ref", "as_mut", "borrow", "borrow_mut", "deref", "deref_mut"]
+"std::rc::Rc" = ["clone", "as_ref", "as_mut", "borrow", "borrow_mut", "deref", "deref_mut"]
+"std::sync::Arc" = ["clone", "as_ref", "as_mut", "borrow", "borrow_mut", "deref", "deref_mut"]
+
+# `?` and these methods take the value out.
+[types.unwraps]
+"std::option::Option" = ["unwrap", "expect"]
+"std::result::Result" = ["unwrap", "expect"]
+"anyhow::Result" = ["unwrap", "expect"]

@@ -148,6 +148,26 @@ impl Resolver<'_> {
         self.class_of_scope(file, scope)
     }
 
+    /// The members of a type that the name at `member` can denote. A pack with a module tree
+    /// finds them in the body of the type and in the blocks that add to it.
+    pub fn members_at(&self, file: FileId, member: Span, class: DefId, search: Search) -> Lookup {
+        let facts = self.facts(file);
+        let Some(reference) = facts.ref_at(member).map(|r| facts.reference(r)) else {
+            return Lookup::Missing;
+        };
+        if self.pack.modules.is_none() {
+            return self.class_members(class, &reference.name, search);
+        }
+        let entity = self.entity_of(class);
+        let from = (file, member.start);
+        let found = self.parts_of_type(&entity, &reference.name, reference.namespace, from);
+        if found.is_empty() {
+            Lookup::Missing
+        } else {
+            Lookup::Found(found)
+        }
+    }
+
     /// The members called `name` of a class: the first class in the order that declares one.
     pub fn class_members(&self, class: DefId, name: &str, search: Search) -> Lookup {
         self.members_from(class, name, search, &mut Vec::new())

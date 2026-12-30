@@ -193,7 +193,6 @@ impl Resolver<'_> {
         let r = self.facts(file).reference(index);
         let (at, name) = (r.span.start, r.name.as_str());
         let route = match &r.kind {
-            RefKind::Scoped { own: true, .. } => Route::Typed,
             RefKind::Scoped { .. } => Route::Module,
             RefKind::PathSegment { .. } => Route::Segment,
             RefKind::ImportName { .. } => Route::Import,
@@ -201,8 +200,10 @@ impl Resolver<'_> {
         };
         let outcome = match &r.kind {
             RefKind::Plain => self.name_at(file, name, at, r.namespace),
-            RefKind::Scoped { scope, own } => {
-                self.scoped(file, name, at, *scope, *own, r.namespace)
+            RefKind::Scoped { scope } => self.scoped(file, name, at, *scope, r.namespace),
+            RefKind::Qualified { object, .. } => {
+                let object = self.ty_of_expr(file, *object);
+                return self.member_of(file, &object, r.span);
             }
             RefKind::PathSegment { prefix, tree } => {
                 let names = self.split_keeping_root(prefix);
@@ -215,10 +216,9 @@ impl Resolver<'_> {
                 },
                 ANY,
             ),
-            RefKind::Member
-            | RefKind::Qualified { .. }
-            | RefKind::Named { .. }
-            | RefKind::Field { .. } => Outcome::no(Reason::NoObject),
+            RefKind::Member | RefKind::Named { .. } | RefKind::Field { .. } => {
+                Outcome::no(Reason::NoObject)
+            }
         };
         match outcome {
             Outcome::Unresolved(reason) => Answer::unresolved(reason),
@@ -232,15 +232,9 @@ impl Resolver<'_> {
         name: &str,
         at: u32,
         scope: Option<Span>,
-        own: bool,
         namespace: u8,
     ) -> Outcome {
         let place = match scope {
-            _ if own => match self.own_type(file, at) {
-                // A type outside the project has parts of its own, and they come first.
-                Place::Block(..) => Place::No(Reason::ReceiverUnknown),
-                found => found,
-            },
             Some(scope) => self.place_at(file, scope),
             None => {
                 return self
@@ -701,8 +695,7 @@ impl Resolver<'_> {
         found
     }
 
-    /// A part of a type: a name in its body or in an extension of it. A name that no interface
-    /// gives wins over one of an interface. Several interfaces can give one name.
+    /// A part of a type, also of a type that another name stands for.
     fn part_of_type(&self, entity: &Entity, name: &str, namespace: u8, from: Spot) -> Outcome {
         let answer = |found: Vec<DefId>| {
             self.answer_of(self.entities(&found), Reason::MemberNotFound, Route::Typed)
@@ -721,6 +714,22 @@ impl Resolver<'_> {
                 place => self.part_of(&place, name, namespace, from),
             };
         }
+        answer(self.parts_of_type(entity, name, namespace, from))
+    }
+
+    /// The declarations of a part of a type: in its body or in an extension of it. A name that no
+    /// interface gives wins over one of an interface. Several interfaces can give one name.
+    pub(crate) fn parts_of_type(
+        &self,
+        entity: &Entity,
+        name: &str,
+        namespace: u8,
+        from: Spot,
+    ) -> Vec<DefId> {
+        let own = self.own_parts(entity, name, namespace);
+        if !own.is_empty() {
+            return own;
+        }
         let mut interfaces: Vec<(FileId, Span)> = Vec::new();
         for id in entity.sites() {
             let bounds = self.def(*id).written().map(|w| w.bounds.as_slice());
@@ -736,7 +745,7 @@ impl Resolver<'_> {
                 found.retain(|id| self.def(*id).public);
             }
             match block.interface {
-                None if !found.is_empty() => return answer(found),
+                None if !found.is_empty() => return found,
                 None => {}
                 Some(interface) => {
                     through_interface.extend(found);
@@ -745,7 +754,7 @@ impl Resolver<'_> {
             }
         }
         if !through_interface.is_empty() {
-            return answer(through_interface);
+            return through_interface;
         }
         // An interface can give the part itself, for every type that implements it.
         let mut given = Vec::new();
@@ -762,7 +771,7 @@ impl Resolver<'_> {
             }
             given.extend(self.own_parts(&interface, name, namespace));
         }
-        answer(given)
+        given
     }
 
     /// The extensions of each type of the project. While the resolver collects them, there are none:
@@ -851,13 +860,21 @@ impl Resolver<'_> {
         Place::No(Reason::ReceiverUnknown)
     }
 
+    /// The type of the project whose declaration or extension holds the code at `at`.
+    pub(crate) fn type_around(&self, file: FileId, at: u32) -> Option<DefId> {
+        match self.own_type(file, at) {
+            Place::Type(entity) => Some(entity.sites()[0]),
+            _ => None,
+        }
+    }
+
     /// What the written type or path at `span` stands for.
-    fn place_at(&self, file: FileId, span: Span) -> Place {
+    pub(crate) fn place_at(&self, file: FileId, span: Span) -> Place {
         let facts = self.facts(file);
         let mut span = span;
         for _ in 0..64 {
             match facts.exprs.get(&span) {
-                Some(Expr::Wrap { head }) => span = *head,
+                Some(Expr::Wrap { head } | Expr::Index { head, .. }) => span = *head,
                 Some(Expr::Attr { head, member }) => {
                     if facts.ref_at(*member).is_some() {
                         span = *member;
@@ -879,9 +896,7 @@ impl Resolver<'_> {
         };
         let r = facts.reference(index);
         let outcome = match &r.kind {
-            RefKind::Scoped { scope, own } => {
-                self.scoped(file, &r.name, span.start, *scope, *own, TYPES)
-            }
+            RefKind::Scoped { scope } => self.scoped(file, &r.name, span.start, *scope, TYPES),
             _ => match self.word(file, span.start, &r.name) {
                 Some(place) => return place,
                 None => self.lexical(file, &r.name, span.start, TYPES, None, Globs::Follow),

@@ -534,3 +534,171 @@ impl<T> Drop for S<T> {
     want.sort_unstable();
     assert_eq!(methods, want);
 }
+
+/// Each way that the code writes the type of a value: the calls on it lead to the type's parts.
+#[test]
+fn a_value_links_to_the_parts_of_its_written_type() {
+    let index = single(
+        r#"use std::sync::Arc;
+pub struct A { pub next: Box<A>, pub name: u8 }
+impl A {
+    pub fn new() -> Self { todo!() }
+    pub fn run(&self) {}
+    pub fn name(&self) {}
+    pub fn maybe() -> Option<A> { None }
+    pub fn tried() -> Result<Self, ()> { todo!() }
+    pub async fn later() -> A { todo!() }
+}
+pub struct Pair(u8);
+impl Pair { pub fn run(&self) {} }
+type Shared = Arc<A>;
+type Fallible<T> = Result<T, ()>;
+fn give() -> &'static A { todo!() }
+fn fallible() -> Fallible<A> { todo!() }
+async fn f(p: &A, q: &mut Box<A>, s: Shared) -> Result<(), ()> {
+    p.run(/*param*/);
+    q.run(/*boxed*/);
+    s.run(/*alias*/);
+    p.next.run(/*field*/);
+    p.name(/*method*/);
+    let _ = p.name/*read*/;
+    let t: A = todo!();
+    t.run(/*typed*/);
+    let l = A { next: todo!(), name: 0 };
+    l.run(/*literal*/);
+    let c = A::new();
+    c.run(/*constructed*/);
+    let u = Pair(1);
+    u.run(/*tuple*/);
+    give().run(/*returned*/);
+    A::new().next.run(/*chain*/);
+    A::tried()?.run(/*tried*/);
+    fallible()?.run(/*aliased*/);
+    A::maybe().expect("x").run(/*expected*/);
+    A::later().await.run(/*awaited*/);
+    A::later().run(/*future*/);
+    c.clone().run(/*cloned*/);
+    s.clone().run(/*cloned_arc*/);
+    assert!(p.run(/*in_macro*/) == ());
+    w!("{}", p.next.run(/*macro_chain*/));
+    w!("{}", c.name);
+    Ok(())
+}
+"#,
+    );
+    let run = "src/lib.rs:5";
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("p.<<run>>(/*param*/)", run),
+            ("q.<<run>>(/*boxed*/)", run),
+            ("s.<<run>>(/*alias*/)", run),
+            ("p.<<next>>.run(/*field*/)", "src/lib.rs:2"),
+            ("p.next.<<run>>(/*field*/)", run),
+            ("p.<<name>>(/*method*/)", "src/lib.rs:6"),
+            ("p.<<name>>/*read*/", "src/lib.rs:2"),
+            ("t.<<run>>(/*typed*/)", run),
+            ("l.<<run>>(/*literal*/)", run),
+            ("c.<<run>>(/*constructed*/)", run),
+            ("u.<<run>>(/*tuple*/)", "src/lib.rs:12"),
+            ("give().<<run>>(/*returned*/)", run),
+            ("A::new().next.<<run>>(/*chain*/)", run),
+            ("A::tried()?.<<run>>(/*tried*/)", run),
+            ("fallible()?.<<run>>(/*aliased*/)", run),
+            ("expect(\"x\").<<run>>(/*expected*/)", run),
+            ("A::later().await.<<run>>(/*awaited*/)", run),
+            // The call gives a future, which has no such method.
+            ("A::later().<<run>>(/*future*/)", "none"),
+            ("c.clone().<<run>>(/*cloned*/)", run),
+            ("s.clone().<<run>>(/*cloned_arc*/)", run),
+            ("p.<<run>>(/*in_macro*/)", run),
+            // The text of a macro is read only at the start of an argument.
+            ("p.next.<<run>>(/*macro_chain*/)", "none"),
+            ("c.<<name>>);", "src/lib.rs:2"),
+        ],
+    );
+}
+
+/// Places where a name alone would lead to a wrong method.
+#[test]
+fn a_value_of_an_unsure_type_links_to_nothing() {
+    let index = single(
+        r#"use std::ops::Deref;
+use std::sync::Arc;
+pub struct A;
+impl A {
+    pub fn new() -> Self { A }
+    pub fn run(&self) {}
+    pub fn len(&self) -> usize { 0 }
+    pub fn clone(&self) -> A { A }
+    pub fn maybe() -> Option<A> { None }
+}
+pub struct B;
+impl B { pub fn run(&self) {} }
+pub struct Inner;
+impl Inner { pub fn run(&self) {} }
+pub struct Wrapper(Inner);
+impl Deref for Wrapper { type Target = Inner; fn deref(&self) -> &Inner { &self.0 } }
+pub trait Tr {
+    fn go(&self) {}
+    fn same(&self) -> Self;
+    fn twice(&self) { self.go(/*own*/); }
+}
+impl Tr for A {}
+fn opaque<T>(x: T) -> T { x }
+pub struct Held<T: Tr> { item: T }
+fn f<T: Tr>(x: A, o: Option<B>, v: Vec<B>, w: Wrapper, a: Arc<A>, t: T, d: Box<dyn Tr>, av: Vec<A>, h: Held<A>) {
+    let x = opaque(x);
+    x.run(/*shadow*/);
+    v.iter().for_each(|x| x.run(/*closure*/));
+    match o { Some(x) => x.run(/*match*/), None => {} }
+    if let Some(x) = o { x.run(/*if_let*/); }
+    for x in v { x.run(/*for*/); }
+    w.run(/*deref*/);
+    a.clone(/*arc*/);
+    t.go(/*bound*/);
+    d.go(/*dyn*/);
+    av.len(/*vec*/);
+    A::maybe().clone(/*option*/);
+    A::maybe().run(/*no_unwrap*/);
+    A::maybe().unwrap().run(/*unwrap*/);
+    A::same(&x).run(/*implementer*/);
+    h.item.go(/*open_field*/);
+    let y: A = todo!();
+    assert!(y.len(/*macro*/) == 0);
+    if let Some(y) = o { println!("{}", y.run(/*macro_shadow*/)); }
+    assert!(v.iter().all(|y| { y.run(/*macro_closure*/); true }));
+    println!("{:?}", ((|y: B| y.run(/*typed_closure*/))(B), 1));
+}
+"#,
+    );
+    let none = "none";
+    check(
+        &index,
+        "src/lib.rs",
+        &[
+            ("self.<<go>>(/*own*/)", "src/lib.rs:18"),
+            ("x.<<run>>(/*shadow*/)", none),
+            ("x.<<run>>(/*closure*/)", none),
+            ("x.<<run>>(/*match*/)", none),
+            ("x.<<run>>(/*if_let*/)", none),
+            ("x.<<run>>(/*for*/)", none),
+            ("w.<<run>>(/*deref*/)", none),
+            ("a.<<clone>>(/*arc*/)", none),
+            ("t.<<go>>(/*bound*/)", "src/lib.rs:18"),
+            ("d.<<go>>(/*dyn*/)", "src/lib.rs:18"),
+            ("av.<<len>>(/*vec*/)", none),
+            ("A::maybe().<<clone>>(/*option*/)", none),
+            ("A::maybe().<<run>>(/*no_unwrap*/)", none),
+            ("unwrap().<<run>>(/*unwrap*/)", "src/lib.rs:6"),
+            ("A::same(&x).<<run>>(/*implementer*/)", none),
+            ("h.item.<<go>>(/*open_field*/)", none),
+            ("y.<<len>>(/*macro*/)", "src/lib.rs:7"),
+            ("y.<<run>>(/*macro_shadow*/)", none),
+            ("y.<<run>>(/*macro_closure*/)", none),
+            // The type of a closure parameter in a macro is not read.
+            ("y.<<run>>(/*typed_closure*/)", none),
+        ],
+    );
+}

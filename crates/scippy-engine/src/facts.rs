@@ -311,11 +311,9 @@ pub enum RefKind {
         tree: Option<Span>,
     },
     /// The last name of a path such as `a::b`: the name in what `scope` names. Without a scope, the
-    /// path starts at the packages. `own` says that the scope is a value of the type that holds
-    /// the code, such as `self` in `self.name`.
+    /// path starts at the packages.
     Scoped {
         scope: Option<Span>,
-        own: bool,
     },
 }
 
@@ -381,6 +379,10 @@ pub enum Expr {
         head: Span,
     },
     Await {
+        head: Span,
+    },
+    /// The value that a wrapper holds, which the code takes out or returns from the function.
+    Try {
         head: Span,
     },
     Index {

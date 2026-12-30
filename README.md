@@ -32,8 +32,8 @@ members and standard-library builtin stubs, and repairs the Python 3.14 syntax t
 does not parse.
 
 **Rust** (`packs/rust`) links names, paths and imports across the modules and crates of a workspace,
-and the fields and methods that code reaches through a type or `self`. It does no type inference, so
-`value.method()` has no link. [RESOLUTION.md](packs/rust/RESOLUTION.md) has the list and the measured
+and the fields and methods that code reaches through a type, `self`, or a value whose type the code writes.
+It infers no types, so a value from a closure parameter or a loop, for one, has no link. [RESOLUTION.md](packs/rust/RESOLUTION.md) has the list and the measured
 accuracy.
 
 **Go** (`packs/go`) follows the Go specification for names, packages and `go.mod`, and reads written

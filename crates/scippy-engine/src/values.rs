@@ -63,15 +63,19 @@ impl Resolver<'_> {
         match expr {
             Expr::Wrap { head } => self.ty_of_expr(file, *head),
             Expr::None => vec![Atom::None],
-            Expr::Attr { head, member } => {
-                let object = self.ty_of_expr(file, *head);
-                let name = self
-                    .facts(file)
-                    .name_at(*member)
-                    .unwrap_or_default()
-                    .to_owned();
-                self.member_ty(file, &object, &name)
-            }
+            Expr::Attr { head, member } => match self.path_part(file, *member) {
+                Some(found) => self.ty_of_outcome(&found),
+                None => {
+                    let object = self.ty_of_expr(file, *head);
+                    let name = self
+                        .facts(file)
+                        .name_at(*member)
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.member_ty(file, &object, &name)
+                }
+            },
+            Expr::Try { head } => self.opened(&self.ty_of_expr(file, *head)),
             Expr::Call { head } => self.call_ty(file, span, *head, Calling::Direct),
             Expr::Builtin { name, value } => {
                 if self.names_builtin(file, *name) {
@@ -94,6 +98,16 @@ impl Resolver<'_> {
             }
             Expr::Union(_) | Expr::Tuple(_) | Expr::Str { .. } => unknown(),
         }
+    }
+
+    /// What the name at `member` means, when it is a part of a written path and no part of a
+    /// value. Only a pack with a module tree resolves such a path as a whole.
+    fn path_part(&self, file: FileId, member: Span) -> Option<Outcome> {
+        self.pack.modules.as_ref()?;
+        let facts = self.facts(file);
+        let reference = facts.ref_at(member)?;
+        matches!(facts.reference(reference).kind, RefKind::Scoped { .. })
+            .then(|| self.resolve_reference_inner(file, reference).outcome)
     }
 
     /// Nothing but the built-ins binds the name at `span`.
@@ -141,11 +155,7 @@ impl Resolver<'_> {
 
     /// The type of the declarations that bind the name where the code at `span` reads it.
     fn declared_ty(&self, file: FileId, name: &str, span: Span) -> Ty {
-        let facts = self.facts(file);
-        let namespace = facts
-            .ref_at(span)
-            .map_or(0, |r| facts.reference(r).namespace);
-        match self.plain_ns(file, name, span.start, namespace).outcome {
+        match self.meaning(file, name, span) {
             Outcome::Resolved(Target::Builtin(DeclKind::Class)) => {
                 vec![Atom::Builtin(name.to_owned(), Vec::new())]
             }
@@ -207,6 +217,11 @@ impl Resolver<'_> {
     /// The type of a call. `call` is the span of the whole call, and `callee` the span of the
     /// called expression.
     fn call_ty(&self, file: FileId, call: Span, callee: Span, calling: Calling) -> Ty {
+        if calling == Calling::Direct
+            && let Some(passed) = self.passed_call(file, callee)
+        {
+            return passed;
+        }
         let callee_name = self.facts(file).name_at(callee).unwrap_or_default();
         if self.pack.types.super_names.iter().any(|s| s == callee_name) {
             return self.super_ty(file, call, callee);
@@ -243,6 +258,88 @@ impl Resolver<'_> {
             out.extend(result);
         }
         out.into_ty()
+    }
+
+    /// A call whose result the type of the object alone gives: a method that takes the value out
+    /// of a wrapper, or one that gives the type of its object. A type of the project that declares
+    /// the method itself says what the method returns.
+    fn passed_call(&self, file: FileId, callee: Span) -> Option<Ty> {
+        let facts = self.facts(file);
+        let reference = facts.reference(*facts.index.qualified.get(&callee)?);
+        let RefKind::Qualified { object, .. } = reference.kind else {
+            return None;
+        };
+        let (name, member) = (reference.name.as_str(), reference.span);
+        let types = &self.pack.types;
+        let keeps = types.keeps_type.iter().any(|m| m == name);
+        let opens = types
+            .unwraps
+            .values()
+            .any(|own| own.iter().any(|m| m == name));
+        if !(keeps || opens) {
+            return None;
+        }
+        let object = self.ty_of_expr(file, object);
+        match object.as_slice() {
+            [Atom::Ext(path, _)]
+                if types
+                    .unwraps
+                    .get(path)
+                    .is_some_and(|own| own.iter().any(|m| m == name)) =>
+            {
+                Some(self.opened(&object))
+            }
+            [Atom::Ext(..)] if keeps => Some(object),
+            [Atom::Inst(class, _)]
+                if keeps
+                    && matches!(
+                        self.members_at(file, member, *class, Search::OwnAndBases),
+                        Lookup::Missing
+                    ) =>
+            {
+                Some(object)
+            }
+            _ => None,
+        }
+    }
+
+    /// The value that a wrapper of the pack holds.
+    fn opened(&self, ty: &Ty) -> Ty {
+        let mut out = Ty::new();
+        for atom in ty {
+            let held = match atom {
+                Atom::Ext(path, args) if self.pack.types.unwraps.contains_key(path) => {
+                    args.first().cloned().unwrap_or_else(unknown)
+                }
+                other => unknown_after(other),
+            };
+            extend_unique(&mut out, held);
+        }
+        out
+    }
+
+    /// The type that a member called `name` is read from. A pointer of the pack passes it on to
+    /// the value that it holds, unless the member is one of its own.
+    pub(crate) fn through_pointers(&self, ty: &Ty, name: &str) -> Ty {
+        let mut out = Ty::new();
+        for atom in ty {
+            let read = match atom {
+                Atom::Ext(path, args)
+                    if self
+                        .pack
+                        .types
+                        .pointers
+                        .get(path)
+                        .is_some_and(|own| !own.iter().any(|m| m == name)) =>
+                {
+                    let held = args.first().cloned().unwrap_or_else(unknown);
+                    self.through_pointers(&held, name)
+                }
+                other => vec![other.clone()],
+            };
+            extend_unique(&mut out, read);
+        }
+        out
     }
 
     /// What the call that names the base classes gives: the classes after the class of the code in
@@ -311,14 +408,31 @@ impl Resolver<'_> {
         let awaited = calling == Calling::Awaited;
         match written.returns {
             Some(returns) if written.is_async == awaited => {
-                let holder = bound.cloned().or_else(|| self.owner_atom(func));
-                if self.names_open_variable(func.file(), returns, holder.as_ref()) {
+                if self.names_implementer(func.file(), returns) {
                     return unknown();
                 }
-                self.ty_of_annotation(func.file(), returns, holder)
+                let holder = bound.cloned().or_else(|| self.owner_atom(func));
+                self.outward_ty(func.file(), returns, holder)
             }
             _ => unknown(),
         }
+    }
+
+    /// The written type names the own type of an interface: it stands for the type of each
+    /// implementer, which the code of a call does not say here.
+    fn names_implementer(&self, file: FileId, written: Span) -> bool {
+        let Some(words) = &self.pack.modules else {
+            return false;
+        };
+        let refs = &self.facts(file).refs;
+        let first = refs.partition_point(|r| r.span.start < written.start);
+        let inside = refs[first..]
+            .iter()
+            .take_while(|r| r.span.end <= written.end);
+        inside.filter(|r| r.name == words.own_type).any(|r| {
+            self.type_around(file, r.span.start)
+                .is_some_and(|t| self.def(t).kind() == Some(DeclKind::Interface))
+        })
     }
 
     /// The instance type of the class that holds a method.
@@ -420,10 +534,7 @@ impl Resolver<'_> {
 
     fn returned_by(&self, method: DefId, holder: &Atom) -> Ty {
         match self.def(method).written().and_then(|w| w.returns) {
-            Some(returns) if self.names_open_variable(method.file(), returns, Some(holder)) => {
-                unknown()
-            }
-            Some(returns) => self.ty_of_annotation(method.file(), returns, Some(holder.clone())),
+            Some(returns) => self.outward_ty(method.file(), returns, Some(holder.clone())),
             None => unknown(),
         }
     }
