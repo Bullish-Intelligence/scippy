@@ -10,6 +10,9 @@
 ((function_item (function_modifiers "async") name: (identifier) @name) @definition.function
   (#set! definition.async "true"))
 
+; The default of a generic parameter.
+(type_parameter name: (type_identifier) @name default_type: (_) @part) @definition.type_parameter
+
 ; Values.
 (reference_expression value: (_) @expr.head) @expr.wrap
 (parenthesized_expression (_) @expr.head) @expr.wrap

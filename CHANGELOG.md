@@ -11,6 +11,7 @@ Make each index of Rust code again: it has more links.
 
 - Rust: a loop variable, a name that a pattern binds, and a parameter of a closure have a type when the code writes the type of the whole: a loop over a standard collection or a written `impl Iterator<Item = T>`, tuple, struct and enum patterns, and the closures that methods such as `map`, `filter` and `and_then` of standard types take. Their method calls and fields now have links.
 - Rust: an index of a standard collection gives the element (of a `Vec` or a slice only when the code shows a `usize`, because a range gives a part), and `unwrap_or` and the like give the value. `map_err` and other methods that keep the value of a `Result` do so too.
+- Rust: a generic type alias puts its arguments where its own parameters stand, also with defaults. Before, it took them by position, and a link could lead to the wrong type. An `impl<T> S<T, T>` block counts only for two arguments of one type. A path such as `S::new` links to nothing when blocks for different arguments give the name.
 - Rust: bounds of a `where` clause on a type parameter count, and a trait implements its supertraits: an `implementation` edge.
 
 ## [0.13.0] - 2026-12-30

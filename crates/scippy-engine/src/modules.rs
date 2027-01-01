@@ -779,6 +779,9 @@ impl Resolver<'_> {
             interfaces.extend(bounds.unwrap_or(&[]).iter().map(|b| (id.file, *b)));
         }
         let mut through_interface = Vec::new();
+        // Blocks for some arguments of the type can each give the name. A path does not say
+        // which arguments it means, so all of them are candidates.
+        let mut for_arguments = Vec::new();
         for block in entity.sites().iter().flat_map(|id| self.blocks_of(*id)) {
             let mut found = self.parts_of_scope(block.file, block.body, name, namespace);
             if block.interface.is_none()
@@ -787,7 +790,10 @@ impl Resolver<'_> {
             {
                 found.retain(|id| self.def(*id).public);
             }
+            let exprs = &self.facts(block.file).exprs;
+            let generic = matches!(exprs.get(&block.ty), Some(Expr::Index { .. }));
             match block.interface {
+                None if generic => for_arguments.extend(found),
                 None if !found.is_empty() => return found,
                 None => {}
                 Some(interface) => {
@@ -795,6 +801,9 @@ impl Resolver<'_> {
                     interfaces.push((block.file, interface));
                 }
             }
+        }
+        if !for_arguments.is_empty() {
+            return for_arguments;
         }
         if !through_interface.is_empty() {
             return through_interface;

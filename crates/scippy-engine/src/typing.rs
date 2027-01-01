@@ -5,7 +5,7 @@
 //! function, never follows control flow, and never solves a type variable. A name with no
 //! written type has the type `Unknown`, and every answer that depends on it stays unresolved.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
@@ -278,7 +278,7 @@ impl Resolver<'_> {
     }
 
     /// A type of the project with the arguments that the code wrote. A name for another type
-    /// stands for that type. Its first argument can be the one of the name.
+    /// stands for that type, with the arguments in the places of its own parameters.
     fn project_type(&self, id: DefId, args: Vec<Ty>) -> Ty {
         let def = self.def(id);
         if def.kind() != Some(DeclKind::TypeAlias) {
@@ -287,15 +287,54 @@ impl Resolver<'_> {
         let Some(aliased) = def.written().and_then(|w| w.ty) else {
             return unknown();
         };
-        let mut ty = self.ty_of_annotation(id.file(), aliased, None);
-        if let [Atom::Ext(_, inner)] = ty.as_mut_slice()
-            && let (Some(first), Some(given)) = (inner.first_mut(), args.first())
-            && matches!(first.as_slice(), [Atom::Inst(p, _)]
-                if self.def(*p).kind() == Some(DeclKind::TypeParameter))
-        {
-            first.clone_from(given);
+        let ty = self.ty_of_annotation(id.file(), aliased, None);
+        let parameters = self.parameters_of(id);
+        // More arguments than parameters: the code does not say which name is meant.
+        if args.len() > parameters.len() {
+            return unknown();
         }
-        ty
+        if parameters.is_empty() {
+            return ty;
+        }
+        let mut given = args.into_iter();
+        let mut bound: HashMap<DefId, Ty> = HashMap::new();
+        for parameter in parameters {
+            // A parameter with no argument has its default, which can name an earlier one.
+            let value = given.next().unwrap_or_else(|| {
+                let written = self.def(parameter).written();
+                written
+                    .and_then(|w| w.parts.first())
+                    .map_or_else(unknown, |&default| {
+                        let ty = self.ty_of_annotation(parameter.file(), default, None);
+                        substituted(ty, &bound)
+                    })
+            });
+            bound.insert(parameter, value);
+        }
+        let ty = substituted(ty, &bound);
+        // A name that takes its argument twice doubles the type at each step.
+        let mut room = MAX_ARGUMENT_ATOMS;
+        if fits(&ty, &mut room) { ty } else { unknown() }
+    }
+
+    /// The generic parameters of a declaration, in the order in which its head writes them.
+    /// Lifetimes are none: a written type gives no argument for them here.
+    fn parameters_of(&self, id: DefId) -> Vec<DefId> {
+        let facts = self.facts(id.file());
+        let extent = self.def(id).extent;
+        let mut found: Vec<(u32, DefId)> = facts
+            .def_ids()
+            .filter(|local| {
+                let def = facts.def(*local);
+                def.kind() == Some(DeclKind::TypeParameter) && extent.contains(def.extent)
+            })
+            .map(|local| {
+                let file = id.file();
+                (facts.def(local).name_span.start, DefId { file, local })
+            })
+            .collect();
+        found.sort_by_key(|(start, _)| *start);
+        found.into_iter().map(|(_, id)| id).collect()
     }
 
     /// The type of a declaration. A name that depends on its own type has the least type that
@@ -738,6 +777,29 @@ impl Resolver<'_> {
             _ => facts.name_at(span).unwrap_or_default().to_owned(),
         }
     }
+}
+
+/// The type with each parameter that `bound` holds replaced by its argument.
+fn substituted(ty: Ty, bound: &HashMap<DefId, Ty>) -> Ty {
+    let all = |args: Vec<Ty>| -> Vec<Ty> {
+        let each = args.into_iter();
+        each.map(|arg| substituted(arg, bound)).collect()
+    };
+    let mut out = Ty::new();
+    for atom in ty {
+        match atom {
+            Atom::Inst(id, args) => match bound.get(&id) {
+                // A parameter with arguments of its own is not a thing that this follows.
+                Some(value) if args.is_empty() => extend_unique(&mut out, value.iter().cloned()),
+                Some(_) => extend_unique(&mut out, [Atom::Unknown]),
+                None => extend_unique(&mut out, [Atom::Inst(id, all(args))]),
+            },
+            Atom::Ext(name, args) => extend_unique(&mut out, [Atom::Ext(name, all(args))]),
+            Atom::Builtin(name, args) => extend_unique(&mut out, [Atom::Builtin(name, all(args))]),
+            other => extend_unique(&mut out, [other]),
+        }
+    }
+    out
 }
 
 /// The atom is a class of the project, an instance of one, or a module.

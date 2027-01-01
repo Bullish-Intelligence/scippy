@@ -5,7 +5,7 @@
 //! does not always say which of these a value is, and the engine does not see all code. A method
 //! is the answer only when no other one can come first. Else there is none.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use scippy_model::DeclKind;
 
@@ -292,13 +292,21 @@ impl Resolver<'_> {
             [Atom::Inst(_, wanted) | Atom::Ext(_, wanted)] => wanted.as_slice(),
             _ => &[],
         };
-        self.all_match(wanted, args)
+        let mut bound = HashMap::new();
+        self.all_match(wanted, args, &mut bound)
     }
 
-    fn all_match(&self, wanted: &[Ty], given: &[Ty]) -> Option<bool> {
+    /// `bound` holds what each parameter of the head took: a head such as `S<T, T>` is for the
+    /// values whose two arguments are one type.
+    fn all_match(
+        &self,
+        wanted: &[Ty],
+        given: &[Ty],
+        bound: &mut HashMap<DefId, Option<Ty>>,
+    ) -> Option<bool> {
         let mut known = Some(true);
         for (i, one) in wanted.iter().enumerate() {
-            match self.matches(one, given.get(i)) {
+            match self.matches(one, given.get(i), bound) {
                 Some(false) => return Some(false),
                 None => known = None,
                 Some(true) => {}
@@ -307,17 +315,29 @@ impl Resolver<'_> {
         known
     }
 
-    fn matches(&self, wanted: &Ty, given: Option<&Ty>) -> Option<bool> {
+    fn matches(
+        &self,
+        wanted: &Ty,
+        given: Option<&Ty>,
+        bound: &mut HashMap<DefId, Option<Ty>>,
+    ) -> Option<bool> {
         let parameter = |d: &DefId| self.def(*d).kind() == Some(DeclKind::TypeParameter);
         if let [Atom::Inst(p, _)] = wanted.as_slice()
             && parameter(p)
         {
-            return Some(true);
+            let known = given.filter(|ty| is_known(ty)).cloned();
+            return match bound.get(p) {
+                None => {
+                    bound.insert(*p, known);
+                    Some(true)
+                }
+                Some(first) => Some(first.as_ref()? == &known?),
+            };
         }
         match (wanted.as_slice(), given?.as_slice()) {
             ([Atom::Inst(..) | Atom::Ext(..)], [Atom::Inst(p, _)]) if parameter(p) => None,
-            ([Atom::Inst(a, x)], [Atom::Inst(b, y)]) if a == b => self.all_match(x, y),
-            ([Atom::Ext(a, x)], [Atom::Ext(b, y)]) if a == b => self.all_match(x, y),
+            ([Atom::Inst(a, x)], [Atom::Inst(b, y)]) if a == b => self.all_match(x, y, bound),
+            ([Atom::Ext(a, x)], [Atom::Ext(b, y)]) if a == b => self.all_match(x, y, bound),
             ([Atom::Inst(..) | Atom::Ext(..)], [Atom::Inst(..) | Atom::Ext(..)]) => Some(false),
             _ => None,
         }
@@ -438,4 +458,16 @@ impl Resolver<'_> {
         let text = self.file(file).slice(span);
         text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
     }
+}
+
+/// The code says what each part of the type is.
+fn is_known(ty: &Ty) -> bool {
+    !ty.is_empty()
+        && ty.iter().all(|atom| match atom {
+            Atom::Inst(_, args) | Atom::Ext(_, args) | Atom::Builtin(_, args) => {
+                args.iter().all(is_known)
+            }
+            Atom::Unknown | Atom::TooDeep => false,
+            _ => true,
+        })
 }

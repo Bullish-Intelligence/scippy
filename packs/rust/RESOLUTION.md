@@ -33,6 +33,9 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
 - **Types.** The fields and variants of a type, the names in its `impl` blocks in any file, and the default
   methods of its traits. A name of the type itself wins over one of a trait. The fields of a struct
   literal and of a struct pattern.
+- **Type aliases.** An alias stands for its type, with the arguments of a written type in the places of
+  the parameters of the alias. A parameter without an argument has its default, or no type. A field of a
+  generic struct whose type names a parameter has no type for that parameter.
 - **Values.** `value.field` and `value.method()` when the code writes the type of `value`: `self`, a
   parameter, a field, a `let` with a type, a struct literal, a call of a function or method of the project
   with a written return type, and chains of these. `?` and `unwrap`/`expect` take the value out of

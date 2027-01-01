@@ -1310,3 +1310,132 @@ fn f(v: Vec<T>, n: usize, s: &[T], m: HashMap<u8, T>, key: u8, w: Vec<usize>) {
         assert_eq!(index.target("src/lib.rs", code), target, "{code}");
     }
 }
+
+/// A name for another type takes its arguments by its own parameters, not by their position.
+#[test]
+fn a_type_alias_puts_each_argument_where_its_parameter_stands() {
+    let index = single(
+        "use std::collections::HashMap;
+pub struct Left;
+impl Left {
+    pub fn run(&self) {}
+}
+pub struct Right;
+impl Right {
+    pub fn run(&self) {}
+}
+mod other {
+    pub type Swap<A, B> = std::collections::HashMap<B, A>;
+    pub type Again<X, Y> = Swap<Y, X>;
+}
+type Reversed<A, B> = (B, A);
+type Pairs<T> = Vec<(Left, T)>;
+type Fixed<T> = HashMap<T, Right>;
+type Defaulted<T = Left> = Vec<T>;
+type Second<A, B = A> = (A, B);
+type Borrowed<'a, T> = Vec<&'a T>;
+fn aliases(p: Reversed<Left, Right>, s: other::Swap<Left, Right>, a: other::Again<Left, Right>) {
+    let (a1, a2) = p;
+    a1.run(); // a1
+    a2.run(); // a2
+    for (k, v) in &s {
+        k.run(); // k
+        v.run(); // v
+    }
+    for (m, n) in &a {
+        m.run(); // m
+        n.run(); // n
+    }
+}
+fn more(q: Pairs<Right>, f: Fixed<Left>, d: Defaulted, e: Defaulted<Right>, g: Second<Right>, l: Borrowed<'_, Right>) {
+    for (x, y) in &q {
+        x.run(); // x
+        y.run(); // y
+    }
+    for (fk, fv) in &f {
+        fk.run(); // fk
+        fv.run(); // fv
+    }
+    for d1 in &d {
+        d1.run(); // d1
+    }
+    for e1 in &e {
+        e1.run(); // e1
+    }
+    let (g1, g2) = g;
+    g1.run(); // g1
+    g2.run(); // g2
+    for l1 in &l {
+        l1.run(); // l1
+    }
+}
+pub struct X<A, B>(A, B);
+pub trait Go {
+    fn go(&self) {}
+}
+impl<T, U> Go for X<U, T> {}
+impl<T> X<T, T> {
+    pub fn go(&self) {}
+}
+fn twice(x: X<Left, Right>, y: X<Left, Left>) {
+    x.go(); // x
+    y.go(); // y
+}
+",
+    );
+    let (left, right) = ("src/lib.rs:4", "src/lib.rs:8");
+    let (given, own) = ("src/lib.rs:57", "src/lib.rs:61");
+    for (code, target) in [
+        ("a1.<<run>>(); // a1", right),
+        ("a2.<<run>>(); // a2", left),
+        ("k.<<run>>(); // k", right),
+        ("v.<<run>>(); // v", left),
+        ("m.<<run>>(); // m", left),
+        ("n.<<run>>(); // n", right),
+        ("x.<<run>>(); // x", left),
+        ("y.<<run>>(); // y", right),
+        ("fk.<<run>>(); // fk", left),
+        ("fv.<<run>>(); // fv", right),
+        ("d1.<<run>>(); // d1", left),
+        ("e1.<<run>>(); // e1", right),
+        ("g1.<<run>>(); // g1", right),
+        ("g2.<<run>>(); // g2", right),
+        ("l1.<<run>>(); // l1", right),
+        // A head that writes one parameter twice is for two arguments of one type.
+        ("x.<<go>>(); // x", given),
+        ("y.<<go>>(); // y", own),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}
+
+/// A path does not choose between the blocks for different arguments of one type.
+#[test]
+fn a_path_to_a_part_of_two_blocks_for_different_arguments_links_to_neither() {
+    let index = single(
+        "pub struct Left;
+pub struct Right;
+pub struct S<T>(T);
+impl S<Left> {
+    pub fn assoc() {}
+    pub fn left() {}
+}
+impl S<Right> {
+    pub fn assoc() {}
+}
+type Other = S<Right>;
+fn f() {
+    Other::assoc(); // alias
+    S::<Right>::assoc(); // written
+    S::<Left>::left(); // one
+}
+",
+    );
+    for (code, target) in [
+        ("Other::<<assoc>>(); // alias", "none"),
+        ("S::<Right>::<<assoc>>(); // written", "none"),
+        ("S::<Left>::<<left>>(); // one", "src/lib.rs:6"),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}

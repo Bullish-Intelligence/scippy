@@ -27,7 +27,9 @@
   type_arguments: (type_arguments
     [(type_identifier) (primitive_type) (scoped_type_identifier) (generic_type) (reference_type)
      (tuple_type) (array_type) (unit_type) (dynamic_type) (abstract_type) (function_type)
-     (pointer_type) (integer_literal) (block)]? @expr.arg)) @expr.index
+     (pointer_type) (never_type) (bounded_type) (macro_invocation) (metavariable)
+     (removed_trait_bound) (block) (negative_literal) (integer_literal) (boolean_literal)
+     (char_literal) (string_literal) (raw_string_literal) (float_literal)]? @expr.arg)) @expr.index
 ; Vec::<T>::new, <T>::new, and <T as Trait>::new, which names the part of the trait.
 (bracketed_type (qualified_type alias: (_) @expr.head)) @expr.wrap
 (bracketed_type [(type_identifier) (scoped_type_identifier) (generic_type)] @expr.head) @expr.wrap
