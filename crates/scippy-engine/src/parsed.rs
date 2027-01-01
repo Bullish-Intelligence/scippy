@@ -138,7 +138,10 @@ impl Inventory {
             .filter(|_| !self.builds().is_empty())
             .map(|table| Box::new(collect(table, &tree, &text)));
         let mut facts = assemble(&text, drafts, &tree, pack.split_types);
-        facts.open = pack.mirror.as_ref().is_some_and(|m| m.is_open(&text));
+        if let Some(mirror) = self.mirrored(source.path().as_str()) {
+            facts.open = mirror.open;
+            facts.optional = mirror.optional.iter().copied().collect();
+        }
         Ok(ParsedFile {
             id,
             exports,

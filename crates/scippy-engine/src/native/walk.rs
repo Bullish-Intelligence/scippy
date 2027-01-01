@@ -60,7 +60,7 @@ struct Classes {
 struct Walk {
     modules: Vec<Members>,
     /// A module, the name under which it gets another one, and that one.
-    children: Vec<(usize, String, usize)>,
+    children: Vec<(usize, String, usize, bool)>,
     seen: HashSet<(Key, Vec<(String, usize)>, bool)>,
 }
 
@@ -200,7 +200,8 @@ impl<'r, 'a> Project<'r, 'a> {
     /// under the rule of `rename`.
     fn given_name(&self, (file, at): Key, rename: Option<&str>) -> Option<String> {
         let item = self.item((file, at))?;
-        if let Some(value) = item.value(Mark::Name) {
+        if item.has(Mark::Name) {
+            let value = item.value(Mark::Name)?;
             return Some(self.table.plain_name(self.text(file, value)).to_owned());
         }
         let name = self.table.plain_name(self.text(file, item.name?));
@@ -294,15 +295,15 @@ impl<'r, 'a> Project<'r, 'a> {
                     self.run(child, env, conditional, walk, classes);
                 }
                 ItemKind::Class | ItemKind::Enum if item.has(Mark::Class) => {
-                    self.put(0, child, None, walk, classes);
+                    self.put(0, child, None, false, walk, classes);
                 }
                 ItemKind::Function if item.has(Mark::Function) => {
-                    self.put(0, child, None, walk, classes);
+                    self.put(0, child, None, false, walk, classes);
                 }
                 ItemKind::Module if item.has(Mark::Module) => {
-                    self.put(0, child, None, walk, classes);
+                    self.put(0, child, None, false, walk, classes);
                 }
-                ItemKind::Value if export => self.put(0, child, None, walk, classes),
+                ItemKind::Value if export => self.put(0, child, None, false, walk, classes),
                 ItemKind::Macro => walk.modules[0].open = true,
                 _ => {}
             }
@@ -332,14 +333,14 @@ impl<'r, 'a> Project<'r, 'a> {
             self.resolver.begin_reference();
             let target = self.item_of(&self.resolver.follow_item(id, ANY));
             match target {
-                Some(target) if !conditional => {
+                Some(target) => {
                     // A class, a function, and a module keep the name that they give
                     // themselves, also under `use .. as ..`. A value has the name of the `use`.
                     let value = self.item(target).is_some_and(|i| i.kind == ItemKind::Value);
                     let name = value.then_some(def.name.as_str());
-                    self.put(0, target, name, walk, classes);
+                    self.put(0, target, name, conditional, walk, classes);
                 }
-                _ => walk.modules[0].hide_name(def.name.clone()),
+                None => walk.modules[0].hide_name(def.name.clone(), conditional),
             }
         }
     }
@@ -350,16 +351,18 @@ impl<'r, 'a> Project<'r, 'a> {
         to: usize,
         key: Key,
         name: Option<&str>,
+        optional: bool,
         walk: &mut Walk,
         classes: &mut Classes,
     ) {
         match self.exported(key, classes) {
-            Some((own, member)) => {
+            Some((own, mut member)) => {
+                member.optional |= optional;
                 let name = name.map_or(own, str::to_owned);
                 walk.modules[to].add(name, member);
             }
             None => match name {
-                Some(name) => walk.modules[to].hide_name(name.to_owned()),
+                Some(name) => walk.modules[to].hide_name(name.to_owned(), optional),
                 None => walk.modules[to].open = true,
             },
         }
@@ -387,12 +390,10 @@ impl<'r, 'a> Project<'r, 'a> {
             ItemKind::Value => Item::Value(None),
             _ => return None,
         };
-        let member = match self.conditional(key) {
-            true => Member {
-                at: None,
-                item: Item::Opaque,
-            },
-            false => Member { at, item: found },
+        let member = Member {
+            at,
+            item: found,
+            optional: self.conditional(key),
         };
         Some((name, member))
     }
@@ -416,18 +417,18 @@ impl<'r, 'a> Project<'r, 'a> {
         }
         let body = item.span;
         let conditional = conditional || self.conditional(key);
-        let only_sometimes = |span: Span| {
-            let branch = exports
-                .branches
-                .iter()
-                .any(|b| body.contains(*b) && b.contains(span));
+        let in_branch = |span: Span| {
+            let mut branches = exports.branches.iter();
+            branches.any(|b| body.contains(*b) && b.contains(span))
+        };
+        let in_some_builds = |span: Span| {
             let statement = exports.items.iter().any(|i| {
                 i.kind == ItemKind::Statement
                     && i.has(Mark::Condition)
                     && body.contains(i.span)
                     && i.span.contains(span)
             });
-            conditional || branch || statement
+            conditional || statement
         };
 
         enum Event<'e> {
@@ -461,18 +462,19 @@ impl<'r, 'a> Project<'r, 'a> {
                         continue;
                     };
                     let name = register.text.map(|t| self.text(file, t).to_owned());
-                    let sometimes = only_sometimes(at);
+                    let (sometimes, optional) = (in_branch(at), in_some_builds(at));
                     match register.kind {
                         Registration::Item => {
                             let target = register.target.and_then(|t| self.target(file, t));
                             match target {
                                 Some(target) if !sometimes => {
-                                    self.put(to, target, name.as_deref(), walk, classes);
+                                    let name = name.as_deref();
+                                    self.put(to, target, name, optional, walk, classes);
                                 }
                                 _ => {
                                     let own = target.and_then(|t| self.given_name(t, None));
                                     match name.or(own) {
-                                        Some(name) => walk.modules[to].hide_name(name),
+                                        Some(name) => walk.modules[to].hide_name(name, optional),
                                         None => walk.modules[to].open = true,
                                     }
                                 }
@@ -482,13 +484,17 @@ impl<'r, 'a> Project<'r, 'a> {
                             let child = register.target.map(|t| self.text(file, t));
                             let child = child.and_then(|c| env.get(c).copied());
                             match child.and_then(|c| Some((c, made_names.get(&c)?.clone()))) {
-                                Some((_, name)) if sometimes => walk.modules[to].hide_name(name),
-                                Some((child, name)) => walk.children.push((to, name, child)),
+                                Some((_, name)) if sometimes => {
+                                    walk.modules[to].hide_name(name, optional);
+                                }
+                                Some((child, name)) => {
+                                    walk.children.push((to, name, child, optional));
+                                }
                                 None => walk.modules[to].open = true,
                             }
                         }
                         Registration::Unknown => match name {
-                            Some(name) => walk.modules[to].hide_name(name),
+                            Some(name) => walk.modules[to].hide_name(name, optional),
                             None => walk.modules[to].open = true,
                         },
                     }
@@ -526,7 +532,15 @@ impl<'r, 'a> Project<'r, 'a> {
                         }
                     }
                     if let Some(callee) = callee {
-                        self.run(callee, inner, only_sometimes(at), walk, classes);
+                        let optional = in_some_builds(at);
+                        // What a branch registers is not certain.
+                        if in_branch(at) {
+                            for module in inner.values() {
+                                walk.modules[*module].open = true;
+                            }
+                        } else {
+                            self.run(callee, inner, optional, walk, classes);
+                        }
                     }
                 }
             }
@@ -551,10 +565,7 @@ impl<'r, 'a> Project<'r, 'a> {
         let item = self.item(key);
         classes.list.push(Class {
             name: self.given_name(key, None).unwrap_or_default(),
-            at: item
-                .and_then(|i| i.name)
-                .map(|n| self.site(file, n))
-                .filter(|_| !self.conditional(key)),
+            at: item.and_then(|i| i.name).map(|n| self.site(file, n)),
             bases: Vec::new(),
             constructor: None,
             members: Members::default(),
@@ -596,7 +607,7 @@ impl<'r, 'a> Project<'r, 'a> {
         let base = self.item_of(&found)?;
         let class = self.item(base)?;
         let is_class = class.has(Mark::Class) || class.kind == ItemKind::Exception;
-        (is_class && base != key && !self.conditional(base)).then_some(base)
+        (is_class && base != key).then_some(base)
     }
 
     /// The fields with a getter or a setter, and the variants of an enum.
@@ -619,13 +630,12 @@ impl<'r, 'a> Project<'r, 'a> {
                 members.open = true;
                 continue;
             };
-            let at = item.name.map(|n| self.site(file, n));
-            if self.conditional(child) {
-                members.hide_name(name);
-            } else {
-                let item = Item::Value(shape);
-                members.add(name, Member { at, item });
-            }
+            let member = Member {
+                at: item.name.map(|n| self.site(file, n)),
+                item: Item::Value(shape),
+                optional: self.conditional(child),
+            };
+            members.add(name, member);
         }
     }
 
@@ -668,14 +678,17 @@ impl<'r, 'a> Project<'r, 'a> {
                 continue;
             };
             let at = item.name.map(|n| self.site(file, n));
-            if self.conditional(key) {
-                members.hide_name(name);
-                continue;
-            }
+            // A block under a condition is a condition of each of its methods.
+            let optional = self.conditional(key);
             if item.has(Mark::New) {
                 let form = Form::Method;
                 let item = Item::Function { form, result: None };
-                *constructor = Some(Member { at, item });
+                let one = Member { at, item, optional };
+                // Two constructors: neither one is certain.
+                let second = constructor.replace(one).is_some();
+                if let Some(held) = constructor.as_mut().filter(|_| second) {
+                    held.at = None;
+                }
                 continue;
             }
             let found = if item.has(Mark::ClassValue) {
@@ -705,17 +718,19 @@ impl<'r, 'a> Project<'r, 'a> {
             if property && setter {
                 continue;
             }
+            let member = Member {
+                at,
+                item: found,
+                optional,
+            };
             if property && getter && set_only.remove(&name) {
-                members.names.insert(name, Member { at, item: found });
+                members.names.insert(name, member);
                 continue;
             }
             if setter {
                 set_only.insert(name.clone());
             }
-            members.add(name, Member { at, item: found });
-        }
-        if self.conditional(block) {
-            members.open = true;
+            members.add(name, member);
         }
     }
 
@@ -765,7 +780,7 @@ impl<'r, 'a> Project<'r, 'a> {
                 let key = self.item_of_def(*class)?;
                 let item = self.item(key)?;
                 let is_class = item.has(Mark::Class) || item.kind == ItemKind::Exception;
-                (is_class && !self.conditional(key)).then(|| Shape::Class(self.class(key, classes)))
+                is_class.then(|| Shape::Class(self.class(key, classes)))
             }
             [Atom::Ext(path, args)] => {
                 let name = path.rsplit(':').next().unwrap_or(path);
@@ -790,10 +805,15 @@ fn wrapped(wrapper: Wrapper, inner: Shape) -> Shape {
 fn assemble(walk: &Walk, at: usize, above: &mut HashSet<usize>) -> Members {
     let mut members = walk.modules[at].clone();
     above.insert(at);
-    for (parent, name, child) in &walk.children {
+    for (parent, name, child, optional) in &walk.children {
         if *parent == at && !above.contains(child) {
             let item = Item::Module(assemble(walk, *child, above));
-            members.add(name.clone(), Member { at: None, item });
+            let member = Member {
+                at: None,
+                item,
+                optional: *optional,
+            };
+            members.add(name.clone(), member);
         }
     }
     above.remove(&at);

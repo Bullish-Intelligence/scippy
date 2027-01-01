@@ -56,8 +56,9 @@ pub(crate) fn analyze_with_engine(pack: &Arc<Pack>, input: &PackInput) -> PackOu
 }
 
 fn run(pack: &Arc<Pack>, input: &PackInput) -> Result<PackOutput, String> {
-    let inventory =
+    let mut inventory =
         Inventory::new(Arc::clone(pack), raw_files(input)).map_err(|e| e.to_string())?;
+    inventory.set_mirrors(input.mirrors);
     let parsed = inventory.parse().map_err(|e| e.to_string())?;
     Ok(translate(&LinkedFacts::link(parsed), pack, input))
 }

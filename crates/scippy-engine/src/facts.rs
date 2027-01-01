@@ -494,6 +494,8 @@ pub struct FileFacts {
     pub(crate) syntax_error: bool,
     /// The module can have any name: a mirror of a native module with names that are not read.
     pub(crate) open: bool,
+    /// The starts of the names of a mirror that only some builds have.
+    pub(crate) optional: HashSet<u32>,
     pub(crate) index: Index,
 }
 

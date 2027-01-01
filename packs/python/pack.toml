@@ -264,9 +264,8 @@ indent = "    "
 optional = "{0} | None"
 list = "list[{0}]"
 tuple = "tuple[{0}]"
-# What a module or a class says when it can hold more than the code shows: a name that it does not
-# declare is then never found somewhere else.
-open_module = "from __native__ import *"
+# The base of a class that can hold more than the code shows: a name that it does not declare is
+# then never found somewhere else.
 open_base = "__native__"
 # No declaration can have one of these names.
 reserved = ["False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"]

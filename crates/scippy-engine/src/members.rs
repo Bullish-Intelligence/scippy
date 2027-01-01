@@ -204,7 +204,7 @@ impl Resolver<'_> {
             Err(Failure::TooDeep) => return Lookup::TooDeep,
         };
         let skip = usize::from(search == Search::BasesOnly);
-        for ancestor in order.iter().skip(skip) {
+        for (at, ancestor) in order.iter().enumerate().skip(skip) {
             let found = match ancestor {
                 Ancestor::Class(c) => self.own_members(*c, name),
                 Ancestor::Choice(all) => {
@@ -225,6 +225,13 @@ impl Resolver<'_> {
                 Ancestor::Outside(_) => Vec::new(),
             };
             if !found.is_empty() {
+                // Without an optional member, Python finds the name further on.
+                let later = &order[at + 1..];
+                if found.iter().all(|id| self.is_optional(*id))
+                    && later.iter().any(|a| self.can_have(a, name))
+                {
+                    return Lookup::Poison;
+                }
                 return Lookup::Found(found);
             }
             if self.may_hide(ancestor, name) {
@@ -232,6 +239,12 @@ impl Resolver<'_> {
             }
         }
         Lookup::Missing
+    }
+
+    fn can_have(&self, ancestor: &Ancestor, name: &str) -> bool {
+        let classes = ancestor.classes();
+        let mut own = classes.iter().flat_map(|c| self.own_members(*c, name));
+        own.next().is_some() || self.may_hide(ancestor, name)
     }
 
     /// The members at the smallest depth that declares the name. Several classes of one depth

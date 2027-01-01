@@ -33,6 +33,7 @@ mod names;
 mod native;
 mod order;
 mod outcome;
+mod partial;
 mod pack;
 mod packages;
 mod parsed;

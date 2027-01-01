@@ -11,6 +11,7 @@ use std::sync::Arc;
 use scippy_model::{InputLoss, LossReason, LossScope, ProjectRelativePath, sha256_hex};
 
 use crate::manifest::Document;
+use crate::mirror::Mirror;
 use crate::native::{Build, Naming, builds};
 use crate::pack::{Claim, Pack};
 use crate::packages::Packages;
@@ -84,6 +85,8 @@ pub struct Inventory {
     packages: Packages,
     /// The native modules that the manifests build.
     builds: Vec<Build>,
+    /// The files that stand for native modules, by path.
+    mirrors: HashMap<String, Mirror>,
     /// Every folder that holds a file of the inventory, below it or deeper. The project root is one.
     dirs: HashSet<String>,
     /// The name of every folder and of every file, without its extension, of the inventory.
@@ -107,6 +110,7 @@ impl Inventory {
             roots: Roots::default(),
             packages: Packages::default(),
             builds: Vec::new(),
+            mirrors: HashMap::new(),
             dirs: HashSet::new(),
             names: HashSet::new(),
             losses: Vec::new(),
@@ -186,6 +190,22 @@ impl Inventory {
             })
             .collect();
         builds(exports, &naming, &self.packages, crate_manifest)
+    }
+
+    /// Say which files of the inventory are mirrors. Call it before the files are parsed.
+    pub fn set_mirrors(&mut self, mirrors: &[Mirror]) {
+        let all = mirrors.iter();
+        let all = all.map(|m| (m.path.as_str().to_owned(), m.clone()));
+        self.mirrors = all.collect();
+    }
+
+    pub(crate) fn mirrored(&self, path: &str) -> Option<&Mirror> {
+        self.mirrors.get(path)
+    }
+
+    /// A file of the inventory can be a mirror.
+    pub(crate) fn has_mirrors(&self) -> bool {
+        !self.mirrors.is_empty()
     }
 
     pub(crate) fn builds(&self) -> &[Build] {

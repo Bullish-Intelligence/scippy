@@ -9,7 +9,8 @@
 //!
 //! A [`Members`] says what it holds, and whether it can hold more. A name that the code decides
 //! in a way that is not certain stays a member with no declaration, so that it hides every other
-//! declaration of its name.
+//! declaration of its name. A member that only some builds have keeps its declaration and says
+//! that it is optional: it counts where nothing else can have its name.
 
 mod builds;
 mod collect;
@@ -62,6 +63,8 @@ pub struct Member {
     /// `None`: the name has no declaration that is certain.
     pub at: Option<Site>,
     pub item: Item,
+    /// Only some builds have the member.
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -112,29 +115,36 @@ pub struct Class {
 }
 
 impl Members {
-    /// Add a name. Two declarations of one name make neither one certain.
+    /// Add a name. Two declarations or registrations of one name make neither one certain,
+    /// whatever their conditions.
     pub(crate) fn add(&mut self, name: String, member: Member) {
         match self.names.get_mut(&name) {
             None => {
                 self.names.insert(name, member);
             }
-            Some(have) if have.at == member.at && !matches!(member.item, Item::Opaque) => {}
-            Some(have) => have.hide(),
+            Some(have) => have.hide(member.optional),
         }
     }
 
     /// The name is there, and no declaration of it is certain.
-    pub(crate) fn hide_name(&mut self, name: String) {
-        let opaque = Member {
-            at: None,
-            item: Item::Opaque,
-        };
-        self.names.insert(name, opaque);
+    pub(crate) fn hide_name(&mut self, name: String, optional: bool) {
+        match self.names.get_mut(&name) {
+            Some(have) => have.hide(optional),
+            None => {
+                let opaque = Member {
+                    at: None,
+                    item: Item::Opaque,
+                    optional,
+                };
+                self.names.insert(name, opaque);
+            }
+        }
     }
 }
 
 impl Member {
-    fn hide(&mut self) {
+    fn hide(&mut self, optional: bool) {
+        self.optional &= optional;
         self.at = None;
         self.item = Item::Opaque;
     }

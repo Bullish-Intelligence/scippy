@@ -301,6 +301,9 @@ impl<'a> Resolver<'a> {
             candidates.extend(named.filter(|id| id.file != file));
         }
         if !candidates.is_empty() {
+            if self.replaced_perhaps(file, &candidates, name) {
+                return Answer::unresolved(Reason::GlobImportInFile);
+            }
             return self.bindings_ns(&candidates, namespace);
         }
         if let Some(answer) = self.through_globs(file, name, namespace) {
@@ -383,12 +386,17 @@ impl<'a> Resolver<'a> {
 
     /// Star imports: the last one that has the name wins. An import from outside stops the search.
     fn through_globs(&self, file: FileId, name: &str, namespace: u8) -> Option<Answer> {
-        for glob in self.facts(file).globs.iter().rev() {
+        for (place, glob) in self.facts(file).globs.iter().enumerate().rev() {
             let Located::File(unit) = self.locate(file, &glob.module) else {
                 return None;
             };
             if !self.brings(unit, name) {
                 continue;
+            }
+            // Without the name of this module, Python finds the built-in one.
+            let builtin = self.pack.builtins.contains_key(name);
+            if self.unsure(file, place, unit, name, builtin) {
+                return Some(Answer::unresolved(Reason::GlobImportInFile));
             }
             match self.top_member_ns(unit, name, namespace) {
                 Outcome::Unresolved(Reason::NameNotInModule) => {}

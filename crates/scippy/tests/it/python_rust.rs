@@ -18,6 +18,13 @@ fn project(lib: &str, code: &str) -> Index {
     with(&[], lib, code)
 }
 
+/// `path:line` of the first line of `lib` that starts `needle`.
+fn line_of(lib: &str, needle: &str) -> String {
+    let text = format!("{PRELUDE}{lib}");
+    let at = text.find(needle).expect("the needle is in the code");
+    format!("src/lib.rs:{}", text[..at].matches('\n').count() + 1)
+}
+
 fn with(more: &[(&str, &str)], lib: &str, code: &str) -> Index {
     let lib = format!("{PRELUDE}{lib}");
     let mut files = vec![
@@ -247,11 +254,7 @@ fn a_class_holds_what_its_methods_and_fields_say() {
         Renamed().longName()\n\
         Renamed().given()\n";
     let index = project(CLASSES, code);
-    let line = |needle: &str| {
-        let text = format!("{PRELUDE}{CLASSES}");
-        let at = text.lines().position(|l| l.contains(needle)).unwrap();
-        format!("src/lib.rs:{}", at + 1)
-    };
+    let line = |needle: &str| line_of(CLASSES, needle);
     check(
         &index,
         USE,
@@ -481,23 +484,21 @@ fn what_is_not_certain_links_nothing_and_hides_the_base() {
         Foreign().a(  )\n\
         Foreign().b(  )\n";
     let index = project(UNCERTAIN, code);
-    let line = |needle: &str| {
-        let text = format!("{PRELUDE}{UNCERTAIN}");
-        let at = text.lines().position(|l| l.contains(needle)).unwrap();
-        format!("src/lib.rs:{}", at + 1)
-    };
+    let line = |needle: &str| line_of(UNCERTAIN, needle);
     check(
         &index,
         USE,
         &[
-            // A method under `cfg` hides the one of the base.
+            // Without the method under `cfg`, Python finds the one of the base.
             ("Guarded().<<a>>()", "none"),
+            ("Guarded().<<b>>()", &line("fn b(&self) {}\n}\n\n#[pyclass(extends = Base)]")),
             ("Guarded().<<c>>()", &line("fn c(&self)")),
-            ("Guarded().<<size>>", "none"),
+            // The field is the only one of its name.
+            ("Guarded().<<size>>", &line("size: usize,")),
             // A macro can add a method, and so can a base outside the project.
             ("Generated().<<a>>( )", "none"),
             ("Foreign().<<a>>(  )", "none"),
-            ("<<Feature>>, Derived", "none"),
+            ("<<Feature>>, Derived", &line("pub struct Feature")),
             ("<<Derived>>, Maybe", &line("pub struct Derived")),
             ("<<Maybe>>, Looped", "none"),
             ("<<Looped>>, First", "none"),
@@ -505,6 +506,107 @@ fn what_is_not_certain_links_nothing_and_hides_the_base() {
             ("First, <<Value>>", "none"),
         ],
     );
+}
+
+/// Items and registrations that only some builds have.
+const SOMETIMES: &str = r#"
+#[cfg(unix)]
+#[pyfunction]
+fn ping() {}
+
+#[cfg(unix)]
+#[pyfunction]
+fn twice() {}
+#[cfg(windows)]
+#[pyfunction(name = "twice")]
+fn again() {}
+
+#[pyfunction]
+fn len() {}
+
+#[pyclass]
+pub struct Late;
+
+#[cfg_attr(feature = "python", pyclass)]
+pub struct Thing;
+
+#[cfg_attr(feature = "python", pymethods)]
+impl Thing {
+    fn go(&self) {}
+}
+
+#[pymodule]
+fn _mod(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(ping, m)?)?;
+    m.add_function(wrap_pyfunction!(twice, m)?)?;
+    m.add_function(wrap_pyfunction!(again, m)?)?;
+    #[cfg(unix)]
+    m.add_function(wrap_pyfunction!(len, m)?)?;
+    #[cfg(unix)]
+    m.add_class::<Late>()?;
+    m.add_class::<Thing>()?;
+    Ok(())
+}
+"#;
+
+#[test]
+fn an_item_of_some_builds_is_linked_when_it_is_the_only_candidate() {
+    let code = "from pkg._mod import ping, twice, Late, Thing\nThing().go()\n";
+    let index = project(SOMETIMES, code);
+    let line = |needle: &str| line_of(SOMETIMES, needle);
+    check(
+        &index,
+        USE,
+        &[
+            ("import <<ping>>, twice", &line("fn ping")),
+            ("<<twice>>, Late", "none"),
+            ("<<Late>>, Thing", &line("pub struct Late")),
+            ("Late, <<Thing>>", &line("pub struct Thing")),
+            ("Thing().<<go>>", &line("fn go")),
+        ],
+    );
+}
+
+#[test]
+fn for_a_star_import_a_name_of_some_builds_can_be_missing() {
+    let helpers = ("python/pkg/plain.py", "def ping():\n    pass\n");
+    let links = |more: (&str, &str), code: &str, needle: &str, target: &str| {
+        let index = with(&[helpers, more], SOMETIMES, code);
+        check(&index, USE, &[(needle, target)]);
+    };
+    let empty = ("python/pkg/other.py", "");
+    let ping = line_of(SOMETIMES, "fn ping");
+    // The only source of the name.
+    links(empty, "from pkg._mod import *\nping()\n", "<<ping>>()\n", &ping);
+    // An earlier star, a definition before the star, and a built-in.
+    let two = "from pkg.plain import *\nfrom pkg._mod import *\nping()\n";
+    links(empty, two, "<<ping>>()\n", "none");
+    let own = "def ping():\n    pass\nfrom pkg._mod import *\nping()\n";
+    links(empty, own, "<<ping>>()\n", "none");
+    links(empty, "from pkg._mod import *\nlen([])\n", "<<len>>(", "none");
+    // The same through another module, by a star and by name.
+    let agg = (
+        "python/pkg/other.py",
+        "from pkg.plain import *\nfrom pkg._mod import *\n",
+    );
+    links(agg, "from pkg.other import *\nping()\n", "<<ping>>()\n", "none");
+    links(agg, "from pkg.other import ping\n", "import <<ping>>", "none");
+    // A later star that is sure to have the name wins, as always.
+    let later = "from pkg._mod import *\nfrom pkg.plain import *\nping()\n";
+    links(empty, later, "<<ping>>()\n", "python/pkg/plain.py:1");
+}
+
+#[test]
+fn an_earlier_source_is_not_certain_after_a_star_of_a_partly_known_module() {
+    let lib = PLAIN.replace("Ok(())", "register_all!(m);\n    Ok(())");
+    let helpers = ("python/pkg/plain.py", "def ping():\n    pass\n");
+    for code in [
+        "from pkg.plain import *\nfrom pkg._mod import *\nping()\n",
+        "from pkg.plain import ping\nfrom pkg._mod import *\nping()\n",
+        "def ping():\n    pass\nfrom pkg._mod import *\nping()\n",
+    ] {
+        check(&with(&[helpers], &lib, code), USE, &[("<<ping>>()\n", "none")]);
+    }
 }
 
 #[test]
@@ -562,4 +664,65 @@ fn a_project_without_a_native_module_is_not_read_for_exports() {
         (USE, PLAIN_USE),
     ]);
     no_links(&index);
+}
+
+const FORMS_OF_EXPORT: &str = r#"
+mod other;
+mod api {
+    pub use crate::other::{deeper as shared, listed};
+}
+
+macro_rules! add_class {
+    ($name:ident) => {
+        #[pyclass]
+        pub struct $name;
+    };
+}
+
+#[pyclass]
+pub enum Mode {
+    #[pyo3(name = "FAST")]
+    Fast,
+}
+
+#[pyfunction]
+fn f() {}
+
+#[pymodule]
+mod _mod {
+    #[pymodule_export]
+    use crate::api::{listed, shared};
+    #[pymodule_export]
+    use crate::Mode;
+
+    add_class!(Made);
+
+    #[pymodule_init]
+    fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add("alias", wrap_pyfunction!(crate::f, m)?)?;
+        m.add("VERSION", 1)?;
+        m.add_submodule(&crate::other::create_module(m.py())?)?;
+        Ok(())
+    }
+}
+"#;
+
+#[test]
+fn each_form_of_export_is_read() {
+    let code = "from pkg import _mod\nfrom pkg._mod import listed, deeper, Mode, alias, VERSION, Made\nMode.FAST\n";
+    let index = with(&[("src/other.rs", OTHER)], FORMS_OF_EXPORT, code);
+    let line = |needle: &str| line_of(FORMS_OF_EXPORT, needle);
+    check(
+        &index,
+        USE,
+        &[
+            ("import <<listed>>", "src/other.rs:7"),
+            ("<<deeper>>, Mode", "src/other.rs:10"),
+            ("<<Mode>>, alias", &line("pub enum Mode")),
+            ("<<alias>>, VERSION", &line("fn f() {}")),
+            ("<<VERSION>>, Made", "none"),
+            ("VERSION, <<Made>>", "none"),
+            ("Mode.<<FAST>>", &line("Fast,")),
+        ],
+    );
 }

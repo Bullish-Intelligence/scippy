@@ -36,6 +36,58 @@
   (#match? @_adds "^(pyclass|pymethods|pyfunction|pymodule|pyo3|new|getter|setter|staticmethod|classmethod|classattr)$")
   (#set! native.mark "condition"))
 
+; What `cfg_attr` adds is there in some builds.
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "pyclass") (#set! native.mark "class"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "pymethods") (#set! native.mark "methods"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "pyfunction") (#set! native.mark "function"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "pymodule") (#set! native.mark "module"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "new") (#set! native.mark "new"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "getter") (#set! native.mark "getter"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "setter") (#set! native.mark "setter"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "staticmethod") (#set! native.mark "static"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "classmethod") (#set! native.mark "class-method"))
+((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#eq? @_adds "classattr") (#set! native.mark "class-value"))
+((attribute_item (attribute (identifier) @_head
+    arguments: (token_tree (identifier) @_adds . (token_tree (identifier) @_key))))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#match? @_adds "^(pyo3|pyclass)$") (#match? @_key "^(get|set)$")
+  (#set! native.mark "access"))
+((attribute_item (attribute (identifier) @_head
+    arguments: (token_tree (identifier) @_adds . (token_tree (identifier) @_key))))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#match? @_adds "^(pyo3|pyclass)$") (#match? @_key "^(get_all|set_all)$")
+  (#set! native.mark "access-all"))
+((attribute_item (attribute (identifier) @_head
+    arguments: (token_tree (identifier) @_adds . (token_tree (identifier) @_key))))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#match? @_adds "^(pyo3|pyclass)$") (#match? @_key "^(extends)$")
+  (#set! native.mark "extends"))
+((attribute_item (attribute (identifier) @_head
+    arguments: (token_tree (identifier) @_adds . (token_tree (identifier) @_key))))
+  @native.mark
+  (#eq? @_head "cfg_attr") (#match? @_adds "^(pyo3|pyclass)$") (#match? @_key "^(name|rename_all)$")
+  (#set! native.mark "name"))
+
 ; The settings of the attributes.
 ((attribute_item (attribute [(identifier) (scoped_identifier)] @_head
     arguments: (token_tree (identifier) @_key . "=" . (string_literal (string_content) @native.value))))
@@ -123,6 +175,14 @@
         function: (field_expression field: (field_identifier) @_get)
         type_arguments: (type_arguments . (_) .) @native.target)))) @native.register
   (#eq? @_method "add") (#match? @_get "^get_type(_bound)?$") (#set! native.register "item"))
+((call_expression
+    function: (field_expression value: (identifier) @native.on field: (field_identifier) @_method)
+    arguments: (arguments . (string_literal (string_content) @native.text) . [
+      (macro_invocation macro: (_) @_wrap (token_tree) @native.target)
+      (try_expression (macro_invocation macro: (_) @_wrap (token_tree) @native.target))
+    ])) @native.register
+  (#eq? @_method "add") (#match? @_wrap "(^|::)wrap_pyfunction$")
+  (#set! native.register "item"))
 ((call_expression
     function: (field_expression value: (identifier) @native.on field: (field_identifier) @_method)
     arguments: (arguments . [

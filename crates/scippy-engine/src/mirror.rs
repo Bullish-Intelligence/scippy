@@ -35,16 +35,8 @@ pub(crate) struct MirrorTable {
     optional: String,
     list: String,
     tuple: String,
-    open_module: String,
     open_base: String,
     reserved: Vec<String>,
-}
-
-impl MirrorTable {
-    /// The text is a module that can have more names than it declares.
-    pub fn is_open(&self, text: &str) -> bool {
-        text.starts_with(&self.open_module)
-    }
 }
 
 /// One file that no disk holds.
@@ -57,6 +49,10 @@ pub struct Mirror {
     /// The declaration that stands behind each declaration of the text, by the start of its
     /// name.
     pub names: Vec<(u32, Option<Site>)>,
+    /// The starts of the names that only some builds have.
+    pub optional: Vec<u32>,
+    /// The module can have more names than the text declares.
+    pub open: bool,
 }
 
 impl Pack {
@@ -148,6 +144,7 @@ struct Writer<'n> {
 struct Text {
     body: String,
     names: Vec<(usize, Option<Site>)>,
+    optional: Vec<usize>,
     /// The classes of other modules that the text names, by the alias of each.
     imports: BTreeMap<String, usize>,
     written: HashSet<usize>,
@@ -217,9 +214,6 @@ impl<'n> Writer<'n> {
             let mut text = Text::default();
             self.module(at, &mut text);
             let mut head = String::new();
-            if module.members.open {
-                line(&mut head, &self.table.open_module);
-            }
             for (alias, class) in &text.imports {
                 let Some((home, name)) = self.homes.get(class) else {
                     continue;
@@ -229,14 +223,14 @@ impl<'n> Writer<'n> {
                 let import = import.replace("{module}", &from).replace("{name}", name);
                 line(&mut head, &import.replace("{alias}", alias));
             }
+            let place = |at: usize| u32::try_from(head.len() + at).ok();
             let names = text.names.into_iter();
-            let names = names.filter_map(|(at, site)| {
-                let at = u32::try_from(head.len() + at).ok()?;
-                Some((at, site))
-            });
+            let names = names.filter_map(|(at, site)| Some((place(at)?, site)));
             out.push(Mirror {
                 path,
                 names: names.collect(),
+                optional: text.optional.into_iter().filter_map(place).collect(),
+                open: module.members.open,
                 at: module.at.cloned(),
                 text: head + &text.body,
             });
@@ -251,16 +245,23 @@ impl<'n> Writer<'n> {
                 continue;
             }
             match &member.item {
-                Item::Class(class) => self.class_name(at, *class, name, &taken, text),
+                Item::Class(class) => {
+                    self.class_name(at, *class, name, member.optional, &taken, text);
+                }
                 Item::Module(_) => {
                     let from = module.parts.join(".");
-                    let import = &self.table.import;
-                    let import = import.replace("{module}", &from).replace("{name}", name);
-                    line(&mut text.body, &import.replace("{alias}", name));
+                    self.import(&from, name, name, member.optional, text);
                 }
                 _ => self.member(at, None, name, member, &taken, "", text),
             }
         }
+    }
+
+    /// Write the line that imports `name` of the module `from` as `alias`.
+    fn import(&self, from: &str, name: &str, alias: &str, optional: bool, text: &mut Text) {
+        let import = &self.table.import;
+        let import = import.replace("{module}", from).replace("{name}", name);
+        push(text, "", &import, "{alias}", alias, None, optional);
     }
 
     /// The class under `name` in the module at `at`: its declaration, or its other name.
@@ -269,6 +270,7 @@ impl<'n> Writer<'n> {
         at: usize,
         class: usize,
         name: &str,
+        optional: bool,
         taken: &HashSet<&str>,
         text: &mut Text,
     ) {
@@ -279,16 +281,12 @@ impl<'n> Writer<'n> {
             self.class(at, class, taken, text);
         } else if *home == at {
             self.class(at, class, taken, text);
-            let alias = self.table.alias.replace("{name}", name);
-            let alias = alias.replace("{other}", own);
+            let alias = self.table.alias.replace("{other}", own);
             let site = self.native.classes[class].at.clone();
-            text.names.push((text.body.len(), site));
-            line(&mut text.body, &alias);
+            push(text, "", &alias, "{name}", name, site, optional);
         } else {
             let from = self.modules[*home].parts.join(".");
-            let import = &self.table.import;
-            let import = import.replace("{module}", &from).replace("{name}", own);
-            line(&mut text.body, &import.replace("{alias}", name));
+            self.import(&from, own, name, optional, text);
         }
     }
 
@@ -317,7 +315,8 @@ impl<'n> Writer<'n> {
         }
         let head = self.table.class.replace("{bases}", &bases.join(", "));
         let head = head.replace("()", "");
-        push_named(text, "", &head, name, class.at.clone());
+        let optional = self.optional(id);
+        push(text, "", &head, "{name}", name, class.at.clone(), optional);
         let indent = self.table.indent.as_str();
         // A member can have the name of a type, and would stand for it in the body.
         let mut inside: HashSet<&str> = class.members.names.keys().map(String::as_str).collect();
@@ -326,7 +325,8 @@ impl<'n> Writer<'n> {
         if let Some(constructor) = &class.constructor {
             let template = self.table.method.replace("{result}", "");
             let name = &self.table.constructor;
-            push_named(text, indent, &template, name, constructor.at.clone());
+            let (at, optional) = (constructor.at.clone(), constructor.optional);
+            push(text, indent, &template, "{name}", name, at, optional);
         }
         for (name, member) in &class.members.names {
             if self.named(name) {
@@ -378,7 +378,17 @@ impl<'n> Writer<'n> {
             }
             Item::Opaque | Item::Module(_) | Item::Class(_) => table.value.clone(),
         };
-        push_named(text, indent, &template, name, member.at.clone());
+        let (at, optional) = (member.at.clone(), member.optional);
+        push(text, indent, &template, "{name}", name, at, optional);
+    }
+
+    /// The class is optional under the name that it is declared with.
+    fn optional(&self, class: usize) -> bool {
+        let Some((home, name)) = self.homes.get(&class) else {
+            return false;
+        };
+        let member = self.modules[*home].members.names.get(name);
+        member.is_some_and(|m| m.optional)
     }
 
     /// The text that names a class in the module at `at`.
@@ -441,17 +451,28 @@ fn line(into: &mut String, text: &str) {
     into.push('\n');
 }
 
-/// Write a template whose `{name}` is a declaration that stands for `site`.
-fn push_named(text: &mut Text, indent: &str, template: &str, name: &str, site: Option<Site>) {
+/// Write a template whose place `mark` is a name that stands for `site`.
+fn push(
+    text: &mut Text,
+    indent: &str,
+    template: &str,
+    mark: &str,
+    name: &str,
+    site: Option<Site>,
+    optional: bool,
+) {
     for (number, part) in template.split('\n').enumerate() {
         if number > 0 {
             text.body.push('\n');
         }
         text.body.push_str(indent);
-        match part.split_once("{name}") {
+        match part.split_once(mark) {
             Some((before, after)) => {
                 text.body.push_str(before);
                 text.names.push((text.body.len(), site.clone()));
+                if optional {
+                    text.optional.push(text.body.len());
+                }
                 text.body.push_str(name);
                 text.body.push_str(after);
             }

@@ -43,6 +43,13 @@ enum Needs {
     Stars(Vec<Name>),
 }
 
+impl Needs {
+    /// The name can be anything: no binding of it is certain.
+    fn any() -> Self {
+        Self::Bindings(vec![Step::End(Outcome::no(Reason::GlobImportInFile))])
+    }
+}
+
 /// A name in the middle of its search.
 struct Visit {
     name: Name,
@@ -148,15 +155,23 @@ impl Resolver<'_> {
                     break;
                 };
                 if self.brings(next, name) {
+                    let place = globs.iter().position(|g| std::ptr::eq(g, glob));
+                    if stars.is_empty()
+                        && place.is_some_and(|p| self.unsure(*unit, p, next, name, false))
+                    {
+                        return Needs::any();
+                    }
                     stars.push((next, name.clone(), *namespace));
                 }
             }
             // A mirror can have any name, so a search through star imports ends there.
             if stars.is_empty() && self.facts(*unit).open {
-                let any = Step::End(Outcome::no(Reason::GlobImportInFile));
-                return Needs::Bindings(vec![any]);
+                return Needs::any();
             }
             return Needs::Stars(stars);
+        }
+        if self.replaced_perhaps(*unit, &own, name) {
+            return Needs::any();
         }
         Needs::Bindings(
             own.into_iter()
