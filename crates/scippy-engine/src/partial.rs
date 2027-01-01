@@ -1,6 +1,6 @@
 //! Names that a module has in some builds only, and modules that can have any name.
 //!
-//! A mirror says both about itself. A lookup takes such a name only where Python can find nothing
+//! A mirror says both about itself. A lookup takes such a name only where the code can reach nothing
 //! else: with another source of the name, which one the code reaches depends on the build.
 
 use std::collections::HashSet;

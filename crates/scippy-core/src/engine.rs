@@ -28,8 +28,8 @@ use scippy_model::{
 
 use crate::data_pack::{builtin_identity, outside_identity};
 use crate::language::{
-    MirrorSites, OutsideIdentity, Owner, PackDeclaration, PackDocument, PackInput, PackOutput, PackReference,
-    PackTarget, PackUnit,
+    MirrorSites, OutsideIdentity, Owner, PackDeclaration, PackDocument, PackInput, PackOutput,
+    PackReference, PackTarget, PackUnit,
 };
 
 /// The text of the warning for a file that a pack repaired.

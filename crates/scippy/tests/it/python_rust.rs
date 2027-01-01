@@ -104,7 +104,8 @@ fn the_library_name_is_the_module_name_when_maturin_writes_none() {
 
 #[test]
 fn setuptools_rust_names_the_module_in_toml_and_in_setup_py() {
-    let toml = "[[tool.setuptools-rust.ext-modules]]\ntarget = \"pkg._mod\"\npath = \"rust/Cargo.toml\"\n";
+    let toml =
+        "[[tool.setuptools-rust.ext-modules]]\ntarget = \"pkg._mod\"\npath = \"rust/Cargo.toml\"\n";
     let setup = [
         "from setuptools_rust import RustExtension\nsetup(rust_extensions=[RustExtension(\"pkg._mod\", \"rust/Cargo.toml\")])\n",
         "setup(rust_extensions=[RustExtension(\"pkg._mod\", path=\"rust/Cargo.toml\")])\n",
@@ -138,12 +139,12 @@ fn a_name_that_the_code_does_not_give_the_module_links_nothing() {
     let twice = format!("{PLAIN}\nmod b {{\n    #[pymodule]\n    fn _mod() {{}}\n}}\n");
     no_links(&project(&twice, PLAIN_USE));
     // A module that a source file of the project is.
-    let index = with(
-        &[("python/pkg/_mod.py", "Thing = 1\n")],
-        PLAIN,
-        PLAIN_USE,
+    let index = with(&[("python/pkg/_mod.py", "Thing = 1\n")], PLAIN, PLAIN_USE);
+    check(
+        &index,
+        USE,
+        &[("import <<Thing>>, make", "python/pkg/_mod.py:1")],
     );
-    check(&index, USE, &[("import <<Thing>>, make", "python/pkg/_mod.py:1")]);
     // Two builds of two crates give one name.
     let other = ("other/Cargo.toml", CARGO.1);
     let setup = (
@@ -156,7 +157,10 @@ fn a_name_that_the_code_does_not_give_the_module_links_nothing() {
 #[test]
 fn the_package_of_the_module_is_one_folder() {
     let code = ("a/pkg/__init__.py", "from pkg._mod import Thing\n");
-    let manifest = ("pyproject.toml", "[tool.maturin]\nmodule-name = \"pkg._mod\"\n");
+    let manifest = (
+        "pyproject.toml",
+        "[tool.maturin]\nmodule-name = \"pkg._mod\"\n",
+    );
     let lib = format!("{PRELUDE}{PLAIN}");
     let one = Index::of(&[CARGO, manifest, ("src/lib.rs", &lib), code]);
     check(&one, code.0, &[("import <<Thing>>", "src/lib.rs:4")]);
@@ -280,7 +284,8 @@ fn a_class_holds_what_its_methods_and_fields_say() {
 
 #[test]
 fn a_python_class_can_derive_from_a_native_one() {
-    let code = "from pkg._mod import Base\n\nclass Mine(Base):\n    def go(self):\n        self.run()\n";
+    let code =
+        "from pkg._mod import Base\n\nclass Mine(Base):\n    def go(self):\n        self.run()\n";
     let index = project(CLASSES, code);
     check(&index, USE, &[("self.<<run>>()", "src/lib.rs:14")]);
 }
@@ -317,7 +322,8 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[test]
 fn registrations_in_helpers_submodules_and_exceptions_are_read() {
-    let code = "from pkg import _mod\nfrom pkg._mod import Boom, Unregistered, lonely\n_mod.child.f()\n";
+    let code =
+        "from pkg import _mod\nfrom pkg._mod import Boom, Unregistered, lonely\n_mod.child.f()\n";
     let index = with(&[("src/errors.rs", ERRORS)], FORMS, code);
     check(
         &index,
@@ -491,7 +497,10 @@ fn what_is_not_certain_links_nothing_and_hides_the_base() {
         &[
             // Without the method under `cfg`, Python finds the one of the base.
             ("Guarded().<<a>>()", "none"),
-            ("Guarded().<<b>>()", &line("fn b(&self) {}\n}\n\n#[pyclass(extends = Base)]")),
+            (
+                "Guarded().<<b>>()",
+                &line("fn b(&self) {}\n}\n\n#[pyclass(extends = Base)]"),
+            ),
             ("Guarded().<<c>>()", &line("fn c(&self)")),
             // The field is the only one of its name.
             ("Guarded().<<size>>", &line("size: usize,")),
@@ -577,20 +586,40 @@ fn for_a_star_import_a_name_of_some_builds_can_be_missing() {
     let empty = ("python/pkg/other.py", "");
     let ping = line_of(SOMETIMES, "fn ping");
     // The only source of the name.
-    links(empty, "from pkg._mod import *\nping()\n", "<<ping>>()\n", &ping);
+    links(
+        empty,
+        "from pkg._mod import *\nping()\n",
+        "<<ping>>()\n",
+        &ping,
+    );
     // An earlier star, a definition before the star, and a built-in.
     let two = "from pkg.plain import *\nfrom pkg._mod import *\nping()\n";
     links(empty, two, "<<ping>>()\n", "none");
     let own = "def ping():\n    pass\nfrom pkg._mod import *\nping()\n";
     links(empty, own, "<<ping>>()\n", "none");
-    links(empty, "from pkg._mod import *\nlen([])\n", "<<len>>(", "none");
+    links(
+        empty,
+        "from pkg._mod import *\nlen([])\n",
+        "<<len>>(",
+        "none",
+    );
     // The same through another module, by a star and by name.
     let agg = (
         "python/pkg/other.py",
         "from pkg.plain import *\nfrom pkg._mod import *\n",
     );
-    links(agg, "from pkg.other import *\nping()\n", "<<ping>>()\n", "none");
-    links(agg, "from pkg.other import ping\n", "import <<ping>>", "none");
+    links(
+        agg,
+        "from pkg.other import *\nping()\n",
+        "<<ping>>()\n",
+        "none",
+    );
+    links(
+        agg,
+        "from pkg.other import ping\n",
+        "import <<ping>>",
+        "none",
+    );
     // A later star that is sure to have the name wins, as always.
     let later = "from pkg._mod import *\nfrom pkg.plain import *\nping()\n";
     links(empty, later, "<<ping>>()\n", "python/pkg/plain.py:1");
@@ -605,7 +634,11 @@ fn an_earlier_source_is_not_certain_after_a_star_of_a_partly_known_module() {
         "from pkg.plain import ping\nfrom pkg._mod import *\nping()\n",
         "def ping():\n    pass\nfrom pkg._mod import *\nping()\n",
     ] {
-        check(&with(&[helpers], &lib, code), USE, &[("<<ping>>()\n", "none")]);
+        check(
+            &with(&[helpers], &lib, code),
+            USE,
+            &[("<<ping>>()\n", "none")],
+        );
     }
 }
 

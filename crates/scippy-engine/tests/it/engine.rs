@@ -3206,8 +3206,18 @@ mod no_language_in_the_engine {
     fn the_source_of_the_engine_names_no_language() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = Vec::new();
-        for entry in std::fs::read_dir(dir).expect("src reads") {
-            let path = entry.expect("entry").path();
+        let mut dirs = vec![dir];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).expect("src reads") {
+                let path = entry.expect("entry").path();
+                match path.is_dir() {
+                    true => dirs.push(path),
+                    false => files.push(path),
+                }
+            }
+        }
+        for path in files {
             let text = std::fs::read_to_string(&path).expect("a source file reads");
             for (number, line) in text.lines().enumerate() {
                 let hit = words(line).find(|w| {

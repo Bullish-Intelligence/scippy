@@ -8,8 +8,8 @@
 //! The core never reads the syntax of a language. It asks the pack for each language decision:
 //! the targets of a reference, and the symbol of a declaration (see [`ProjectModel`]).
 
-use std::path::Path;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use scippy_engine::{Mirror, Native, Site};

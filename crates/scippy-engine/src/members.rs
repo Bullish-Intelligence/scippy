@@ -225,7 +225,7 @@ impl Resolver<'_> {
                 Ancestor::Outside(_) => Vec::new(),
             };
             if !found.is_empty() {
-                // Without an optional member, Python finds the name further on.
+                // Without an optional member, the lookup goes on to the next class.
                 let later = &order[at + 1..];
                 if found.iter().all(|id| self.is_optional(*id))
                     && later.iter().any(|a| self.can_have(a, name))

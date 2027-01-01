@@ -393,7 +393,7 @@ impl<'a> Resolver<'a> {
             if !self.brings(unit, name) {
                 continue;
             }
-            // Without the name of this module, Python finds the built-in one.
+            // Without the name of this module, the code reaches the built-in one.
             let builtin = self.pack.builtins.contains_key(name);
             if self.unsure(file, place, unit, name, builtin) {
                 return Some(Answer::unresolved(Reason::GlobImportInFile));

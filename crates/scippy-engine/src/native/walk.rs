@@ -168,9 +168,7 @@ impl<'r, 'a> Project<'r, 'a> {
         let end = span.start + u32::try_from(end).ok()?;
         let facts = self.resolver.facts(file);
         let from = facts.refs.partition_point(|r| r.span.start < span.start);
-        let found = facts.refs[from..]
-            .iter()
-            .position(|r| r.span.end == end)?;
+        let found = facts.refs[from..].iter().position(|r| r.span.end == end)?;
         let reference = crate::facts::RefIndex(u32::try_from(from + found).ok()?);
         let answer = self.resolver.resolve_reference(file, reference);
         self.item_of(&answer.outcome)
@@ -516,17 +514,12 @@ impl<'r, 'a> Project<'r, 'a> {
                         continue;
                     }
                     let callee = call.callee.and_then(|c| self.target(file, c));
-                    let callee = callee.filter(|c| {
-                        self.item(*c)
-                            .is_some_and(|i| i.kind == ItemKind::Function)
-                    });
+                    let callee = callee
+                        .filter(|c| self.item(*c).is_some_and(|i| i.kind == ItemKind::Function));
                     let params = callee.and_then(|c| self.params(c));
                     let mut inner = BTreeMap::new();
                     for (position, module) in passed {
-                        let param = params
-                            .iter()
-                            .flatten()
-                            .find(|(at, _)| *at == position);
+                        let param = params.iter().flatten().find(|(at, _)| *at == position);
                         match param {
                             Some((_, name)) => {
                                 inner.insert(name.clone(), module);
@@ -700,7 +693,7 @@ impl<'r, 'a> Project<'r, 'a> {
                 let form = match () {
                     () if getter || setter => Form::Property,
                     () if item.has(Mark::Static) => Form::Static,
-                    () if item.has(Mark::ClassMethod) => Form::Class,
+                    () if item.has(Mark::OfClass) => Form::Class,
                     () => Form::Method,
                 };
                 // A setter gives no value.
