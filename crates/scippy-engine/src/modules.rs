@@ -293,7 +293,7 @@ impl Resolver<'_> {
 
     /// The meaning of a path in the code at `at`. The names before the last one are types or
     /// modules. `skip` is the import that holds the path: a path never starts at a name of its own import.
-    fn path(
+    pub(crate) fn path(
         &self,
         file: FileId,
         at: u32,
@@ -496,7 +496,7 @@ impl Resolver<'_> {
     }
 
     /// The declaration itself, or what an import brings.
-    fn follow_item(&self, id: DefId, namespace: u8) -> Outcome {
+    pub(crate) fn follow_item(&self, id: DefId, namespace: u8) -> Outcome {
         match &self.def(id).binding {
             Binding::Declared(_) => Outcome::Resolved(Target::Entity(self.entity_of(id))),
             Binding::ModuleFile { .. } => self

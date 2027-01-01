@@ -239,6 +239,22 @@ impl Tree {
         found
     }
 
+    /// The node that the annotation at `at` annotates: the next one of another kind.
+    pub fn annotated(&self, at: Span) -> Option<Span> {
+        let node = self
+            .0
+            .root_node()
+            .descendant_for_byte_range(at.start as usize, at.end as usize)?;
+        let mut next = node.next_named_sibling();
+        while let Some(other) = next {
+            if !other.is_extra() && other.kind() != node.kind() {
+                return Some(span_of(other));
+            }
+            next = other.next_named_sibling();
+        }
+        None
+    }
+
     /// The place of the node at `name` among the named children of its parent, comments aside.
     /// A node that is alone has no place: it stands for the whole value.
     pub fn place_among_siblings(&self, name: Span) -> Option<usize> {

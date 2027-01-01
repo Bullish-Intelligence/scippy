@@ -195,3 +195,38 @@ types = ["std::result::Result", "anyhow::Result"]
 gives = { as_ref = "self", as_mut = "self", ok = "option(0)", err = "option(1)", map_err = "result(0, _)", or_else = "result(0, _)", inspect_err = "self" }
 takes = { map = ["0"], and_then = ["0"], is_ok_and = ["0"], map_or = ["0"], inspect = ["0"], map_err = ["1"], is_err_and = ["1"], unwrap_or_else = ["1"], or_else = ["1"], inspect_err = ["1"] }
 
+
+# What this code gives to Python. The engine reads it only when a manifest builds a native module.
+[exports]
+query = "exports.scm"
+# What a result type puts around the class that Python gets, by the last name of the type.
+wrappers = { PyResult = "value", Result = "value", Py = "value", Bound = "value", Borrowed = "value", PyRef = "value", PyRefMut = "value", Option = "optional", Vec = "list" }
+raw_prefix = "r#"
+getter_prefix = "get_"
+setter_prefix = "set_"
+
+# The manifests that name a native module. `at` is a table or a list of tables. `crate` is the
+# manifest of the crate, relative to this one, and `source` the folder of the Python packages.
+# With `library_name`, a module without a name has the name of the library of the crate.
+[[exports.builds]]
+manifest = "pyproject.toml"
+at = "tool.maturin"
+also_when = { key = "build-system.build-backend", is = "maturin" }
+name = "module-name"
+crate = "manifest-path"
+source = "python-source"
+library_name = true
+
+[[exports.builds]]
+manifest = "pyproject.toml"
+at = "tool.setuptools-rust.ext-modules"
+name = "target"
+crate = "path"
+
+[[exports.builds]]
+manifest = "setup.py"
+grammar = "python"
+query = "setup.scm"
+at = "ext"
+name = "target"
+crate = "path"

@@ -17,6 +17,8 @@ use crate::builtins::BuiltinClasses;
 use crate::capture::{Rule, rules_of};
 use crate::extract::extract;
 use crate::manifest::{ManifestDoc, ManifestReader};
+use crate::mirror::MirrorTable;
+use crate::native::{ExportTable, RawExports};
 use crate::symbols::{RawSymbols, SymbolTable};
 use crate::syntax::{Grammar, Match, Query, Tree};
 use crate::tables::{ImportTree, ModuleTable, PathTable, TableError, Targets, TypeTable};
@@ -140,6 +142,8 @@ struct RawPack {
     import_tree: Option<ImportTree>,
     modules: Option<ModuleTable>,
     unit: Option<UnitTable>,
+    exports: Option<RawExports>,
+    mirror: Option<MirrorTable>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +276,10 @@ pub struct Pack {
     pub(crate) modules: Option<ModuleTable>,
     /// Several files make one unit of top-level names. Without it each file is one.
     pub(crate) unit: Option<UnitTable>,
+    /// What the code of the language gives to another one as a native module.
+    pub(crate) exports: Option<ExportTable>,
+    /// How a native module is written in the language.
+    pub(crate) mirror: Option<MirrorTable>,
 }
 
 impl Pack {
@@ -286,8 +294,19 @@ impl Pack {
         grammar
             .check(&raw.pack.id, &raw.pack.grammar, "compiled-in")
             .map_err(PackError::Grammar)?;
-        let (manifest_readers, manifest_queries) =
-            load_manifest_readers(raw.paths.as_ref(), &source.queries, grammars, &raw.pack.id)?;
+        let (manifest_readers, manifest_queries) = load_manifest_readers(
+            raw.paths.as_ref(),
+            raw.exports.as_ref(),
+            &source.queries,
+            grammars,
+            &raw.pack.id,
+        )?;
+        let manifest_queries: HashSet<String> =
+            manifest_queries.into_iter().map(str::to_owned).collect();
+        let exports = raw
+            .exports
+            .map(|exports| load_exports(exports, &source.queries, &grammar))
+            .transpose()?;
         let queries = load_queries(
             &raw.pack.queries,
             &source.queries,
@@ -325,6 +344,8 @@ impl Pack {
             import_tree: raw.import_tree,
             modules: raw.modules,
             unit: raw.unit,
+            exports,
+            mirror: raw.mirror,
         };
         pack.check_fit()?;
         if let Some(text) = &source.builtin_classes {
@@ -356,6 +377,11 @@ impl Pack {
     /// The name of the language.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The code of the language can give native modules to another one.
+    pub fn builds_natives(&self) -> bool {
+        self.exports.is_some()
     }
 
     /// The `[symbols]` table of the pack.
@@ -399,7 +425,9 @@ impl Pack {
     /// The names of the manifests that the pack reads.
     fn manifests(&self) -> impl Iterator<Item = &str> {
         let tables = self.paths.iter().flat_map(|p| &p.manifests);
-        tables.map(|m| m.file.as_str())
+        let builds = self.exports.iter().flat_map(|e| &e.builds);
+        let builds = builds.map(|b| b.manifest.as_str());
+        tables.map(|m| m.file.as_str()).chain(builds)
     }
 
     fn rules(&self) -> impl Iterator<Item = &Rule> {
@@ -477,6 +505,7 @@ impl Pack {
 /// The reader of each manifest that has a grammar, and the query files that the readers use.
 fn load_manifest_readers<'r>(
     paths: Option<&'r crate::tables::RawPaths>,
+    exports: Option<&'r RawExports>,
     held: &[(String, String)],
     grammars: &Grammars,
     pack: &str,
@@ -484,7 +513,19 @@ fn load_manifest_readers<'r>(
     let mut readers = HashMap::new();
     let mut queries = HashSet::new();
     let names = paths.map_or(Ok(Vec::new()), |p| p.readers());
-    for names in names.map_err(PackError::Value)? {
+    let mut names = names.map_err(PackError::Value)?;
+    for build in exports.iter().flat_map(|e| &e.builds) {
+        if let (Some(grammar), Some(query)) = (&build.grammar, &build.query) {
+            names.push(crate::tables::ReaderNames {
+                file: &build.manifest,
+                grammar,
+                query,
+            });
+        }
+    }
+    // The query of the exports is no query of the sources either.
+    queries.extend(exports.map(|e| e.query.as_str()));
+    for names in names {
         let grammar = grammars
             .0
             .get(names.grammar)
@@ -507,10 +548,22 @@ fn load_manifest_readers<'r>(
     Ok((readers, queries))
 }
 
+fn load_exports(
+    raw: RawExports,
+    held: &[(String, String)],
+    grammar: &Grammar,
+) -> Result<ExportTable, PackError> {
+    let (_, query) = held
+        .iter()
+        .find(|(name, _)| *name == raw.query)
+        .ok_or_else(|| PackError::MissingQuery(raw.query.clone()))?;
+    ExportTable::load(raw, grammar, query).map_err(PackError::Value)
+}
+
 fn load_queries(
     listed: &[String],
     held: &[(String, String)],
-    of_manifests: &HashSet<&str>,
+    of_manifests: &HashSet<String>,
     grammar: &Grammar,
 ) -> Result<Queries, PackError> {
     let names: BTreeSet<&str> = listed.iter().map(String::as_str).collect();

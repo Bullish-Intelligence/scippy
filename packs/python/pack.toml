@@ -243,3 +243,30 @@ builtins = "builtins"
 manifest = "pyproject.toml"
 name = ["project.name", "tool.poetry.name"]
 version = ["project.version", "tool.poetry.version"]
+
+# How a module of native code is written in Python. The pack reads the text like any file, so
+# imports, constructors, base classes and result types need no rule of their own.
+[mirror]
+class = "class {name}({bases}):"
+function = "def {name}(*args, **kwargs){result}: pass"
+method = "def {name}(self, *args, **kwargs){result}: pass"
+static = "@staticmethod\ndef {name}(*args, **kwargs){result}: pass"
+class_method = "@classmethod\ndef {name}(cls, *args, **kwargs){result}: pass"
+property = "@property\ndef {name}(self){result}: pass"
+constructor = "__init__"
+result = " -> \"{type}\""
+value = "{name} = None"
+typed = "{name}: \"{type}\" = None"
+import = "from {module} import {name} as {alias}"
+alias = "{name} = {other}"
+empty = "pass"
+indent = "    "
+optional = "{0} | None"
+list = "list[{0}]"
+tuple = "tuple[{0}]"
+# What a module or a class says when it can hold more than the code shows: a name that it does not
+# declare is then never found somewhere else.
+open_module = "from __native__ import *"
+open_base = "__native__"
+# No declaration can have one of these names.
+reserved = ["False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"]

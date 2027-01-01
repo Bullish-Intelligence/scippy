@@ -7,7 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use scippy_engine::{Claim, Listing, ModuleNames, Outside, Pack, Prefixes, ProjectName};
+use scippy_engine::{
+    Claim, Listing, Mirror, ModuleNames, Native, Outside, Pack, Prefixes, ProjectName,
+};
 use scippy_model::{
     DeclKind, Descriptor, InputProblem, LossReason, Package, ProjectRelativePath, Scope, Severity,
     Stage, SymbolKind, unfit_field,
@@ -129,6 +131,14 @@ impl PreparedPack for DataPack {
 
     fn analyze(&self, input: &PackInput) -> PackOutput {
         analyze_with_engine(&self.0, input)
+    }
+
+    fn builds_natives(&self) -> bool {
+        self.0.builds_natives()
+    }
+
+    fn mirrors(&self, natives: &[Native], files: &[ProjectRelativePath]) -> Vec<Mirror> {
+        self.0.mirrors(natives, files)
     }
 }
 

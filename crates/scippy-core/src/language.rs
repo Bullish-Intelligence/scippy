@@ -9,8 +9,10 @@
 //! the targets of a reference, and the symbol of a declaration (see [`ProjectModel`]).
 
 use std::path::Path;
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use scippy_engine::{Mirror, Native, Site};
 use scippy_model::{
     DeclKind, Descriptor, Diagnostic, Digests, IdentityFamily, InputLoss, InputProblem,
     OutlineRecord, Package, ProjectRelativePath, ReferenceKind, Scope, SymbolKind,
@@ -85,6 +87,17 @@ pub trait PreparedPack: Send + Sync {
     ) -> Box<dyn ProjectModel>;
     /// Find the declarations and resolve the references of the project.
     fn analyze(&self, input: &PackInput) -> PackOutput;
+    /// The code of the pack can give native modules to another pack. Such a pack runs before
+    /// the packs that import them. The default is that it cannot.
+    fn builds_natives(&self) -> bool {
+        false
+    }
+    /// The files that stand for these native modules in the language of the pack. `files` lists
+    /// its sources. The default is none.
+    fn mirrors(&self, natives: &[Native], files: &[ProjectRelativePath]) -> Vec<Mirror> {
+        let _ = (natives, files);
+        Vec::new()
+    }
 }
 
 /// The pack's view of one project: the package, the shadowed files, and the symbols.
@@ -187,6 +200,8 @@ pub struct PackInput<'a> {
     pub sources: &'a [SourceText],
     /// The manifests that the pack named and that the core could read.
     pub manifests: &'a [Manifest],
+    /// The native modules of other packs, as sources that no disk holds.
+    pub mirrors: &'a [Mirror],
     /// The losses that the run already reported for the pack, such as a manifest that the project
     /// model could not use. The pack reports no loss twice.
     pub reported: &'a [InputLoss],
@@ -198,6 +213,8 @@ pub struct PackOutput {
     pub documents: Vec<PackDocument>,
     /// The entities that no document declares and that a reference names.
     pub outside: Vec<OutsideIdentity>,
+    /// The native modules that the code of the pack builds.
+    pub natives: Vec<Native>,
     pub diagnostics: Vec<Diagnostic>,
     /// The input that the pack lost, such as a file with a syntax error.
     /// [`PackOutput::lose`] is the only way to add one: the loss and its diagnostic go together.
@@ -222,6 +239,9 @@ impl PackOutput {
 #[derive(Clone, Debug)]
 pub struct PackDocument {
     pub path: ProjectRelativePath,
+    /// The document is a mirror: it declares nothing of its own, and it has no file and no
+    /// reference. Each of its declarations stands for a declaration of another pack.
+    pub mirror: Option<MirrorSites>,
     /// The facts that the identity store needs, for the document itself.
     pub outline: Option<OutlineRecord>,
     /// The unit of the document, when the language lets several files share their top-level
@@ -247,6 +267,7 @@ impl PackDocument {
     pub fn new(path: ProjectRelativePath) -> Self {
         Self {
             path,
+            mirror: None,
             outline: None,
             unit: None,
             names: Vec::new(),
@@ -257,6 +278,15 @@ impl PackDocument {
             links: Vec::new(),
         }
     }
+}
+
+/// What the declarations of a mirror stand for.
+#[derive(Clone, Debug, Default)]
+pub struct MirrorSites {
+    /// The declaration of the module.
+    pub module: Option<Site>,
+    /// By the start of the name of a declaration of the document.
+    pub names: HashMap<u32, Site>,
 }
 
 /// The files that share their top-level names, as one of its documents sees them.

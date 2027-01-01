@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use scippy_engine::Native;
 use scippy_model::{
     AnalysisDiagnostic, AnalysisInput, Diagnostic, FileFacts, FileIx, FileStatus, InputLoss,
     InputProblem, LossReason, ProjectRelativePath, RunInfo, Severity, Snapshot, Stage, sha256_hex,
@@ -332,8 +333,13 @@ pub fn analyze(workspace: &PreparedWorkspace<'_>) -> Result<AnalysisResult, Scip
         losses: found.losses.clone(),
         facts: Facts::default(),
         stages: StageLog::new(),
+        natives: Vec::new(),
     };
-    for (index, pack) in packs.iter().enumerate() {
+    // A pack that builds native modules runs before the packs that import them.
+    let mut order: Vec<usize> = (0..packs.len()).collect();
+    order.sort_by_key(|&index| !packs[index].prepared.builds_natives());
+    for index in order {
+        let pack = &packs[index];
         let files: Vec<&FoundFile> = found.files.iter().filter(|f| f.pack == index).collect();
         if !files.is_empty() {
             run.add_pack(pack, &files)?;
@@ -397,6 +403,8 @@ struct Run<'w> {
     losses: Vec<InputLoss>,
     facts: Facts,
     stages: StageLog,
+    /// The native modules of the packs that have run.
+    natives: Vec<Native>,
 }
 
 impl Run<'_> {
@@ -463,11 +471,15 @@ impl Run<'_> {
         self.stages.add("read_sources", mark);
 
         let mark = self.stages.start();
+        let paths: Vec<ProjectRelativePath> = sources.iter().map(|s| s.path.clone()).collect();
+        let mirrors = prepared.mirrors(&self.natives, &paths);
         let mut output = prepared.analyze(&PackInput {
             sources: &sources,
             manifests: &manifests,
+            mirrors: &mirrors,
             reported: &reported,
         });
+        self.natives.append(&mut output.natives);
         self.stages.add(pack.id(), mark);
         let losses = output.take_losses();
         self.report.diagnostics.append(&mut output.diagnostics);

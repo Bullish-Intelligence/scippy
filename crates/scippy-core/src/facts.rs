@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use scippy_engine::Site;
 use scippy_model::{
     AmbiguityKind, Candidates, Diagnostic, Digests, Edge, EdgeKind, Entity, EntityId, FileFacts,
     FileIx, IdentityFamily, Link, Outcome, OutsideEntity, OutsideId, Package, PathProbe,
@@ -35,10 +36,12 @@ const NO_PATH: &str = "no-path";
 
 /// A document of a pack, with its entities.
 struct Placed {
-    file: FileIx,
+    /// `None` for a mirror: no file of the project.
+    file: Option<FileIx>,
     document: PackDocument,
     module: Option<EntityId>,
-    declarations: Vec<EntityId>,
+    /// `None` for a declaration of a mirror that stands for nothing.
+    declarations: Vec<Option<EntityId>>,
 }
 
 /// The documents of one pack.
@@ -105,15 +108,29 @@ impl Facts {
         };
         let mut declared = Vec::with_capacity(output.documents.len());
         for (at, document) in output.documents.iter().enumerate() {
-            let file = files[&document.path];
-            let size = self.texts[&file].len() as u32;
-            declared.push((file, declarer.declare(file, &output.documents, at, size)?));
+            declared.push(match document.mirror {
+                Some(_) => None,
+                None => {
+                    let file = files[&document.path];
+                    let size = self.texts[&file].len() as u32;
+                    Some((file, declarer.declare(file, &output.documents, at, size)?))
+                }
+            });
         }
+        let mirrored = self.sites(&output.documents);
         let mut documents = Vec::with_capacity(declared.len());
         let mut methods = Vec::new();
-        for (document, (file, declared)) in output.documents.into_iter().zip(declared) {
-            methods.push(declared.methods.clone());
-            documents.push(self.place(file, document, declared)?);
+        for (document, declared) in output.documents.into_iter().zip(declared) {
+            match declared {
+                Some((file, declared)) => {
+                    methods.push(declared.methods.clone());
+                    documents.push(self.place(file, document, declared)?);
+                }
+                None => {
+                    methods.push(Default::default());
+                    documents.push(stand_for(document, &mirrored));
+                }
+            }
         }
         for (id, variants) in std::mem::take(&mut self.variants) {
             self.entities[id.0 as usize].digests = Some(combined(&variants));
@@ -123,8 +140,10 @@ impl Facts {
             for ((class_document, class), method) in methods {
                 let class = documents[class_document].declarations[class];
                 let method = documents[document].declarations[method];
-                let name = &self.entities[method.0 as usize].name;
-                self.hierarchy.add_method(class, name, method);
+                if let (Some(class), Some(method)) = (class, method) {
+                    let name = &self.entities[method.0 as usize].name;
+                    self.hierarchy.add_method(class, name, method);
+                }
             }
         }
         let mut outside = Vec::with_capacity(output.outside.len());
@@ -152,6 +171,32 @@ impl Facts {
         }
         self.units.push(Unit { documents, outside });
         Ok(())
+    }
+
+    /// The entity of each declaration of an earlier pack that a mirror stands for.
+    fn sites(&self, documents: &[PackDocument]) -> HashMap<(ProjectRelativePath, u32), EntityId> {
+        let wanted: BTreeSet<(&ProjectRelativePath, u32)> = documents
+            .iter()
+            .filter_map(|d| d.mirror.as_ref())
+            .flat_map(|m| m.module.iter().chain(m.names.values()))
+            .map(|site| (&site.path, site.at))
+            .collect();
+        let mut found = HashMap::new();
+        if wanted.is_empty() {
+            return found;
+        }
+        for placed in self.units.iter().flat_map(|u| &u.documents) {
+            let path = &placed.document.path;
+            let declarations = placed.document.declarations.iter();
+            for (declaration, entity) in declarations.zip(&placed.declarations) {
+                if let Some(entity) = entity
+                    && wanted.contains(&(path, declaration.span.0))
+                {
+                    found.insert((path.clone(), declaration.span.0), *entity);
+                }
+            }
+        }
+        found
     }
 
     /// Add a file and its text.
@@ -247,8 +292,9 @@ impl Facts {
                 site
             })
             .collect();
+        let declarations = declarations.into_iter().map(Some).collect();
         Ok(Placed {
-            file,
+            file: Some(file),
             document,
             module: declared.module.map(id),
             declarations,
@@ -322,11 +368,14 @@ impl Facts {
     /// Decide what each reference of a document names. References at one place merge.
     fn resolve_references(&mut self, unit: &Unit, at: usize) {
         let Placed {
-            file,
+            file: Some(file),
             document,
             declarations,
             ..
-        } = &unit.documents[at];
+        } = &unit.documents[at]
+        else {
+            return;
+        };
         // A reference at the name of a declaration names that declaration, unless the pack reads
         // something else there.
         let names: HashMap<(u32, u32), EntityId> = document
@@ -334,6 +383,7 @@ impl Facts {
             .iter()
             .map(|d| d.span)
             .zip(declarations.iter().copied())
+            .filter_map(|(span, entity)| Some((span, entity?)))
             .collect();
         let mut places: BTreeMap<(u32, u32), Merged> = BTreeMap::new();
         for r in &document.references {
@@ -360,8 +410,10 @@ impl Facts {
                 Ok([one]) => Some(*one),
                 _ => None,
             };
-            if let (Some(to), Some(class)) = (resolved, merged.supertype_of) {
-                self.add_supertype(*file, span, declarations[class], to);
+            if let (Some(to), Some(class)) = (resolved, merged.supertype_of)
+                && let Some(class) = declarations[class]
+            {
+                self.add_supertype(*file, span, class, to);
             }
             if let (Some(to), Some(ty)) = (resolved, merged.implementer)
                 && let Some(ty) = self.named_from(unit, at, ty)
@@ -388,7 +440,7 @@ impl Facts {
         }
         for (method, declaration) in document.declarations.iter().zip(declarations) {
             let base = method.implements.and_then(|b| self.named_from(unit, at, b));
-            if let Some(base) = base
+            if let (Some(base), Some(declaration)) = (base, declaration)
                 && !self.entities[declaration.0 as usize].is_local()
             {
                 self.hierarchy.add_implementation(*declaration, base);
@@ -404,7 +456,7 @@ impl Facts {
         at: usize,
         (document, declaration): (usize, usize),
     ) -> Option<EntityId> {
-        let entity = unit.documents[document].declarations[declaration];
+        let entity = unit.documents[document].declarations[declaration]?;
         let hidden = document != at && self.entities[entity.0 as usize].is_local();
         (!hidden).then_some(entity)
     }
@@ -441,12 +493,17 @@ impl Facts {
                     document,
                     declaration,
                 } => {
-                    let entity = unit.documents[document].declarations[declaration];
-                    // Only the document that declares a local entity can name it.
-                    if document != at && self.entities[entity.0 as usize].is_local() {
-                        hidden = true;
-                    } else {
-                        inside.insert(Target::Entity(entity));
+                    match unit.documents[document].declarations[declaration] {
+                        // Only the document that declares a local entity can name it.
+                        Some(entity)
+                            if document != at && self.entities[entity.0 as usize].is_local() =>
+                        {
+                            hidden = true;
+                        }
+                        Some(entity) => {
+                            inside.insert(Target::Entity(entity));
+                        }
+                        None => nameless = true,
                     }
                 }
                 PackTarget::Module(document) => match unit.documents[document].module {
@@ -508,35 +565,37 @@ impl Facts {
         written: &[PathBuf],
         units: &[Unit],
     ) {
-        let mut placed: Vec<&Placed> = units.iter().flat_map(|u| &u.documents).collect();
-        if placed.iter().all(|p| p.document.links.is_empty()) {
+        let all = units.iter().flat_map(|u| &u.documents);
+        // A mirror has no file and no link.
+        let mut placed: Vec<(FileIx, &Placed)> = all.filter_map(|p| Some((p.file?, p))).collect();
+        if placed.iter().all(|(_, p)| p.document.links.is_empty()) {
             return;
         }
-        placed.sort_by(|a, b| a.document.path.cmp(&b.document.path));
+        placed.sort_by(|a, b| a.1.document.path.cmp(&b.1.document.path));
         let mut found = Vec::new();
         {
             let documents: Vec<LinkedDocument> = placed
                 .iter()
-                .map(|p| LinkedDocument {
+                .map(|(file, p)| LinkedDocument {
                     path: p.document.path.as_str(),
-                    text: &self.texts[&p.file],
-                    sites: &self.files[p.file.0 as usize].sites,
+                    text: &self.texts[file],
+                    sites: &self.files[file.0 as usize].sites,
                     owned: p
                         .document
                         .declarations
                         .iter()
                         .zip(&p.declarations)
                         .filter(|(d, _)| d.owner.is_some())
-                        .map(|(_, entity)| *entity)
+                        .filter_map(|(_, entity)| *entity)
                         .collect(),
                     names: &p.document.names,
                 })
                 .collect();
             let mut links = Links::new(root, files, written, &self.entities, &documents);
-            for p in &placed {
+            for (file, p) in &placed {
                 for link in &p.document.links {
                     if let Some(target) = links.target(p.document.path.as_str(), link) {
-                        found.push((p.file, link, target));
+                        found.push((*file, link, target));
                     }
                 }
             }
@@ -586,6 +645,27 @@ impl Facts {
             });
             self.push_reference(file, link.span, usage, Some(ReferenceKind::Plain), outcome);
         }
+    }
+}
+
+/// A mirror as the references see it: each declaration is the entity that it stands for.
+fn stand_for(
+    document: PackDocument,
+    entities: &HashMap<(ProjectRelativePath, u32), EntityId>,
+) -> Placed {
+    let sites = document.mirror.as_ref();
+    let entity = |site: &Site| entities.get(&(site.path.clone(), site.at)).copied();
+    let module = sites.and_then(|s| s.module.as_ref()).and_then(entity);
+    let declarations = document
+        .declarations
+        .iter()
+        .map(|d| sites.and_then(|s| s.names.get(&d.span.0)).and_then(entity))
+        .collect();
+    Placed {
+        file: None,
+        document,
+        module,
+        declarations,
     }
 }
 

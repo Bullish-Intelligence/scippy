@@ -299,7 +299,7 @@ pub(crate) enum Segment {
 }
 
 impl KeyPath {
-    fn parse(text: &str) -> Result<Self, TableError> {
+    pub(crate) fn parse(text: &str) -> Result<Self, TableError> {
         if text.is_empty() {
             return Err(bad("a manifest key path is empty"));
         }

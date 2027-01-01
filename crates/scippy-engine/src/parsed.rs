@@ -7,6 +7,7 @@ use crate::assemble::assemble;
 use crate::extract::extract;
 use crate::facts::FileFacts;
 use crate::inventory::{FileId, Inventory};
+use crate::native::{CodeExports, collect};
 use crate::span::Span;
 use crate::syntax::{Grammar, Tree};
 use crate::units::{Units, name_imports};
@@ -29,6 +30,8 @@ pub struct ParsedFile {
     sha256: String,
     origin: Origin,
     facts: FileFacts,
+    /// What the file gives to another language, in a project that builds a native module.
+    exports: Option<Box<CodeExports>>,
 }
 
 impl ParsedFile {
@@ -54,6 +57,10 @@ impl ParsedFile {
 
     pub(crate) fn facts_mut(&mut self) -> &mut FileFacts {
         &mut self.facts
+    }
+
+    pub(crate) fn exports(&self) -> Option<&CodeExports> {
+        self.exports.as_deref()
     }
 
     /// The text of a span of this file.
@@ -125,8 +132,14 @@ impl Inventory {
             None => (Arc::clone(source.text()), tree, Origin::AsRead),
         };
         let drafts = extract(pack, &tree, &text);
+        let exports = pack
+            .exports
+            .as_ref()
+            .filter(|_| !self.builds().is_empty())
+            .map(|table| Box::new(collect(table, &tree, &text)));
         Ok(ParsedFile {
             id,
+            exports,
             facts: assemble(&text, drafts, &tree, pack.split_types),
             text,
             sha256: source.sha256().to_owned(),
@@ -171,6 +184,7 @@ impl<'a> ParsedFiles<'a> {
                     sha256: source.sha256().to_owned(),
                     origin: Origin::AsRead,
                     facts,
+                    exports: None,
                 }
             })
             .collect();

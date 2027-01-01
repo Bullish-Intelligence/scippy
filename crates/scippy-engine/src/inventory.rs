@@ -11,6 +11,7 @@ use std::sync::Arc;
 use scippy_model::{InputLoss, LossReason, LossScope, ProjectRelativePath, sha256_hex};
 
 use crate::manifest::Document;
+use crate::native::{Build, Naming, builds};
 use crate::pack::{Claim, Pack};
 use crate::packages::Packages;
 use crate::roots::{Roots, dir_of};
@@ -81,6 +82,8 @@ pub struct Inventory {
     manifests: Vec<ManifestFile>,
     roots: Roots,
     packages: Packages,
+    /// The native modules that the manifests build.
+    builds: Vec<Build>,
     /// Every folder that holds a file of the inventory, below it or deeper. The project root is one.
     dirs: HashSet<String>,
     /// The name of every folder and of every file, without its extension, of the inventory.
@@ -103,6 +106,7 @@ impl Inventory {
             manifests: Vec::new(),
             roots: Roots::default(),
             packages: Packages::default(),
+            builds: Vec::new(),
             dirs: HashSet::new(),
             names: HashSet::new(),
             losses: Vec::new(),
@@ -156,6 +160,36 @@ impl Inventory {
         let lost = lost.map(|path| dir_of(path.as_str()).to_owned()).collect();
         self.roots = Roots::read(table, &documents, lost, |d| self.dirs.contains(d));
         self.packages = Packages::read(table, &documents);
+        self.builds = self.read_builds();
+    }
+
+    /// A manifest that names a module and does not parse names none. The pack that owns the
+    /// language of the manifest reports it.
+    fn read_builds(&self) -> Vec<Build> {
+        // The manifest of a crate is the one that names its package.
+        let crates = self.pack.paths.iter().flat_map(|p| &p.manifests);
+        let crate_manifest = crates
+            .filter(|m| m.packages.is_some())
+            .map(|m| m.file.as_str())
+            .next();
+        let (Some(exports), Some(crate_manifest)) = (&self.pack.exports, crate_manifest) else {
+            return Vec::new();
+        };
+        let naming: Vec<Naming<'_>> = self
+            .manifests
+            .iter()
+            .filter_map(|m| {
+                Some(Naming {
+                    path: m.path.as_str(),
+                    value: self.pack.manifest(&m.path, &m.text)?.0,
+                })
+            })
+            .collect();
+        builds(exports, &naming, &self.packages, crate_manifest)
+    }
+
+    pub(crate) fn builds(&self) -> &[Build] {
+        &self.builds
     }
 
     /// A folder or a file of the inventory has this name.

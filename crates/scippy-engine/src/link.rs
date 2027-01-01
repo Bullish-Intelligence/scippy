@@ -7,6 +7,7 @@ use scippy_model::{DeclKind, InputLoss, LossReason, ReferenceKind, Role};
 use crate::facts::{Def, Reach, RefKind, ScopeId};
 use crate::inventory::{FileId, Inventory};
 use crate::modules::Implementations;
+use crate::native::Native;
 use crate::outcome::{DefId, Linked};
 use crate::parsed::{ParsedFile, ParsedFiles};
 use crate::resolver::Resolver;
@@ -21,6 +22,7 @@ pub struct LinkedFacts<'a> {
     /// The type of each declaration that stands outside the body of its type.
     owners: HashMap<DefId, DefId>,
     implementations: Implementations,
+    natives: Vec<Native>,
     losses: Vec<InputLoss>,
 }
 
@@ -32,6 +34,7 @@ struct Answers {
     unordered: Vec<DefId>,
     owners: HashMap<DefId, DefId>,
     implementations: Implementations,
+    natives: Vec<Native>,
 }
 
 /// A declaration, as the encoders read it.
@@ -164,6 +167,7 @@ fn answers_here(
         unordered: classes.filter(|c| resolver.has_no_order(*c)).collect(),
         owners: owners(&resolver),
         implementations: resolver.implementations(),
+        natives: crate::native::modules(&resolver, parsed.inventory().builds()),
     }
 }
 
@@ -198,6 +202,7 @@ impl<'a> LinkedFacts<'a> {
             unordered,
             owners,
             implementations,
+            natives,
         } = answers(&parsed, file_order, reverse_refs);
         let mut losses = parsed.inventory().losses().to_vec();
         let broken = parsed.iter().filter(|f| f.facts().has_syntax_error());
@@ -213,6 +218,7 @@ impl<'a> LinkedFacts<'a> {
             unordered,
             owners,
             implementations,
+            natives,
             losses,
         }
     }
@@ -228,6 +234,11 @@ impl<'a> LinkedFacts<'a> {
     /// The outcomes of the references of a file, in the order of the file.
     pub fn references(&self, id: FileId) -> &[Linked] {
         &self.linked[id.index()]
+    }
+
+    /// The native modules that the manifests of the project build.
+    pub fn natives(&self) -> &[Native] {
+        &self.natives
     }
 
     /// The unit of a file, in a pack with `[unit]`.

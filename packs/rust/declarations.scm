@@ -163,3 +163,10 @@
   (#set! reference.namespace "field"))
 ((call_expression function: (field_expression value: (_) @reference.object field: (field_identifier) @reference.member) @reference.qualified))
 ((generic_function function: (field_expression value: (_) @reference.object field: (field_identifier) @reference.member) @reference.qualified))
+
+; `create_exception!(module, Name, Base)` of PyO3 declares the public struct `Name`.
+((macro_invocation macro: (_) @_macro
+  (token_tree . (identifier) . (identifier) @name)) @definition.class
+  (#match? @_macro "(^|::)create_exception$"))
+((macro_invocation macro: (_) @_macro) @public
+  (#match? @_macro "(^|::)create_exception$"))

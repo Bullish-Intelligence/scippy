@@ -26,6 +26,8 @@ pub(crate) struct Packages {
     by_home: HashMap<String, HashMap<String, Package>>,
     /// The packages that a manifest requires from outside the project, by its folder.
     required: HashMap<String, Vec<Requirement>>,
+    /// The name in code of each package, by the folder of its manifest.
+    own: HashMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -92,7 +94,33 @@ impl Packages {
                 Some((d.home.clone(), list))
             })
             .collect();
-        Self { by_home, required }
+        let own = docs
+            .iter()
+            .filter_map(|d| Some((d.home.clone(), in_code(&d.name()?))));
+        Self {
+            by_home,
+            required,
+            own: own.collect(),
+        }
+    }
+
+    /// The name in code of the package with its manifest in `home`.
+    pub fn library(&self, home: &str) -> Option<&str> {
+        self.own.get(home).map(String::as_str)
+    }
+
+    /// The folder of the manifest of the package that holds the file at `path`.
+    pub fn home_of(&self, path: &str) -> Option<&str> {
+        let mut dir = dir_of(path);
+        loop {
+            if let Some((home, _)) = self.own.get_key_value(dir) {
+                return Some(home);
+            }
+            if dir.is_empty() {
+                return None;
+            }
+            dir = dir_of(dir);
+        }
     }
 
     /// The name and the version of the package outside the project that holds the module path

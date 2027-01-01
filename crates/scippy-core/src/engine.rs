@@ -28,7 +28,7 @@ use scippy_model::{
 
 use crate::data_pack::{builtin_identity, outside_identity};
 use crate::language::{
-    OutsideIdentity, Owner, PackDeclaration, PackDocument, PackInput, PackOutput, PackReference,
+    MirrorSites, OutsideIdentity, Owner, PackDeclaration, PackDocument, PackInput, PackOutput, PackReference,
     PackTarget, PackUnit,
 };
 
@@ -73,7 +73,11 @@ fn raw_files(input: &PackInput) -> Vec<RawFile> {
         path: manifest.path.clone(),
         bytes: manifest.text.as_bytes().to_vec(),
     });
-    sources.chain(manifests).collect()
+    let mirrors = input.mirrors.iter().map(|mirror| RawFile {
+        path: mirror.path.clone(),
+        bytes: mirror.text.as_bytes().to_vec(),
+    });
+    sources.chain(manifests).chain(mirrors).collect()
 }
 
 fn span(span: Span) -> (u32, u32) {
@@ -127,6 +131,15 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
     for id in inventory.ids() {
         let path = inventory.file(id).path();
         let mut document = PackDocument::new(path.clone());
+        let mirror = input.mirrors.iter().find(|m| m.path == *path);
+        document.mirror = mirror.map(|mirror| MirrorSites {
+            module: mirror.at.clone(),
+            names: mirror
+                .names
+                .iter()
+                .filter_map(|(at, site)| Some((*at, site.clone()?)))
+                .collect(),
+        });
         document.unit = linked.unit(id).map(|unit| {
             let first = unit.files[0];
             // A unit without a name is told apart by the name of its first file.
@@ -250,6 +263,7 @@ fn translate(linked: &LinkedFacts<'_>, pack: &Pack, input: &PackInput) -> PackOu
         }
     }
     output.outside = outside.list;
+    output.natives = linked.natives().to_vec();
     report_unordered(linked, &mut output);
     lose_unclaimed(inventory, input, &mut output);
     lose_all(linked, input, &mut output);
