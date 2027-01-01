@@ -726,3 +726,41 @@ fn each_form_of_export_is_read() {
         ],
     );
 }
+
+const ALIASES: &str = r#"
+mod types;
+use types::{PyRes, Swapped};
+
+#[pyclass]
+pub struct Thing;
+
+#[pymethods]
+impl Thing {
+    #[new]
+    fn new() -> Self { todo!() }
+    fn run(&self) {}
+    fn one(&self) -> PyRes<Thing> { todo!() }
+    fn two(&self) -> Swapped<PyErr, Thing> { todo!() }
+}
+
+#[pymodule]
+fn _mod(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Thing>()
+}
+"#;
+
+#[test]
+fn a_result_type_can_be_written_with_an_alias() {
+    let code = "from pkg._mod import Thing\nThing().one().run()\nThing().two().run( )\n";
+    // The file of the aliases has no star import that could bring a `Result`.
+    let types = "use pyo3::{Py, PyErr};\n\
+        pub type PyRes<T> = Result<T, PyErr>;\n\
+        pub type Swapped<E, T> = Result<T, E>;\n";
+    let index = with(&[("src/types.rs", types)], ALIASES, code);
+    let run = line_of(ALIASES, "fn run");
+    check(
+        &index,
+        USE,
+        &[("one().<<run>>()", &run), ("two().<<run>>( )", &run)],
+    );
+}
