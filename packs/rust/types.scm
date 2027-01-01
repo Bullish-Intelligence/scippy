@@ -29,8 +29,11 @@
 (tuple_expression (_) @expr.arg) @expr.tuple
 ((array_type element: (_) @expr.arg) @expr.index (#set! expr.class "slice"))
 (index_expression . (_) @expr.head (_) @expr.arg) @expr.index
-; An index that is a range gives a part of the collection, not an element.
-((range_expression) @expr.index (#set! expr.class "std::ops::Range"))
+; What the code shows to be a position: a number, a cast, and arithmetic with a number.
+((integer_literal) @expr.index (#set! expr.class "usize"))
+(type_cast_expression type: (_) @expr.head) @expr.cast
+((binary_expression operator: ["+" "-" "*" "/" "%"] right: (integer_literal)) @expr.index
+  (#set! expr.class "usize"))
 ((generic_type type: (type_identifier) @expr.head
    type_arguments: (type_arguments (type_binding name: (type_identifier) @_item type: (_) @expr.arg))) @expr.index
   (#eq? @_item "Item"))

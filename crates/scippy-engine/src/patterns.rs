@@ -133,12 +133,16 @@ fn made(form: &Form, receiver: &Atom, args: &[Ty]) -> Ty {
 const SLICE: &str = "slice";
 
 impl Resolver<'_> {
-    /// The code shows that the expression is a range.
-    pub(crate) fn is_range(&self, file: FileId, span: Span) -> bool {
-        self.ty_of_expr(file, span).iter().any(|atom| match atom {
-            Atom::Ext(path, _) => self.pack.types.ranges.contains(path),
-            _ => false,
-        })
+    /// A range takes a part of a value of the type, and not one element.
+    pub(crate) fn can_be_sliced(&self, ty: &Ty) -> bool {
+        ty.iter()
+            .any(|atom| matches!(atom, Atom::Ext(path, _) if self.pack.types.sliced.contains(path)))
+    }
+
+    /// The code shows that the index is the position of one element, and no range.
+    pub(crate) fn is_position(&self, file: FileId, span: Span) -> bool {
+        let ty = self.ty_of_expr(file, span);
+        matches!(ty.as_slice(), [Atom::Ext(path, _)] if *path == self.pack.types.position)
     }
 
     /// A tuple of the types.

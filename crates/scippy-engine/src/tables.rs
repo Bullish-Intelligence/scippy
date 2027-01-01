@@ -106,7 +106,9 @@ pub(crate) struct RawTypes {
     #[serde(default)]
     variants: BTreeMap<String, BTreeMap<String, usize>>,
     #[serde(default)]
-    ranges: Vec<String>,
+    sliced: Vec<String>,
+    #[serde(default)]
+    position: String,
     #[serde(default)]
     capitalized_exports: bool,
     class_order: Option<RawClassOrder>,
@@ -220,8 +222,10 @@ pub(crate) struct TypeTable {
     /// Members that a `for` loop calls.
     pub standard: BTreeMap<String, crate::patterns::Standard>,
     pub variants: BTreeMap<String, BTreeMap<String, usize>>,
-    /// The types of a range: an index of one gives no element.
-    pub ranges: Vec<String>,
+    /// The types that an index can take a part of.
+    pub sliced: Vec<String>,
+    /// The type of an index that names one element.
+    pub position: String,
     pub iter_methods: Vec<String>,
     /// A star import skips names that start with this text.
     pub glob_private: Option<String>,
@@ -257,7 +261,8 @@ impl TryFrom<RawTypes> for TypeTable {
             standard: crate::patterns::standard(raw.standard, &raw.forms)
                 .map_err(|e| bad(format!("types.standard {e}")))?,
             variants: raw.variants,
-            ranges: raw.ranges,
+            sliced: raw.sliced,
+            position: raw.position,
             glob_private: raw.glob_private,
             capitalized_exports: raw.capitalized_exports,
             class_order: class_order(raw.class_order, raw.inconsistent_order)?,

@@ -94,11 +94,13 @@ impl Resolver<'_> {
             Expr::Index { head, args } => {
                 let mut object = self.ty_of_expr(file, *head);
                 if self.pack.modules.is_some() {
-                    if args.iter().any(|a| self.is_range(file, *a)) {
-                        return unknown();
-                    }
                     // A pointer passes an index on to the value that it holds.
                     object = self.through_pointers(&object, "");
+                    if self.can_be_sliced(&object)
+                        && !args.iter().all(|a| self.is_position(file, *a))
+                    {
+                        return unknown();
+                    }
                 }
                 self.index_elem(&object)
             }

@@ -1240,3 +1240,73 @@ where
         .collect();
     assert_eq!(implementations, ["Late: Base", "Sub: Base"]);
 }
+
+/// A range takes a part of a slice: an index gives an element only when the code shows a position.
+#[test]
+fn an_index_gives_an_element_only_for_a_position() {
+    let index = single(
+        "use std::collections::HashMap;
+use std::ops::Range;
+pub struct T;
+impl T {
+    pub fn first(&self) {}
+    pub fn len(&self) {}
+    pub fn iter(&self) {}
+    pub fn go(&self) {}
+}
+fn span() -> Range<usize> {
+    0..2
+}
+fn at() -> usize {
+    0
+}
+fn f(v: Vec<T>, n: usize, s: &[T], m: HashMap<u8, T>, key: u8, w: Vec<usize>) {
+    v[span()].first(); // a
+    v[span()].len(); // b
+    v[span()].iter(); // c
+    let x = &v[span()];
+    x.first(); // d
+    x.len(); // e
+    x.iter(); // f
+    x.go(); // g
+    let y = &v[outside::range()];
+    y.len(); // h
+    let z = &s[unknown];
+    z.iter(); // i
+    let r = 0..2;
+    v[r].len(); // j
+    v[1..].len(); // k
+    v[0].len(); // l
+    v[n].len(); // m
+    v[at()].len(); // o
+    v[v.len() - 1].len(); // p
+    v[w[0]].len(); // q
+    v[key as usize].len(); // r
+    m[&key].len(); // s
+}
+",
+    );
+    let len = "src/lib.rs:6";
+    for (code, target) in [
+        ("v[span()].<<first>>(); // a", "none"),
+        ("v[span()].<<len>>(); // b", "none"),
+        ("v[span()].<<iter>>(); // c", "none"),
+        ("x.<<first>>(); // d", "none"),
+        ("x.<<len>>(); // e", "none"),
+        ("x.<<iter>>(); // f", "none"),
+        ("x.<<go>>(); // g", "none"),
+        ("y.<<len>>(); // h", "none"),
+        ("z.<<iter>>(); // i", "none"),
+        ("v[r].<<len>>(); // j", "none"),
+        ("v[1..].<<len>>(); // k", "none"),
+        ("v[0].<<len>>(); // l", len),
+        ("v[n].<<len>>(); // m", len),
+        ("v[at()].<<len>>(); // o", len),
+        ("v[v.len() - 1].<<len>>(); // p", len),
+        ("v[w[0]].<<len>>(); // q", len),
+        ("v[key as usize].<<len>>(); // r", len),
+        ("m[&key].<<len>>(); // s", len),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}

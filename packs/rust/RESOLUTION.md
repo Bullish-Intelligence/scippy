@@ -48,7 +48,9 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
     fields of a struct and of a variant of the project come from its declaration. `Some`, `Ok` and `Err`
     come from the type of the value.
   - A parameter of a closure that a method of a standard type takes, such as `map`, `filter` or `and_then`.
-  - An index of a standard collection, unless the index is a range.
+  - An index of a standard collection. An index of a slice or a `Vec` can also be a range, which gives a
+    part of it, so it counts only when the code shows a `usize`: a number, a written type, a cast,
+    arithmetic with a number, `len`, or a position of `enumerate`.
   Which types, methods and closures these are, is the `[types]` part of `pack.toml`. A method of the name
   that the project adds to a standard type, in any `impl` block for it, stops the table.
 - **Which method.** Rust tries a value as it is, behind `&` and behind `&mut`, and at each step the methods
@@ -95,8 +97,8 @@ its type as written. Type arguments that are just parameters of the block or `'_
 - The parameters of a closure that a function of the project, or a method that the table does not list,
   takes. The result of a closure, such as the value of `map`, and `collect`.
 - A name after `..` in a tuple pattern, and the names of an `or` pattern or a slice pattern.
-- An index whose range the code does not show, such as a range that a function returns, is read as a
-  number.
+- An index of a slice or a `Vec` whose type the code does not show, such as a result of a function
+  outside the project.
 - A method that `Deref` adds, or that a macro or a `derive` makes. A trait method on a type that a macro
   of the project can add items to.
 - A value or a type that a macro can bind or declare again, because the macro takes its name as a whole

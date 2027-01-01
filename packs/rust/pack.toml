@@ -94,10 +94,10 @@ is_shared = "workspace"
 class_order = "c3"
 keeps_type = ["clone"]
 tuples = ["tuple"]
-ranges = [
-    "std::ops::Range", "std::ops::RangeFrom", "std::ops::RangeTo", "std::ops::RangeFull",
-    "std::ops::RangeInclusive", "std::ops::RangeToInclusive",
-]
+# An index of one of these takes a part when it is a range. It gives an element only when the code
+# shows that the index is a position.
+sliced = ["slice", "std::vec::Vec"]
+position = "usize"
 
 # The names of the standard types that every module has. A type is known by its path.
 [types.prelude]
@@ -153,7 +153,7 @@ types = [
     "std::collections::BTreeSet", "std::collections::BinaryHeap",
 ]
 element = "0"
-gives = { iter = "iterator(0)", iter_mut = "iterator(0)", into_iter = "iterator(0)", drain = "iterator(0)" }
+gives = { len = "usize", iter = "iterator(0)", iter_mut = "iterator(0)", into_iter = "iterator(0)", drain = "iterator(0)" }
 
 [[types.standard]]
 types = ["slice", "std::vec::Vec"]
@@ -173,7 +173,7 @@ takes = { retain = ["0"] }
 [[types.standard]]
 types = ["std::collections::HashMap", "std::collections::BTreeMap"]
 element = "tuple(0, 1)"
-gives = { iter = "iterator(tuple(0, 1))", iter_mut = "iterator(tuple(0, 1))", into_iter = "iterator(tuple(0, 1))", keys = "iterator(0)", into_keys = "iterator(0)", values = "iterator(1)", values_mut = "iterator(1)", into_values = "iterator(1)", get = "option(1)", get_mut = "option(1)", remove = "option(1)" }
+gives = { len = "usize", iter = "iterator(tuple(0, 1))", iter_mut = "iterator(tuple(0, 1))", into_iter = "iterator(tuple(0, 1))", keys = "iterator(0)", into_keys = "iterator(0)", values = "iterator(1)", values_mut = "iterator(1)", into_values = "iterator(1)", get = "option(1)", get_mut = "option(1)", remove = "option(1)" }
 takes = { retain = ["0", "1"] }
 
 # Iterators.
