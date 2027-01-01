@@ -37,6 +37,10 @@ It infers no types. Loops, patterns and the closures of standard methods take th
 what they walk over; the result of a closure, for one, has no type. [RESOLUTION.md](packs/rust/RESOLUTION.md) has the list and the measured
 accuracy.
 
+A Python project with Rust code behind PyO3 gets links from Python to the Rust functions, classes and
+members, through the module names that maturin and setuptools-rust write
+([rules](packs/rust/RESOLUTION.md#native-modules)).
+
 **Go** (`packs/go`) follows the Go specification for names, packages and `go.mod`, and reads written
 types, so it links most fields and methods too. It does no inference of generic types.
 [RESOLUTION.md](packs/go/RESOLUTION.md) has the list and the measured accuracy.

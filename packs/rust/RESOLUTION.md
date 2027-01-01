@@ -75,6 +75,34 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
 - **Macro calls.** The text of a call is a list of tokens. The pack reads names, paths, struct literals,
   closures, `let` and `for` in it.
 
+## Native modules
+
+`exports.scm` and `[exports]` of `pack.toml` say what the Rust code gives Python with PyO3: which
+manifests name a native module, which attributes export an item, which calls register it, and which
+wrappers of a result type the binding takes off. The engine writes each module as a Python file that no
+disk holds, and the Python pack reads it. A declaration of that file **stands for** a Rust declaration:
+a Python reference that reaches it has the Rust entity as its target.
+
+- **Module names.** maturin (`module-name`, else the library name, `manifest-path`, `python-source`),
+  `tool.setuptools-rust.ext-modules`, and `RustExtension` in `setup.py`. The last part of the name is the
+  name of one `#[pymodule]` of the crate. The package of the module is one folder of the project, and a
+  Python file of the name wins.
+- **Modules.** The function form: `add_class`, `add_function` and `add_wrapped` with `wrap_pyfunction!`,
+  `add` with `get_type` or `wrap_pyfunction!`, `add_submodule` of a `PyModule::new` module, and a function
+  of the project that gets the module. The `mod` form: `#[pymodule_export]` on `use` and `const`, the items
+  of the block, and the body of `#[pymodule_init]`.
+- **Classes.** `#[pymethods]` blocks, `#[new]`, getters and setters, static and class methods, class
+  attributes, fields with `get` or `set`, the variants of an enum, and `extends`. Names follow `name` and
+  `rename_all`. `create_exception!` declares a class, and has a Rust symbol.
+- **Builds.** An item, a method, a field or a registration under `cfg` or `cfg_attr` has a link when it
+  is the only candidate: whenever the Python code works, this item runs. It has none when a second item
+  or registration has the name, when a base class has or may have the member, or when without it a star
+  import, a built-in or an earlier definition gives the name.
+- **What is not known.** A registration in an `if` or a loop gives no link. A value of `m.add`, and a
+  name that a registration writes that is not read, is a name without a target. A module with a
+  registration without a name that is not read, and a class to which a macro or a base outside the
+  project can add, can have any name: Python finds no other meaning for a name that they do not declare.
+
 ## Implementations
 
 - An `impl Trait for Type` block says that `Type`, a type of the project, implements `Trait`: an
@@ -144,3 +172,7 @@ right target. Items with several `cfg` versions are in neither column. The two l
 pattern of a `matches!`. All others that were read, in samples of up to 14 for each project, are places where
 `rust-analyzer` names something else: `Self::Item` leads here to the type in the `impl` block and there to the
 one in the trait, and it takes some local names for a macro or a module of the same name.
+- Native modules: keyword arguments of native functions, `.pyi` stubs, `wrap_pymodule!`, items that a macro
+  makes, and what a function returns that creates a module. A wrapper of the binding inside the
+  arguments of a type alias of the project, such as `Alias<Py<T>>`, gives no result type in a file with a
+  star import from outside.

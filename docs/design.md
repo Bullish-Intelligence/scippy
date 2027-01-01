@@ -614,6 +614,10 @@ reshaping anything:
    files and its dependencies.
 4. The fact set nests facts by file.
 
+A native module couples two units: the Python unit that reads it depends on the Rust unit and the
+manifest that give it, so a change in either one makes both stale. Today each run reads everything, and
+`metalayer check` reports a changed `.rs` file or manifest.
+
 Not to build until a measurement asks for it: an on-disk fact cache, a resolve
 memo across runs, sessions, memory-budget scheduling, or invalidation finer than
 a unit.
