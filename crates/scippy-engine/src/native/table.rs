@@ -1,6 +1,7 @@
 //! The `[exports]` table of a pack, with its query.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use serde::Deserialize;
 
@@ -70,10 +71,18 @@ pub(crate) struct BuildSpec {
     pub library_name: bool,
 }
 
-pub(crate) struct ExportTable {
+/// The query of the exports with the rule of each of its patterns.
+pub(crate) struct Compiled {
     pub query: Query,
-    /// The rule of each pattern of the query.
     pub rules: Vec<NativeRule>,
+}
+
+pub(crate) struct ExportTable {
+    /// The query is compiled when a project first has a native module: a project without one does
+    /// not pay for it.
+    text: String,
+    grammar: Grammar,
+    compiled: OnceLock<Compiled>,
     pub wrappers: HashMap<String, Wrapper>,
     /// The mark of a name that is a keyword of the language, as `r#type`.
     pub raw_prefix: Option<String>,
@@ -84,9 +93,6 @@ pub(crate) struct ExportTable {
 
 impl ExportTable {
     pub fn load(raw: RawExports, grammar: &Grammar, query: &str) -> Result<Self, TableError> {
-        let query = Query::compile(grammar, query)
-            .map_err(|e| TableError(format!("exports.query: {e}")))?;
-        let rules = rules(&query).map_err(|e| TableError(format!("exports.query: {e}")))?;
         let builds = raw.builds.into_iter().map(|b| {
             let when = b.also_when;
             Ok(BuildSpec {
@@ -102,13 +108,26 @@ impl ExportTable {
             })
         });
         Ok(Self {
-            query,
-            rules,
+            text: query.to_owned(),
+            grammar: grammar.clone(),
+            compiled: OnceLock::new(),
             wrappers: raw.wrappers,
             raw_prefix: raw.raw_prefix,
             getter_prefix: raw.getter_prefix,
             setter_prefix: raw.setter_prefix,
             builds: builds.collect::<Result<_, TableError>>()?,
+        })
+    }
+
+    /// # Panics
+    ///
+    /// When the query of the pack does not compile. The tests compile that of each pack.
+    pub fn compiled(&self) -> &Compiled {
+        self.compiled.get_or_init(|| {
+            let query = Query::compile(&self.grammar, &self.text);
+            let query = query.unwrap_or_else(|e| panic!("exports.query: {e}"));
+            let rules = rules(&query).unwrap_or_else(|e| panic!("exports.query: {e}"));
+            Compiled { query, rules }
         })
     }
 

@@ -237,7 +237,8 @@ pub(crate) struct CodeExports {
 /// Run the export query of `table` on a file.
 pub(crate) fn collect(table: &ExportTable, tree: &Tree, text: &str) -> CodeExports {
     let mut out = CodeExports::default();
-    let slots: HashMap<&str, _> = table
+    let compiled = table.compiled();
+    let slots: HashMap<&str, _> = compiled
         .query
         .slots()
         .into_iter()
@@ -245,10 +246,10 @@ pub(crate) fn collect(table: &ExportTable, tree: &Tree, text: &str) -> CodeExpor
         .collect();
     let mut items: BTreeMap<(Span, u32), Item> = BTreeMap::new();
     let mut marks: BTreeMap<Span, Vec<(Mark, Option<Span>)>> = BTreeMap::new();
-    table.query.for_each_match(tree, text, |m| {
+    compiled.query.for_each_match(tree, text, |m| {
         let all = |name: &str| slots.get(name).into_iter().flat_map(|s| m.all(*s));
         let first = |name: &str| all(name).next();
-        match table.rules[m.pattern] {
+        match compiled.rules[m.pattern] {
             NativeRule::Mark(mark) => {
                 if let Some(at) = first("native.mark") {
                     let held = marks.entry(at).or_default();

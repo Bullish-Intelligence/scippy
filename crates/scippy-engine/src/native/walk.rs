@@ -55,13 +55,16 @@ struct Classes {
     ids: HashMap<Key, usize>,
 }
 
+/// A function, the modules that its names hold, and whether only some builds call it.
+type Visit = (Key, Vec<(String, usize)>, bool);
+
 /// The modules that one registration walk fills.
 #[derive(Default)]
 struct Walk {
     modules: Vec<Members>,
     /// A module, the name under which it gets another one, and that one.
     children: Vec<(usize, String, usize, bool)>,
-    seen: HashSet<(Key, Vec<(String, usize)>, bool)>,
+    seen: HashSet<Visit>,
 }
 
 impl<'r, 'a> Project<'r, 'a> {

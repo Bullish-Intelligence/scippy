@@ -1034,6 +1034,7 @@ mod tests {
             sources: &sources,
             manifests: &[],
             reported: &[],
+            mirrors: &[],
         };
         let output = analyze_notes(&input, &[]);
         let mut uses = Vec::new();
