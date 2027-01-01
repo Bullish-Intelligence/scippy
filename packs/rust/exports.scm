@@ -28,42 +28,42 @@
   (#eq? @_head "pymodule_init") (#set! native.mark "init"))
 
 ; A build decides whether the item is there, or whether Python sees it in this way.
-((attribute_item (attribute (identifier) @_head)) @native.mark
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head)) @native.mark
   (#eq? @_head "cfg") (#set! native.mark "condition"))
-((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_adds)))
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head arguments: (token_tree (identifier) @_adds)))
   @native.mark
   (#eq? @_head "cfg_attr")
   (#match? @_adds "^(pyclass|pymethods|pyfunction|pymodule|pyo3|new|getter|setter|staticmethod|classmethod|classattr)$")
   (#set! native.mark "condition"))
 
 ; The settings of the attributes.
-((attribute_item (attribute (identifier) @_head
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head
     arguments: (token_tree (identifier) @_key . "=" . (string_literal (string_content) @native.value))))
   @native.mark
-  (#match? @_head "^(pyo3|pyclass|pyfunction|pymodule)$") (#eq? @_key "name")
+  (#match? @_head "(^|::)(pyo3|pyclass|pyfunction|pymodule)$") (#eq? @_key "name")
   (#set! native.mark "name"))
-((attribute_item (attribute (identifier) @_head
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head
     arguments: (token_tree . (identifier) @native.value .))) @native.mark
-  (#match? @_head "^(getter|setter)$") (#set! native.mark "name"))
-((attribute_item (attribute (identifier) @_head
+  (#match? @_head "(^|::)(getter|setter)$") (#set! native.mark "name"))
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head
     arguments: (token_tree (identifier) @_key . "=" . (string_literal (string_content) @native.value))))
   @native.mark
-  (#match? @_head "^(pyo3|pyclass|pymethods)$") (#eq? @_key "rename_all")
+  (#match? @_head "(^|::)(pyo3|pyclass|pymethods)$") (#eq? @_key "rename_all")
   (#set! native.mark "rename-all"))
-((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_key)))
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head arguments: (token_tree (identifier) @_key)))
   @native.mark
-  (#eq? @_head "pyclass") (#eq? @_key "extends") (#set! native.mark "extends"))
+  (#match? @_head "(^|::)pyclass$") (#eq? @_key "extends") (#set! native.mark "extends"))
 ; A base that is written as a path has no value here: the class then has members that are not known.
-((attribute_item (attribute (identifier) @_head
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head
     arguments: (token_tree (identifier) @_key . "=" . (identifier) @native.value . [")" ","])))
   @native.mark
-  (#eq? @_head "pyclass") (#eq? @_key "extends") (#set! native.mark "extends"))
-((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_key)))
+  (#match? @_head "(^|::)pyclass$") (#eq? @_key "extends") (#set! native.mark "extends"))
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head arguments: (token_tree (identifier) @_key)))
   @native.mark
-  (#match? @_head "^(pyo3|pyclass)$") (#match? @_key "^(get|set)$") (#set! native.mark "access"))
-((attribute_item (attribute (identifier) @_head arguments: (token_tree (identifier) @_key)))
+  (#match? @_head "(^|::)(pyo3|pyclass)$") (#match? @_key "^(get|set)$") (#set! native.mark "access"))
+((attribute_item (attribute [(identifier) (scoped_identifier)] @_head arguments: (token_tree (identifier) @_key)))
   @native.mark
-  (#eq? @_head "pyclass") (#match? @_key "^(get_all|set_all)$") (#set! native.mark "access-all"))
+  (#match? @_head "(^|::)pyclass$") (#match? @_key "^(get_all|set_all)$") (#set! native.mark "access-all"))
 
 ; The items that an attribute can stand before.
 ((struct_item name: (type_identifier) @native.name) @native.item (#set! native.item "class"))

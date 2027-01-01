@@ -333,7 +333,11 @@ impl<'r, 'a> Project<'r, 'a> {
             let target = self.item_of(&self.resolver.follow_item(id, ANY));
             match target {
                 Some(target) if !conditional => {
-                    self.put(0, target, Some(&def.name), walk, classes);
+                    // A class, a function, and a module keep the name that they give
+                    // themselves, also under `use .. as ..`. A value has the name of the `use`.
+                    let value = self.item(target).is_some_and(|i| i.kind == ItemKind::Value);
+                    let name = value.then_some(def.name.as_str());
+                    self.put(0, target, name, walk, classes);
                 }
                 _ => walk.modules[0].hide_name(def.name.clone()),
             }
