@@ -3,13 +3,19 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.15.0] - 2027-01-01
+
+Make each index of Rust code again: it has more links.
 
 ### Changed
 
 - Rust: the arguments of standard macros (`assert!`, `format!`, `println!`, `vec!` and others) are read as
-  expressions, so calls in them link, and so do the names in their format strings. A part of a tuple by its
-  position (`p.0.run()`) has its type.
+  expressions, so calls in them link, and so do the names in their format strings such as `{name}`. A part
+  of a tuple by its position (`p.0.run()`) has its type.
+- Limits: `matches!`, macros of other crates and calls written with braces are read as before, and so is a
+  standard name in a project that declares a macro of that name. A `{t}` in a format string can link to a
+  `let t` that `cfg` turns off.
+- Indexing Rust code takes up to 20% more CPU time.
 
 ## [0.14.0] - 2027-01-01
 

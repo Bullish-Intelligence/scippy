@@ -149,12 +149,13 @@ its type as written. Type arguments that are just parameters of the block or `'_
 - `value.name` in another macro call, unless it stands at the start of an argument: `a.b.name` there has no link.
 - A wrapper under a name that the pack does not list, such as `PyResult`.
 - Names of macros, and items that a macro makes. The text of `macro_rules!` is not read.
-- `matches!` is read as a list of tokens.
+- `matches!` is read as a list of tokens, and so is a call of a standard macro that is written with braces.
 - Bindings of a pattern inside a macro call, such as `matches!(x, Some(y))`, except for the guard of
   `matches!`: in `matches!(x, Some(y) if y > 1)` the `y` of the guard is the one of the pattern.
 - Attributes, lifetimes, labels, and the names in the format string of another macro.
 - A bound in a `where` clause on anything but a type parameter or `Self`, such as `Vec<T>: A`, and a bound
   that a function adds to a type parameter of its `impl` block.
+- A `{t}` in a format string can link to a `let t` that `cfg` turns off.
 - `cfg` has no meaning: two versions of one item are one symbol with two places, and two items of different
   kinds are ambiguous.
 - By convention, a name in a pattern that starts with an uppercase letter is a constant or a variant.
