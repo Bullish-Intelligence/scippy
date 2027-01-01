@@ -165,7 +165,13 @@ impl Resolver<'_> {
 
     /// What the method `name` of the standard type of `object` gives.
     pub(crate) fn given_by_standard(&self, file: FileId, object: Span, name: &str) -> Option<Ty> {
-        if !self.pack.types.standard.values().any(|s| s.gives.contains_key(name)) {
+        if !self
+            .pack
+            .types
+            .standard
+            .values()
+            .any(|s| s.gives.contains_key(name))
+        {
             return None;
         }
         let object = self.through_pointers(&self.ty_of_expr(file, object), name);
@@ -289,5 +295,4 @@ impl Resolver<'_> {
             _ => None,
         }
     }
-
 }

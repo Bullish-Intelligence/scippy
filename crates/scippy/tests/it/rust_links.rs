@@ -680,10 +680,10 @@ fn f<T: Tr>(x: A, o: Option<B>, v: Vec<B>, w: Wrapper, a: Arc<A>, t: T, d: Box<d
         &[
             ("self.<<go>>(/*own*/)", "src/lib.rs:18"),
             ("x.<<run>>(/*shadow*/)", none),
-            ("x.<<run>>(/*closure*/)", none),
-            ("x.<<run>>(/*match*/)", none),
-            ("x.<<run>>(/*if_let*/)", none),
-            ("x.<<run>>(/*for*/)", none),
+            ("x.<<run>>(/*closure*/)", "src/lib.rs:12"),
+            ("x.<<run>>(/*match*/)", "src/lib.rs:12"),
+            ("x.<<run>>(/*if_let*/)", "src/lib.rs:12"),
+            ("x.<<run>>(/*for*/)", "src/lib.rs:12"),
             ("w.<<run>>(/*deref*/)", none),
             ("a.<<clone>>(/*arc*/)", none),
             ("t.<<go>>(/*bound*/)", "src/lib.rs:18"),
@@ -695,7 +695,7 @@ fn f<T: Tr>(x: A, o: Option<B>, v: Vec<B>, w: Wrapper, a: Arc<A>, t: T, d: Box<d
             ("A::same(&x).<<run>>(/*implementer*/)", none),
             ("h.item.<<go>>(/*open_field*/)", none),
             ("y.<<len>>(/*macro*/)", "src/lib.rs:7"),
-            ("y.<<run>>(/*macro_shadow*/)", none),
+            ("y.<<run>>(/*macro_shadow*/)", "src/lib.rs:12"),
             ("y.<<run>>(/*macro_closure*/)", none),
             // The type of a closure parameter in a macro is not read.
             ("y.<<run>>(/*typed_closure*/)", none),
@@ -1063,7 +1063,7 @@ fn a_pattern_gives_its_names_the_types_of_the_parts() {
     );
     let t = "src/lib.rs:4";
     let other = "src/lib.rs:9";
-    let f = "src/lib.rs:36";
+    let f = "src/lib.rs:34";
     for (code, target) in [
         ("p.<<go>>(); // p", t),
         ("q.<<go>>(); // q", other),

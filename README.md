@@ -33,7 +33,8 @@ does not parse.
 
 **Rust** (`packs/rust`) links names, paths and imports across the modules and crates of a workspace,
 and the fields and methods that code reaches through a type, `self`, or a value whose type the code writes.
-It infers no types, so a value from a closure parameter or a loop, for one, has no link. [RESOLUTION.md](packs/rust/RESOLUTION.md) has the list and the measured
+It infers no types. Loops, patterns and the closures of standard methods take the written type of
+what they walk over; the result of a closure, for one, has no type. [RESOLUTION.md](packs/rust/RESOLUTION.md) has the list and the measured
 accuracy.
 
 **Go** (`packs/go`) follows the Go specification for names, packages and `go.mod`, and reads written

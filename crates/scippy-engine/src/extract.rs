@@ -15,8 +15,8 @@ use crate::capture::{
     BindsRule, DefinitionRule, ExprRule, MemberRule, RangeRule, Rule, ScopedRule,
 };
 use crate::facts::{
-    ANY, Expr, Extension, FIELDS, Glob, LABELS, Narrow, Ref, RefKind, TYPES, TypeParam, VALUES,
-    Pattern, Source, Step, Written,
+    ANY, Expr, Extension, FIELDS, Glob, LABELS, Narrow, Pattern, Ref, RefKind, Source, Step, TYPES,
+    TypeParam, VALUES, Written,
 };
 use crate::pack::Pack;
 use crate::span::Span;
@@ -476,10 +476,7 @@ impl<'a> Collector<'a> {
                 hidden_in_head: false,
                 outward: false,
                 written: Written {
-                    values: first(rule.value)
-                        .filter(|_| !shaped)
-                        .into_iter()
-                        .collect(),
+                    values: first(rule.value).filter(|_| !shaped).into_iter().collect(),
                     pattern,
                     ..Written::default()
                 },
