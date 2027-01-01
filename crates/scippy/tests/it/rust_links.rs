@@ -23,7 +23,7 @@ const WORKSPACE: &[(&str, &str)] = &[
     ),
 ];
 
-struct Index {
+pub(crate) struct Index {
     snapshot: Snapshot,
     scip: scip::types::Index,
     dir: tempfile::TempDir,
@@ -48,7 +48,7 @@ fn range_of(occurrence: &scip::types::Occurrence) -> Range {
 }
 
 impl Index {
-    fn of(files: &[(&str, &str)]) -> Self {
+    pub(crate) fn of(files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in files {
             let path = dir.path().join(path);
@@ -67,7 +67,7 @@ impl Index {
     /// The target of the reference at the place that `code` shows: `<<name>>` in a part of the
     /// text of the file that occurs once. The target is `path:line`, `path` for a module with its
     /// own file, `outside`, or `none`.
-    fn target(&self, path: &str, code: &str) -> String {
+    pub(crate) fn target(&self, path: &str, code: &str) -> String {
         let mut files = self.snapshot.files.iter();
         let file = files.find(|f| f.path.as_str() == path).expect(path);
         let source = fs::read_to_string(self.dir.path().join(file.path.as_str())).unwrap();
@@ -136,7 +136,7 @@ fn single(text: &str) -> Index {
 }
 
 /// Check the target of each place of `src/lib.rs`.
-fn check(index: &Index, path: &str, cases: &[(&str, &str)]) {
+pub(crate) fn check(index: &Index, path: &str, cases: &[(&str, &str)]) {
     for (code, want) in cases {
         assert_eq!(&index.target(path, code), want, "{code}");
     }

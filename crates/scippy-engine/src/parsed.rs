@@ -137,10 +137,12 @@ impl Inventory {
             .as_ref()
             .filter(|_| !self.builds().is_empty())
             .map(|table| Box::new(collect(table, &tree, &text)));
+        let mut facts = assemble(&text, drafts, &tree, pack.split_types);
+        facts.open = pack.mirror.as_ref().is_some_and(|m| m.is_open(&text));
         Ok(ParsedFile {
             id,
             exports,
-            facts: assemble(&text, drafts, &tree, pack.split_types),
+            facts,
             text,
             sha256: source.sha256().to_owned(),
             origin,

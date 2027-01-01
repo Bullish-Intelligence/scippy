@@ -151,6 +151,11 @@ impl Resolver<'_> {
                     stars.push((next, name.clone(), *namespace));
                 }
             }
+            // A mirror can have any name, so a search through star imports ends there.
+            if stars.is_empty() && self.facts(*unit).open {
+                let any = Step::End(Outcome::no(Reason::GlobImportInFile));
+                return Needs::Bindings(vec![any]);
+            }
             return Needs::Stars(stars);
         }
         Needs::Bindings(

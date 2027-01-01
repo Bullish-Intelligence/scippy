@@ -492,6 +492,8 @@ pub struct FileFacts {
     /// The name that the file gives its unit.
     pub(crate) unit_name: Option<(Span, String)>,
     pub(crate) syntax_error: bool,
+    /// The module can have any name: a mirror of a native module with names that are not read.
+    pub(crate) open: bool,
     pub(crate) index: Index,
 }
 

@@ -255,6 +255,7 @@ fn assemble_parts(
         imported_paths,
         unit_name: drafts.unit_name.map(|s| (s, slice(text, s).to_owned())),
         syntax_error: tree.is_some_and(Tree::has_error),
+        open: false,
         index,
     };
     for name in &names {

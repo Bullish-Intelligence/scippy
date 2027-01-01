@@ -40,6 +40,13 @@ pub(crate) struct MirrorTable {
     reserved: Vec<String>,
 }
 
+impl MirrorTable {
+    /// The text is a module that can have more names than it declares.
+    pub fn is_open(&self, text: &str) -> bool {
+        text.starts_with(&self.open_module)
+    }
+}
+
 /// One file that no disk holds.
 #[derive(Clone, Debug)]
 pub struct Mirror {

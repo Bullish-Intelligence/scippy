@@ -6,6 +6,7 @@ mod facade;
 mod ignored;
 mod mixed;
 mod notes_golden;
+mod python_rust;
 mod rust_links;
 mod rust_pack;
 mod scip;
