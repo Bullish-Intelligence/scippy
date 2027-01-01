@@ -1463,27 +1463,36 @@ mod limits {
 
     /// A name with thousands of declarations. Each use before them can mean all of them, so the
     /// time grows with uses times declarations, and no faster. It took minutes when each
-    /// declaration was compared with each other one. The limit is well above the time that a debug
-    /// build takes. The answers are read without [`run`], which writes each of them as text.
+    /// declaration was compared with each other one. Four times the declarations take about four
+    /// times the time, and sixteen times with such a comparison. A busy machine slows both runs,
+    /// so the test compares them and sets no limit of its own. The answers are read without
+    /// [`run`], which writes each of them as text.
     #[test]
     fn a_name_of_thousands_of_classes_resolves_in_time() {
-        let class = "class A:\n    def m(self): ...\n";
-        let code = [class, &"A().m\n".repeat(50), &class.repeat(3000)].concat();
-        let start = std::time::Instant::now();
-        let inventory = Inventory::new(pack(), raw(&[("m.py", &code)])).expect("one path");
-        let linked = LinkedFacts::link(inventory.parse().expect("the file parses"));
-        let time = start.elapsed();
-        assert!(time < std::time::Duration::from_secs(20), "{time:?}");
-        let file = inventory.ids().next().expect("one file");
-        let members: Vec<usize> = linked
-            .references(file)
-            .iter()
-            .filter(|one| linked.site(file, one).text == "m")
-            .map(|one| match one.outcome() {
-                Outcome::Ambiguous(candidates) => candidates.iter().count(),
-                other => panic!("{other:?}"),
-            })
-            .collect();
+        // The time to link, and for each use of `m` the number of declarations that it can mean.
+        let timed = |classes: usize| {
+            let class = "class A:\n    def m(self): ...\n";
+            let code = [class, &"A().m\n".repeat(50), &class.repeat(classes)].concat();
+            let start = std::time::Instant::now();
+            let inventory = Inventory::new(pack(), raw(&[("m.py", &code)])).expect("one path");
+            let linked = LinkedFacts::link(inventory.parse().expect("the file parses"));
+            let time = start.elapsed();
+            let file = inventory.ids().next().expect("one file");
+            let members: Vec<usize> = linked
+                .references(file)
+                .iter()
+                .filter(|one| linked.site(file, one).text == "m")
+                .map(|one| match one.outcome() {
+                    Outcome::Ambiguous(candidates) => candidates.iter().count(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            (time, members)
+        };
+        let (small, _) = timed(750);
+        let (time, members) = timed(3000);
+        println!("{small:?} {time:?}");
+        assert!(time < small * 10, "{small:?} for 750, {time:?} for 3000");
         assert_eq!(members, [3001; 50]);
     }
 
