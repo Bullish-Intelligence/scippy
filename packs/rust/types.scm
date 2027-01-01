@@ -30,6 +30,7 @@
 ; Tuples, slices, and what an index or an `impl Iterator<Item = T>` holds.
 (tuple_type (_) @expr.arg) @expr.tuple
 (tuple_expression (_) @expr.arg) @expr.tuple
+(field_expression value: (_) @expr.head field: (integer_literal) @expr.member) @expr.attr
 ((array_type element: (_) @expr.arg) @expr.index (#set! expr.class "slice"))
 (index_expression . (_) @expr.head (_) @expr.arg) @expr.index
 ; What the code shows to be a position: a number, a cast, and arithmetic with a number.

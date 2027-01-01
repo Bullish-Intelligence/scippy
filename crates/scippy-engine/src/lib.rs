@@ -25,6 +25,7 @@ mod extract;
 mod facts;
 mod inventory;
 mod link;
+mod macros;
 mod manifest;
 mod members;
 mod mirror;

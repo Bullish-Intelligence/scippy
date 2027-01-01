@@ -68,12 +68,19 @@ impl Resolver<'_> {
                 Some(found) => self.ty_of_outcome(&found),
                 None => {
                     let object = self.ty_of_expr(file, *head);
-                    let name = self
-                        .facts(file)
-                        .name_at(*member)
-                        .unwrap_or_default()
-                        .to_owned();
-                    self.member_ty(file, &object, &name)
+                    let name = self.facts(file).name_at(*member);
+                    // A position in a tuple is no reference: its number stands in the text.
+                    let text = self.file(file).text();
+                    let position = text.get(member.start as usize..member.end as usize);
+                    match position.and_then(|p| p.parse().ok()) {
+                        Some(n) if name.is_none() && self.pack.modules.is_some() => {
+                            self.tuple_at(&self.through_pointers(&object, ""), n)
+                        }
+                        _ => {
+                            let name = name.unwrap_or_default().to_owned();
+                            self.member_ty(file, &object, &name)
+                        }
+                    }
                 }
             },
             Expr::Try { head } => self.opened(&self.ty_of_expr(file, *head)),

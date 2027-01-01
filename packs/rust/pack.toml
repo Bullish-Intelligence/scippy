@@ -195,7 +195,6 @@ types = ["std::result::Result", "anyhow::Result"]
 gives = { as_ref = "self", as_mut = "self", ok = "option(0)", err = "option(1)", map_err = "result(0, _)", or_else = "result(0, _)", inspect_err = "self" }
 takes = { map = ["0"], and_then = ["0"], is_ok_and = ["0"], map_or = ["0"], inspect = ["0"], map_err = ["1"], is_err_and = ["1"], unwrap_or_else = ["1"], or_else = ["1"], inspect_err = ["1"] }
 
-
 # What this code gives to Python. The engine reads it only when a manifest builds a native module.
 [exports]
 query = "exports.scm"
@@ -230,3 +229,47 @@ query = "setup.scm"
 at = "ext"
 name = "target"
 crate = "path"
+
+# The macros of the standard library whose arguments are expressions. The parser reads the arguments
+# of a listed macro as code. `text` is the position of its format string. A name that the project
+# declares as a macro or imports from another package is not the standard one.
+[macros]
+roots = ["std", "core", "alloc"]
+local = ["crate", "self", "super"]
+around = ["fn _f() { !", "; }"]
+reach = ["macro_rules", "macro_use"]
+query = '''
+(macro_invocation macro: (_) @path "!" @bang (token_tree) @args)
+(macro_definition name: (identifier) @declared)
+(use_declaration argument: (_) @use)
+((attribute_item (attribute (identifier) @_name)) @wild . (extern_crate_declaration)
+  (#eq? @_name "macro_use"))
+'''
+arguments = '''
+[(line_comment) (block_comment)] @comment
+(unary_expression (parenthesized_expression (_) @value))
+(unary_expression (tuple_expression (_) @value))
+(unary_expression (tuple_expression (assignment_expression left: (identifier) @named)))
+'''
+
+[macros.standard]
+assert = { text = 1 }
+assert_eq = { text = 2 }
+assert_ne = { text = 2 }
+debug_assert = { text = 1 }
+debug_assert_eq = { text = 2 }
+debug_assert_ne = { text = 2 }
+format = { text = 0 }
+format_args = { text = 0 }
+print = { text = 0 }
+println = { text = 0 }
+eprint = { text = 0 }
+eprintln = { text = 0 }
+write = { text = 1 }
+writeln = { text = 1 }
+panic = { text = 0 }
+todo = { text = 0 }
+unimplemented = { text = 0 }
+unreachable = { text = 0 }
+dbg = {}
+vec = {}

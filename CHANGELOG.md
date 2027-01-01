@@ -3,6 +3,14 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Rust: the arguments of standard macros (`assert!`, `format!`, `println!`, `vec!` and others) are read as
+  expressions, so calls in them link, and so do the names in their format strings. A part of a tuple by its
+  position (`p.0.run()`) has its type.
+
 ## [0.14.0] - 2027-01-01
 
 Make each index of Rust code again, and of each project with a PyO3 module: it has more links.

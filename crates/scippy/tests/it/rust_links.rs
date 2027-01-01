@@ -696,9 +696,8 @@ fn f<T: Tr>(x: A, o: Option<B>, v: Vec<B>, w: Wrapper, a: Arc<A>, t: T, d: Box<d
             ("h.item.<<go>>(/*open_field*/)", none),
             ("y.<<len>>(/*macro*/)", "src/lib.rs:7"),
             ("y.<<run>>(/*macro_shadow*/)", "src/lib.rs:12"),
-            ("y.<<run>>(/*macro_closure*/)", none),
-            // The type of a closure parameter in a macro is not read.
-            ("y.<<run>>(/*typed_closure*/)", none),
+            ("y.<<run>>(/*macro_closure*/)", "src/lib.rs:12"),
+            ("y.<<run>>(/*typed_closure*/)", "src/lib.rs:12"),
         ],
     );
 }
@@ -1437,5 +1436,76 @@ fn f() {
         ("S::<Left>::<<left>>(); // one", "src/lib.rs:6"),
     ] {
         assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}
+
+const MACRO_ARGUMENTS: &str = "pub struct S;
+impl S {
+    pub fn run(&self) {}
+    pub fn me(&self) -> S {
+        S
+    }
+}
+const LIMIT: u32 = 3;
+";
+
+/// The arguments of a standard macro are expressions, and a format string names variables.
+#[test]
+fn the_arguments_of_a_standard_macro_are_read_as_code() {
+    let code = "fn f(x: S, p: (S, u32)) {
+    println!(\"{LIMIT}\"); // inline
+    assert_eq!(x.me().run(), LIMIT, /* none */ \"no\"); // chain
+    let v = vec![x.me().run(); 3]; // vec
+    println!(\"{}\", format!(\"{}\", p.0.run())); // nested
+    assert!([S].iter().all(|y: &S| { let z = y.me(); z.run() == () })); // closure
+    println!(\"{a}\", a = x.me().run()); // named
+    dbg!(x.me()).run(); // value
+    let s = format!(\"\"); // text
+    s.run(); // of text
+}
+";
+    let index = single(&format!("{MACRO_ARGUMENTS}{code}"));
+    let (run, me, limit) = ("src/lib.rs:3", "src/lib.rs:4", "src/lib.rs:8");
+    for (code, target) in [
+        ("println!(\"{<<LIMIT>>}\"); // inline", limit),
+        (
+            "assert_eq!(x.me().<<run>>(), LIMIT, /* none */ \"no\"); // chain",
+            run,
+        ),
+        ("let v = vec![x.me().<<run>>(); 3]; // vec", run),
+        (
+            "println!(\"{}\", format!(\"{}\", p.0.<<run>>())); // nested",
+            run,
+        ),
+        (
+            "assert!([S].iter().all(|y: &S| { let z = y.me(); z.<<run>>() == () })); // closure",
+            run,
+        ),
+        ("println!(\"{a}\", a = x.<<me>>().run()); // named", me),
+        ("dbg!(x.me()).<<run>>(); // value", "none"),
+        ("s.<<run>>(); // of text", "none"),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}
+
+/// A macro that the project declares or imports under a standard name is not the standard one.
+#[test]
+fn a_macro_of_the_project_under_a_standard_name_is_not_read_as_code() {
+    for other in [
+        "macro_rules! assert {\n    ($x:expr) => {};\n}\n",
+        "use other_crate::assert;\n",
+        "use other_crate::prelude::*;\n",
+        "#[macro_use]\nextern crate other_crate;\n",
+    ] {
+        let code = "fn f(x: S) {\n    assert!(x.me().run()); // bare\n    std::assert!(x.me().run()); // path\n}\n";
+        let index = single(&format!("{MACRO_ARGUMENTS}{other}{code}"));
+        let bare = index.target("src/lib.rs", "assert!(x.me().<<run>>()); // bare");
+        let path = index.target("src/lib.rs", "std::assert!(x.me().<<run>>()); // path");
+        assert_eq!(
+            (bare.as_str(), path.as_str()),
+            ("none", "src/lib.rs:3"),
+            "{other}"
+        );
     }
 }

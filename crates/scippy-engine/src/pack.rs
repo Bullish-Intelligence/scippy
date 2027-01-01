@@ -144,6 +144,7 @@ struct RawPack {
     unit: Option<UnitTable>,
     exports: Option<RawExports>,
     mirror: Option<MirrorTable>,
+    macros: Option<crate::macros::RawMacros>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +273,8 @@ pub struct Pack {
     manifest_readers: HashMap<String, ManifestReader>,
     pub(crate) targets: Option<Targets>,
     pub(crate) import_tree: Option<ImportTree>,
+    /// The macros whose arguments are code.
+    pub(crate) macros: Option<crate::macros::Macros>,
     /// The modules of the language form a tree that the code declares. A path walks that tree.
     pub(crate) modules: Option<ModuleTable>,
     /// Several files make one unit of top-level names. Without it each file is one.
@@ -346,7 +349,13 @@ impl Pack {
             unit: raw.unit,
             exports,
             mirror: raw.mirror,
+            macros: None,
         };
+        if let Some(raw) = raw.macros {
+            let macros = crate::macros::Macros::new(&pack.grammar, raw)
+                .map_err(|_| PackError::Mismatch("the query of [macros] does not compile"))?;
+            pack.macros = Some(macros);
+        }
         pack.check_fit()?;
         if let Some(text) = &source.builtin_classes {
             let tree = Tree::parse(&pack.grammar, text)
@@ -354,7 +363,12 @@ impl Pack {
                 .ok_or(PackError::Mismatch(
                     "the file of the built-in classes does not parse",
                 ))?;
-            let facts = assemble(text, extract(&pack, &tree, text), &tree, pack.split_types);
+            let facts = assemble(
+                text,
+                extract(&pack, &tree, text, &[]),
+                &tree,
+                pack.split_types,
+            );
             pack.builtin_classes = BuiltinClasses::of(&facts, root_class);
         }
         Ok(pack)

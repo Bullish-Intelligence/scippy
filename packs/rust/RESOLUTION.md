@@ -72,8 +72,14 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
 - **Local names.** Names that `let`, `if let`, `while let`, `for`, `match`, closures and parameters bind,
   from the place on where they are visible. Each `let` of one name is a symbol of its own. Generic
   parameters. A nested function does not see the variables around it.
-- **Macro calls.** The text of a call is a list of tokens. The pack reads names, paths, struct literals,
-  closures, `let` and `for` in it.
+- **Standard macros.** The arguments of the macros that `[macros]` in `pack.toml` lists, such as `assert!`,
+  `format!` and `vec!`, are read as expressions, and a format string reads the variables that it names.
+  The value of the call has no type. A bare name is not taken for the standard one when the project
+  declares a macro of that name, when the file imports it from another package or takes every name of
+  one with `*`, or when the project has `#[macro_use] extern crate`. A `std::` path is always the
+  standard one.
+- **Other macro calls.** The text of a call is a list of tokens. The pack reads names, paths, struct
+  literals, closures, `let` and `for` in it.
 
 ## Native modules
 
@@ -140,12 +146,13 @@ its type as written. Type arguments that are just parameters of the block or `'_
 - A type that two builds declare in different ways, such as two `mod` of one name under opposite `cfg`
   where one takes the type from another crate, and two type aliases of one name.
 - The bounds of an `impl<T: A> B for T` are not checked: such a method competes with those of every type.
-- `value.name` in a macro call, unless it stands at the start of an argument: `a.b.name` there has no link.
+- `value.name` in another macro call, unless it stands at the start of an argument: `a.b.name` there has no link.
 - A wrapper under a name that the pack does not list, such as `PyResult`.
 - Names of macros, and items that a macro makes. The text of `macro_rules!` is not read.
+- `matches!` is read as a list of tokens.
 - Bindings of a pattern inside a macro call, such as `matches!(x, Some(y))`, except for the guard of
   `matches!`: in `matches!(x, Some(y) if y > 1)` the `y` of the guard is the one of the pattern.
-- Attributes, lifetimes, labels, and the names in a format string such as `"{name}"`.
+- Attributes, lifetimes, labels, and the names in the format string of another macro.
 - A bound in a `where` clause on anything but a type parameter or `Self`, such as `Vec<T>: A`, and a bound
   that a function adds to a type parameter of its `impl` block.
 - `cfg` has no meaning: two versions of one item are one symbol with two places, and two items of different

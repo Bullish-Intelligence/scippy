@@ -1,5 +1,6 @@
 //! A parsed file: its text, its hash, and the facts of its syntax tree, bound together.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -115,14 +116,28 @@ impl Inventory {
     /// kept: the file keeps its text, and the loss of the syntax error stays. A repaired file says
     /// so: see [`ParsedFile::origin`].
     pub fn parse(&self) -> Result<ParsedFiles<'_>, NoTree> {
+        // A macro that one file declares can take the place of a standard one in another. Only
+        // the files that can say so are read for it, before all files.
+        let (mut declared, mut project) = (HashSet::new(), false);
+        if let Some(macros) = &self.pack().macros {
+            for id in self.ids() {
+                if macros.can_reach_others(self.file(id).text()) {
+                    let source = self.tree_of(id)?;
+                    let found = macros.find(&source.tree, &source.text);
+                    let others = macros.others(&source.text, &found);
+                    declared.extend(others.declared);
+                    project |= others.project;
+                }
+            }
+        }
         let files = self
             .ids()
-            .map(|id| self.parse_file(id))
+            .map(|id| Ok(self.parsed_file(id, self.tree_of(id)?, &declared, project)))
             .collect::<Result<_, NoTree>>()?;
         Ok(ParsedFiles::new(self, files))
     }
 
-    fn parse_file(&self, id: FileId) -> Result<ParsedFile, NoTree> {
+    fn tree_of(&self, id: FileId) -> Result<Source, NoTree> {
         let pack = self.pack();
         let source = self.file(id);
         let tree = Tree::parse(&pack.grammar, source.text())
@@ -131,26 +146,64 @@ impl Inventory {
             Some((fixed, tree)) => (Arc::from(fixed), tree, Origin::Repaired),
             None => (Arc::clone(source.text()), tree, Origin::AsRead),
         };
-        let drafts = extract(pack, &tree, &text);
+        Ok(Source { text, tree, origin })
+    }
+
+    fn parsed_file(
+        &self,
+        id: FileId,
+        source: Source,
+        declared: &HashSet<String>,
+        project: bool,
+    ) -> ParsedFile {
+        let pack = self.pack();
+        let Source { text, tree, origin } = source;
+        let opened = pack.macros.as_ref().and_then(|macros| {
+            let found = macros.find(&tree, &text);
+            let mut others = macros.others(&text, &found);
+            // A package gives its macros to every file: a bare name is then not known.
+            others.glob |= project;
+            macros.open(&pack.grammar, &tree, &text, &found, &others, declared)
+        });
+        let drafts = match &opened {
+            Some(o) => {
+                let mut drafts = extract(pack, &o.tree, &o.text, &o.names);
+                // A method after the call takes the operator apart from its arguments: they must
+                // not give the value of the call.
+                for arguments in &o.arguments {
+                    drafts.exprs.remove(arguments);
+                }
+                drafts
+            }
+            None => extract(pack, &tree, &text, &[]),
+        };
         let exports = pack
             .exports
             .as_ref()
             .filter(|_| !self.builds().is_empty())
             .map(|table| Box::new(collect(table, &tree, &text)));
+        // The digests come from the text as it is.
         let mut facts = assemble(&text, drafts, &tree, pack.split_types);
-        if let Some(mirror) = self.mirrored(source.path().as_str()) {
+        if let Some(mirror) = self.mirrored(self.file(id).path().as_str()) {
             facts.open = mirror.open;
             facts.optional = mirror.optional.iter().copied().collect();
         }
-        Ok(ParsedFile {
+        ParsedFile {
             id,
             exports,
             facts,
             text,
-            sha256: source.sha256().to_owned(),
+            sha256: self.file(id).sha256().to_owned(),
             origin,
-        })
+        }
     }
+}
+
+/// The text of one file and its tree.
+struct Source {
+    text: Arc<str>,
+    tree: Tree,
+    origin: Origin,
 }
 
 /// The repaired text and its tree, when the tree of the text has an error and the repair gives a

@@ -23,11 +23,15 @@ use crate::span::Span;
 use crate::syntax::{ImportEnd, Match, Tree};
 
 /// What the queries of `pack` say about a file.
-pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str) -> Drafts {
+/// `names` are the spans of names that no query finds, such as those in a format string.
+pub(crate) fn extract(pack: &Pack, tree: &Tree, text: &str, names: &[Span]) -> Drafts {
     let mut out = Collector::new(pack, tree);
     pack.queries
         .for_each_match(tree, text, 0, |rule, m| out.take(rule, &m, text));
     out.read_embedded(text);
+    for name in names {
+        out.offer(*name, RefKind::Plain);
+    }
     out.finish(text)
 }
 

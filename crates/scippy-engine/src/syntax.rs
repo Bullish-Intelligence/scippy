@@ -71,6 +71,10 @@ impl std::error::Error for GrammarError {}
 
 impl Grammar {
     /// The grammar of a `tree-sitter-*` crate: `Grammar::new(tree_sitter_x::LANGUAGE)`.
+    pub(crate) fn language(&self) -> &tree_sitter::Language {
+        &self.language
+    }
+
     pub fn new(language: LanguageFn) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         Self {
@@ -129,9 +133,48 @@ thread_local! {
 pub struct Tree(tree_sitter::Tree);
 
 impl Tree {
+    /// The tree of `text`, which is `old` with spaces over the spans of `blanked`. The parser
+    /// reads again only what the change reaches.
+    pub(crate) fn reparse(
+        &self,
+        grammar: &Grammar,
+        old: &str,
+        text: &str,
+        blanked: &[crate::span::Span],
+    ) -> Option<Self> {
+        let mut tree = self.0.clone();
+        let lines: Vec<usize> = std::iter::once(0)
+            .chain(old.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        let point = |at: usize| {
+            let row = lines.partition_point(|start| *start <= at) - 1;
+            tree_sitter::Point::new(row, at - lines[row])
+        };
+        for span in blanked {
+            let (start, end) = (span.start as usize, span.end as usize);
+            tree.edit(&tree_sitter::InputEdit {
+                start_byte: start,
+                old_end_byte: end,
+                new_end_byte: end,
+                start_position: point(start),
+                old_end_position: point(end),
+                new_end_position: point(end),
+            });
+        }
+        Self::parse_after(grammar, text, Some(&tree))
+    }
+
+    pub(crate) fn root(&self) -> tree_sitter::Node<'_> {
+        self.0.root_node()
+    }
+
     /// Parse `text`. The result is `None` when the runtime gives up, which it does not do for
     /// a grammar that loaded.
     pub fn parse(grammar: &Grammar, text: &str) -> Option<Self> {
+        Self::parse_after(grammar, text, None)
+    }
+
+    fn parse_after(grammar: &Grammar, text: &str, old: Option<&tree_sitter::Tree>) -> Option<Self> {
         PARSERS.with(|parsers| {
             let mut parsers = parsers.borrow_mut();
             let parser = match parsers.entry(grammar.id) {
@@ -142,7 +185,7 @@ impl Tree {
                     slot.insert(parser)
                 }
             };
-            parser.parse(text, None).map(Self)
+            parser.parse(text, old).map(Self)
         })
     }
 
