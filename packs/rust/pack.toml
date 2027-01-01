@@ -29,6 +29,20 @@ leaf = "identifier"
 other_leaves = ["shorthand_field_identifier"]
 skip = ["type"]
 uppercase_is_constant = true
+rest = ["remaining_field_pattern"]
+
+# How a pattern takes its value apart, so that a name in it has the type of its part. The names of
+# an `or` pattern and of a slice pattern have no type.
+[targets.shapes]
+ref_pattern = "same"
+reference_pattern = "same"
+mut_pattern = "same"
+captured_pattern = "same"
+tuple_pattern = "tuple"
+closure_parameters = "tuple"
+tuple_struct_pattern = "parts"
+struct_pattern = "fields"
+field_pattern = "field"
 
 # `use a::{b, c::{self, d as e}, f::*};`
 [import-tree]
@@ -79,12 +93,20 @@ is_shared = "workspace"
 [types]
 class_order = "c3"
 keeps_type = ["clone"]
+tuples = ["tuple"]
+ranges = [
+    "std::ops::Range", "std::ops::RangeFrom", "std::ops::RangeTo", "std::ops::RangeFull",
+    "std::ops::RangeInclusive", "std::ops::RangeToInclusive",
+]
 
 # The names of the standard types that every module has. A type is known by its path.
 [types.prelude]
 Box = "std::boxed::Box"
 Option = "std::option::Option"
 Result = "std::result::Result"
+Vec = "std::vec::Vec"
+Iterator = "std::iter::Iterator"
+IntoIterator = "std::iter::IntoIterator"
 
 # A call through a pointer reaches the value that it holds, unless the method is the pointer's.
 [types.pointers]
@@ -94,6 +116,82 @@ Result = "std::result::Result"
 
 # `?` and these methods take the value out.
 [types.unwraps]
-"std::option::Option" = ["unwrap", "expect"]
-"std::result::Result" = ["unwrap", "expect"]
-"anyhow::Result" = ["unwrap", "expect"]
+"std::option::Option" = ["unwrap", "expect", "unwrap_or", "unwrap_or_else", "unwrap_or_default"]
+"std::result::Result" = ["unwrap", "expect", "unwrap_or", "unwrap_or_else", "unwrap_or_default"]
+"anyhow::Result" = ["unwrap", "expect", "unwrap_or", "unwrap_or_else", "unwrap_or_default"]
+
+# What an index of a standard collection yields. An index that is a range is no index here.
+[types.index]
+slice = "0"
+"std::vec::Vec" = "0"
+"std::collections::VecDeque" = "0"
+"std::collections::HashMap" = "1"
+"std::collections::BTreeMap" = "1"
+
+# The variants of the standard types, and the type argument that each one holds.
+[types.variants]
+"std::option::Option" = { Some = 0 }
+"std::result::Result" = { Ok = 0, Err = 1 }
+"anyhow::Result" = { Ok = 0 }
+
+# The names that the forms below use.
+[types.forms]
+iterator = "std::iter::Iterator"
+option = "std::option::Option"
+result = "std::result::Result"
+tuple = "tuple"
+usize = "usize"
+
+# Standard types by their paths. `element` is what a loop yields. `gives` is what a method gives,
+# and `takes` the parameters of the closure that a method takes. `0` and `1` are the type arguments
+# of the receiver, and `self` is its type.
+
+# Sequences.
+[[types.standard]]
+types = [
+    "slice", "std::vec::Vec", "std::collections::VecDeque", "std::collections::HashSet",
+    "std::collections::BTreeSet", "std::collections::BinaryHeap",
+]
+element = "0"
+gives = { iter = "iterator(0)", iter_mut = "iterator(0)", into_iter = "iterator(0)", drain = "iterator(0)" }
+
+[[types.standard]]
+types = ["slice", "std::vec::Vec"]
+gives = { first = "option(0)", first_mut = "option(0)", last = "option(0)", last_mut = "option(0)", as_slice = "self", to_vec = "self" }
+takes = { retain = ["0"], sort_by = ["0", "0"], sort_by_key = ["0"], binary_search_by_key = ["0"], binary_search_by = ["0"], partition_point = ["0"] }
+
+[[types.standard]]
+types = ["std::vec::Vec", "std::collections::VecDeque"]
+gives = { pop = "option(0)" }
+
+[[types.standard]]
+types = ["std::collections::VecDeque"]
+gives = { pop_front = "option(0)", pop_back = "option(0)", front = "option(0)", back = "option(0)", get = "option(0)", get_mut = "option(0)" }
+takes = { retain = ["0"] }
+
+# Maps.
+[[types.standard]]
+types = ["std::collections::HashMap", "std::collections::BTreeMap"]
+element = "tuple(0, 1)"
+gives = { iter = "iterator(tuple(0, 1))", iter_mut = "iterator(tuple(0, 1))", into_iter = "iterator(tuple(0, 1))", keys = "iterator(0)", into_keys = "iterator(0)", values = "iterator(1)", values_mut = "iterator(1)", into_values = "iterator(1)", get = "option(1)", get_mut = "option(1)", remove = "option(1)" }
+takes = { retain = ["0", "1"] }
+
+# Iterators.
+[[types.standard]]
+types = ["std::iter::Iterator", "std::iter::IntoIterator", "std::slice::Iter", "std::slice::IterMut", "std::vec::IntoIter"]
+element = "0"
+gives = { into_iter = "self", rev = "self", skip = "self", take = "self", filter = "self", take_while = "self", skip_while = "self", step_by = "self", chain = "self", peekable = "self", cloned = "self", copied = "self", fuse = "self", inspect = "self", enumerate = "iterator(tuple(usize, 0))", next = "option(0)", peek = "option(0)", next_back = "option(0)", nth = "option(0)", last = "option(0)", find = "option(0)", min = "option(0)", max = "option(0)", min_by = "option(0)", max_by = "option(0)", min_by_key = "option(0)", max_by_key = "option(0)" }
+takes = { map = ["0"], filter = ["0"], filter_map = ["0"], flat_map = ["0"], find = ["0"], find_map = ["0"], any = ["0"], all = ["0"], for_each = ["0"], position = ["0"], take_while = ["0"], skip_while = ["0"], map_while = ["0"], inspect = ["0"], partition = ["0"], fold = ["_", "0"], min_by_key = ["0"], max_by_key = ["0"], min_by = ["0", "0"], max_by = ["0", "0"] }
+
+# `Option` and `Result`.
+[[types.standard]]
+types = ["std::option::Option"]
+element = "0"
+gives = { as_ref = "self", as_mut = "self", cloned = "self", copied = "self", filter = "self", take = "self", iter = "iterator(0)", into_iter = "iterator(0)", ok_or = "result(0, _)", ok_or_else = "result(0, _)" }
+takes = { map = ["0"], and_then = ["0"], filter = ["0"], is_some_and = ["0"], is_none_or = ["0"], map_or = ["0"], map_or_else = ["0"], inspect = ["0"] }
+
+[[types.standard]]
+types = ["std::result::Result", "anyhow::Result"]
+gives = { as_ref = "self", as_mut = "self", ok = "option(0)", err = "option(1)", map_err = "result(0, _)", or_else = "result(0, _)", inspect_err = "self" }
+takes = { map = ["0"], and_then = ["0"], is_ok_and = ["0"], map_or = ["0"], inspect = ["0"], map_err = ["1"], is_err_and = ["1"], unwrap_or_else = ["1"], or_else = ["1"], inspect_err = ["1"] }
+

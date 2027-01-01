@@ -34,6 +34,7 @@ mod outcome;
 mod pack;
 mod packages;
 mod parsed;
+mod patterns;
 mod paths;
 mod references;
 mod resolver;

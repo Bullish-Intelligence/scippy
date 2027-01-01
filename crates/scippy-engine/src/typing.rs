@@ -219,6 +219,14 @@ impl Resolver<'_> {
     fn placed_ty(&self, file: FileId, span: Span) -> Ty {
         match self.facts(file).exprs.get(&span) {
             Some(Expr::Wrap { head }) => self.ty_of_annotation(file, *head, None),
+            Some(Expr::Tuple(args)) => {
+                let args = self.annotation_args(file, args, None);
+                self.tuple_of(args)
+            }
+            Some(Expr::Container { class, args }) => {
+                let args = self.annotation_args(file, args, None);
+                vec![Atom::Ext(class.clone(), args)]
+            }
             Some(Expr::Index { head, args }) => {
                 let args = self.annotation_args(file, args, None);
                 self.named_type(file, *head, args)
@@ -327,6 +335,9 @@ impl Resolver<'_> {
                 self.ty_of_annotation(id.file(), ty, None)
             };
             return self.packed(written.packing, ty);
+        }
+        if let Some(pattern) = &written.pattern {
+            return self.pattern_ty(id.file(), pattern);
         }
         self.ty_of_assignment(id, written)
     }

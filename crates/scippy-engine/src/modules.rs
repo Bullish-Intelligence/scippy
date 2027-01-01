@@ -68,7 +68,7 @@ pub(crate) enum Wide {
     /// For a reference to every such type.
     ByRef,
     /// For a pointer of the pack, by its path.
-    Pointer(String),
+    Outside(String),
 }
 
 /// The module tree of a project.
@@ -859,10 +859,8 @@ impl Resolver<'_> {
                     }
                     _ => {
                         let head = self.ty_of_annotation(file, extension.ty, None);
-                        if let [Atom::Ext(path, _)] = head.as_slice()
-                            && self.pack.types.pointers.contains_key(path)
-                        {
-                            wide.push((Wide::Pointer(path.clone()), block));
+                        if let [Atom::Ext(path, _)] = head.as_slice() {
+                            wide.push((Wide::Outside(path.clone()), block));
                         }
                     }
                 }
@@ -948,6 +946,18 @@ impl Resolver<'_> {
         let mut found = Implementations::default();
         for file in self.inventory().ids() {
             let facts = self.facts(file);
+            // An interface with a bound implements the interface of the bound.
+            for local in facts.def_ids() {
+                let def = facts.def(local);
+                if def.kind() != Some(DeclKind::Interface) {
+                    continue;
+                }
+                let bounds = def.written().map_or(&[][..], |w| w.bounds.as_slice());
+                for &bound in bounds {
+                    let name = self.name_of_written(file, bound);
+                    found.types.insert((file, name), DefId { file, local });
+                }
+            }
             for extension in &facts.extensions {
                 let Some(written) = extension.interface else {
                     continue;
@@ -998,7 +1008,7 @@ impl Resolver<'_> {
     }
 
     /// The last name of a written type or path: the reference that names it.
-    fn name_of_written(&self, file: FileId, span: Span) -> Span {
+    pub(crate) fn name_of_written(&self, file: FileId, span: Span) -> Span {
         let facts = self.facts(file);
         match facts.exprs.get(&span) {
             Some(Expr::Wrap { head } | Expr::Index { head, .. }) => {

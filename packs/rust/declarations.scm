@@ -16,6 +16,10 @@
 ((trait_item name: (type_identifier) @name body: (_) @body) @definition.interface)
 (trait_item name: (type_identifier) @name
   bounds: (trait_bounds [(type_identifier) (scoped_type_identifier) (generic_type)] @bound)) @definition.interface
+(trait_item name: (type_identifier) @name
+  (where_clause (where_predicate left: (type_identifier) @_own
+    bounds: (trait_bounds [(type_identifier) (scoped_type_identifier) (generic_type)] @bound)))
+  (#eq? @_own "Self")) @definition.interface
 (type_item name: (type_identifier) @name type: (_) @type) @definition.type_alias
 (associated_type name: (type_identifier) @name) @definition.type_alias
 
@@ -44,6 +48,11 @@
     bounds: (trait_bounds [(type_identifier) (scoped_type_identifier) (generic_type)] @bound))
   @definition.type_parameter)) @visible
 ((_ type_parameters: (type_parameters
+    (type_parameter name: (type_identifier) @name) @definition.type_parameter)
+  (where_clause (where_predicate left: (type_identifier) @_left
+    bounds: (trait_bounds [(type_identifier) (scoped_type_identifier) (generic_type)] @bound)))) @visible
+  (#eq? @name @_left))
+((_ type_parameters: (type_parameters
   (const_parameter name: (identifier) @name) @definition.type_parameter)) @visible
   (#set! definition.namespace "any"))
 
@@ -56,7 +65,7 @@
   parameters: (parameters (parameter pattern: [
     (tuple_pattern) (tuple_struct_pattern) (struct_pattern) (slice_pattern) (ref_pattern)
     (reference_pattern) (mut_pattern) (captured_pattern) (or_pattern)
-  ] @binds))
+  ] @binds type: (_) @type))
   body: (_) @visible.until)
 (closure_expression parameters: (closure_parameters [
     (tuple_pattern) (tuple_struct_pattern) (struct_pattern) (slice_pattern) (ref_pattern)
@@ -69,25 +78,37 @@
 
 ; Patterns. A name is visible after the statement or the condition that binds it, so
 ; `let x = f(x)` reads the earlier `x`.
-(let_declaration pattern: (_) @binds) @visible.after
-(for_expression pattern: (_) @binds value: (_) @visible.after) @visible.until
+; `@value` or `@type` is what the pattern takes apart.
+(let_declaration pattern: (_) @binds type: (_)? @type value: (_)? @value) @visible.after
+((for_expression pattern: (_) @binds value: (_) @value @visible.after) @visible.until
+  (#set! binds.step "element"))
 (match_arm pattern: (match_pattern . (_) @binds)) @visible.until
+(match_expression value: (_) @value
+  body: (match_block (match_arm pattern: (match_pattern . (_) @binds)) @visible.until))
 (match_arm pattern: (match_pattern
-  condition: (let_condition pattern: (_) @binds) @visible.after)) @visible.until
+  condition: (let_condition pattern: (_) @binds value: (_) @value) @visible.after)) @visible.until
 (match_arm pattern: (match_pattern
-  condition: (let_chain (let_condition pattern: (_) @binds) @visible.after))) @visible.until
+  condition: (let_chain (let_condition pattern: (_) @binds value: (_) @value) @visible.after))) @visible.until
 (if_expression
-  condition: (let_condition pattern: (_) @binds) @visible.after
+  condition: (let_condition pattern: (_) @binds value: (_) @value) @visible.after
   consequence: (_) @visible.until)
 (if_expression
-  condition: (let_chain (let_condition pattern: (_) @binds) @visible.after)
+  condition: (let_chain (let_condition pattern: (_) @binds value: (_) @value) @visible.after)
   consequence: (_) @visible.until)
 (while_expression
-  condition: (let_condition pattern: (_) @binds) @visible.after
+  condition: (let_condition pattern: (_) @binds value: (_) @value) @visible.after
   body: (_) @visible.until)
 (while_expression
-  condition: (let_chain (let_condition pattern: (_) @binds) @visible.after)
+  condition: (let_chain (let_condition pattern: (_) @binds value: (_) @value) @visible.after)
   body: (_) @visible.until)
+
+; The parameters of a closure that a method of a value takes. The method says what they are.
+(call_expression
+  function: [
+    (field_expression value: (_) @value field: (field_identifier) @binds.method)
+    (generic_function function: (field_expression value: (_) @value field: (field_identifier) @binds.method))
+  ]
+  arguments: (arguments (closure_expression parameters: (closure_parameters) @binds)))
 
 ; Names that the text of a macro call binds: closures, `let`, and `for`. The text is a list of
 ; tokens. A `|` after an opening bracket or a comma opens the parameters of a closure.

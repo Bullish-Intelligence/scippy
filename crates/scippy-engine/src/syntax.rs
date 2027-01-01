@@ -3,6 +3,8 @@
 //! The rest of the engine sees grammars, trees, queries, slots, and spans. A move to another
 //! version of the runtime changes this file only.
 
+use crate::facts::Step;
+use crate::tables::{Shape, Targets};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -155,19 +157,9 @@ impl Tree {
         digest_walk(&self.0, text, entries)
     }
 
-    /// The spans of the names that a target binds. The target is the node at `target`. A name is
-    /// a node of kind `leaf`, found through the nodes of the kinds in `containers` only: a name
-    /// inside a call or an item of a value is no binding.
-    ///
-    /// A container can also hold nodes that bind nothing, such as the type that a pattern tests:
-    /// `skip` lists the fields of those.
-    pub fn leaves(
-        &self,
-        target: Span,
-        containers: &[String],
-        leaf: &[String],
-        skip: &[String],
-    ) -> Vec<Span> {
+    /// The names that a target binds, in the order of the file. Each one has its way from the
+    /// value that the target takes apart. `None`: the pack does not say which part it is.
+    pub(crate) fn leaves(&self, target: Span, targets: &Targets) -> Vec<(Span, Option<Vec<Step>>)> {
         let Some(node) = self
             .0
             .root_node()
@@ -176,23 +168,74 @@ impl Tree {
             return Vec::new();
         };
         let mut found = Vec::new();
-        let mut open = vec![node];
-        while let Some(node) = open.pop() {
-            if leaf.iter().any(|l| l == node.kind()) {
+        let mut open = vec![(node, Some(Vec::new()))];
+        while let Some((node, way)) = open.pop() {
+            let kind = node.kind();
+            if targets.leaves.iter().any(|l| l == kind) {
                 // As in a match: a node with no width is no name.
                 if node.start_byte() < node.end_byte() {
-                    found.push(span_of(node));
+                    found.push((span_of(node), way));
                 }
-            } else if containers.iter().any(|c| c == node.kind()) {
-                for i in 0..node.child_count() {
-                    let skipped = node
-                        .field_name_for_child(i)
-                        .is_some_and(|f| skip.iter().any(|s| s == f));
-                    open.extend(node.child(i).filter(|c| c.is_named() && !skipped));
+                continue;
+            }
+            let shape = targets.shapes.get(kind).copied();
+            if shape.is_none() && !targets.containers.iter().any(|c| c == kind) {
+                continue;
+            }
+            let head = node.child_by_field_name("type").map(span_of);
+            let then = |step: Step| {
+                way.clone().map(|mut steps| {
+                    steps.push(step);
+                    steps
+                })
+            };
+            // A position counts the commas before it. After `..` the code does not show it.
+            let mut position = Some(0);
+            for i in 0..node.child_count() {
+                let Some(child) = node.child(i) else {
+                    continue;
+                };
+                if child.kind() == "," {
+                    position = position.map(|p| p + 1);
+                    continue;
                 }
+                if targets.rest.iter().any(|r| r == child.kind()) {
+                    position = None;
+                    continue;
+                }
+                let field = node.field_name_for_child(i);
+                let skipped = field.is_some_and(|f| targets.skip.iter().any(|s| s == f));
+                if !child.is_named() && child.kind() != "_" || skipped {
+                    continue;
+                }
+                let way = match shape {
+                    Some(Shape::Same) => way.clone(),
+                    Some(Shape::Tuple) => position.and_then(|p| then(Step::Tuple(p))),
+                    Some(Shape::Parts) => head
+                        .zip(position)
+                        .and_then(|(head, index)| then(Step::Part { head, index })),
+                    Some(Shape::Fields) => way.clone(),
+                    Some(Shape::Field) => None,
+                    None => None,
+                };
+                // A field of a record names itself, and its pattern may bind other names.
+                if shape == Some(Shape::Fields) && child.child_by_field_name("name").is_some() {
+                    let name = child.child_by_field_name("name");
+                    let outer = node.child_by_field_name("type").map(span_of);
+                    let pattern = child.child_by_field_name("pattern");
+                    if let (Some(name), Some(head)) = (name, outer) {
+                        let field = Step::Field {
+                            head,
+                            name: span_of(name),
+                        };
+                        open.push((pattern.unwrap_or(name), then(field)));
+                    }
+                    continue;
+                }
+                open.push((child, way));
             }
         }
-        found.sort();
+        found.sort_by_key(|(span, _)| *span);
         found
     }
 

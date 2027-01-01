@@ -131,6 +131,8 @@ enum Capture {
     Deferred,
     Literal,
     Binds,
+    BindsMethod,
+    Part,
     NoReceiver,
     Embedded,
     Dotted,
@@ -198,7 +200,7 @@ const DECL_KINDS: [DeclKind; 14] = [
 ];
 
 /// The names of the captures that have one fixed name.
-const FIXED: [(&str, Capture); 87] = [
+const FIXED: [(&str, Capture); 89] = [
     ("scope", Capture::Scope),
     ("scope.inner", Capture::ScopeInner),
     ("name", Capture::Name),
@@ -240,6 +242,8 @@ const FIXED: [(&str, Capture); 87] = [
     ("deferred", Capture::Deferred),
     ("literal", Capture::Literal),
     ("binds", Capture::Binds),
+    ("binds.method", Capture::BindsMethod),
+    ("part", Capture::Part),
     ("no-receiver", Capture::NoReceiver),
     ("embedded", Capture::Embedded),
     ("dotted", Capture::Dotted),
@@ -453,6 +457,12 @@ pub(crate) struct ExportRule {
 pub(crate) struct BindsRule {
     pub target: Slot,
     pub value: Option<Slot>,
+    /// The written type of the value that the target takes apart.
+    pub ty: Option<Slot>,
+    /// The method that takes the closure whose parameters the target holds.
+    pub method: Option<Slot>,
+    /// The target takes what a loop over the value yields.
+    pub element: bool,
     pub range: RangeRule,
 }
 
@@ -507,6 +517,7 @@ pub(crate) struct DefinitionRule {
     pub iter: Option<Slot>,
     /// A bound or a constraint of the type that the name stands for.
     pub bound: Option<Slot>,
+    pub part: Option<Slot>,
     pub enter: Option<Slot>,
     pub returns: Option<Slot>,
     pub base: Option<Slot>,
@@ -941,6 +952,18 @@ impl<'q> Shape<'q> {
             Anchor::Binds => Rule::Binds(BindsRule {
                 target: self.required(C::Binds)?,
                 value: self.optional(C::Value)?,
+                ty: self.optional(C::Type)?,
+                method: self.optional(C::BindsMethod)?,
+                element: match self.setting("binds.step") {
+                    None => false,
+                    Some(Ok("element")) => true,
+                    Some(value) => {
+                        let value = value?;
+                        return Err(RuleError::new(format!(
+                            "binds.step is element, not `{value}`"
+                        )));
+                    }
+                },
                 range: self.range()?,
             }),
             Anchor::NoReceiver => Rule::NoReceiver(self.required(C::NoReceiver)?),
@@ -1016,6 +1039,7 @@ impl<'q> Shape<'q> {
             value: self.optional(C::Value)?,
             iter: self.optional(C::Iter)?,
             bound: self.optional(C::Bound)?,
+            part: self.optional(C::Part)?,
             enter: self.optional(C::Enter)?,
             returns: self.optional(C::Returns)?,
             base: self.optional(C::Base)?,

@@ -100,6 +100,14 @@ pub(crate) struct RawTypes {
     iter_methods: Vec<String>,
     glob_private: Option<String>,
     #[serde(default)]
+    forms: BTreeMap<String, String>,
+    #[serde(default)]
+    standard: Vec<crate::patterns::RawStandard>,
+    #[serde(default)]
+    variants: BTreeMap<String, BTreeMap<String, usize>>,
+    #[serde(default)]
+    ranges: Vec<String>,
+    #[serde(default)]
     capitalized_exports: bool,
     class_order: Option<RawClassOrder>,
     inconsistent_order: Option<RawInconsistent>,
@@ -210,6 +218,10 @@ pub(crate) struct TypeTable {
     /// Members that a `with` block calls.
     pub enter: Vec<String>,
     /// Members that a `for` loop calls.
+    pub standard: BTreeMap<String, crate::patterns::Standard>,
+    pub variants: BTreeMap<String, BTreeMap<String, usize>>,
+    /// The types of a range: an index of one gives no element.
+    pub ranges: Vec<String>,
     pub iter_methods: Vec<String>,
     /// A star import skips names that start with this text.
     pub glob_private: Option<String>,
@@ -242,6 +254,10 @@ impl TryFrom<RawTypes> for TypeTable {
             tuples: raw.tuples,
             enter: raw.enter,
             iter_methods: raw.iter_methods,
+            standard: crate::patterns::standard(raw.standard, &raw.forms)
+                .map_err(|e| bad(format!("types.standard {e}")))?,
+            variants: raw.variants,
+            ranges: raw.ranges,
             glob_private: raw.glob_private,
             capitalized_exports: raw.capitalized_exports,
             class_order: class_order(raw.class_order, raw.inconsistent_order)?,
@@ -310,6 +326,28 @@ pub(crate) struct RawTargets {
     skip: Vec<String>,
     #[serde(default)]
     uppercase_is_constant: bool,
+    /// How a node takes a value apart.
+    #[serde(default)]
+    shapes: BTreeMap<String, Shape>,
+    /// The nodes that stand for the positions that a pattern leaves out.
+    #[serde(default)]
+    rest: Vec<String>,
+}
+
+/// How a node of a pattern takes its value apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Shape {
+    /// The names in it stand for the value itself.
+    Same,
+    /// The positions of a tuple, or the parameters of a closure.
+    Tuple,
+    /// The positions of the type or the variant in the field `type`.
+    Parts,
+    /// The fields of the type or the variant in the field `type`.
+    Fields,
+    /// One field of a record. The node that holds it reads it.
+    Field,
 }
 
 #[derive(Debug)]
@@ -322,6 +360,8 @@ pub(crate) struct Targets {
     pub skip: Vec<String>,
     /// A name that starts with an uppercase letter is a constant that the target compares with.
     pub uppercase_is_constant: bool,
+    pub shapes: BTreeMap<String, Shape>,
+    pub rest: Vec<String>,
 }
 
 impl TryFrom<RawTargets> for Targets {
@@ -343,6 +383,8 @@ impl TryFrom<RawTargets> for Targets {
             leaves,
             skip: raw.skip,
             uppercase_is_constant: raw.uppercase_is_constant,
+            shapes: raw.shapes,
+            rest: raw.rest,
         })
     }
 }

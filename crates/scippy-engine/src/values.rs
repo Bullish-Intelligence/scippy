@@ -91,11 +91,25 @@ impl Resolver<'_> {
                 }
                 _ => unknown(),
             },
-            Expr::Index { head, .. } => self.index_elem(&self.ty_of_expr(file, *head)),
+            Expr::Index { head, args } => {
+                let mut object = self.ty_of_expr(file, *head);
+                if self.pack.modules.is_some() {
+                    if args.iter().any(|a| self.is_range(file, *a)) {
+                        return unknown();
+                    }
+                    // A pointer passes an index on to the value that it holds.
+                    object = self.through_pointers(&object, "");
+                }
+                self.index_elem(&object)
+            }
             Expr::Slice { head } => self.slice_of(self.ty_of_expr(file, *head)),
             Expr::Cast { ty } => self.converted(self.ty_of_annotation(file, *ty, None)),
             Expr::Element { .. } | Expr::Container { .. } => {
                 self.ty_of_annotation(file, span, None)
+            }
+            Expr::Tuple(args) if self.pack.modules.is_some() => {
+                let args = args.iter().map(|a| self.ty_of_expr(file, *a)).collect();
+                self.tuple_of(args)
             }
             Expr::Union(_) | Expr::Tuple(_) | Expr::Str { .. } => unknown(),
         }
@@ -288,6 +302,9 @@ impl Resolver<'_> {
             return None;
         };
         let (name, member) = (reference.name.as_str(), reference.span);
+        if let Some(given) = self.given_by_standard(file, object, name) {
+            return Some(given);
+        }
         let types = &self.pack.types;
         let keeps = types.keeps_type.iter().any(|m| m == name);
         let opens = types
@@ -352,7 +369,7 @@ impl Resolver<'_> {
                         .get(path)
                         .is_some_and(|own| !own.iter().any(|m| m == name))
                         // An implementation for the pointer comes before those of its value.
-                        && !self.wide_declares(&Wide::Pointer(path.clone()), name) =>
+                        && !self.wide_declares(&Wide::Outside(path.clone()), name) =>
                 {
                     let held = args.first().cloned().unwrap_or_else(unknown);
                     self.through_pointers(&held, name)
@@ -491,6 +508,7 @@ impl Resolver<'_> {
         let mut out = Ty::new();
         for atom in ty {
             let element = match atom {
+                Atom::Ext(..) if self.pack.modules.is_some() => self.standard_element(atom),
                 Atom::Ext(name, args) | Atom::Builtin(name, args) => self
                     .pack
                     .types

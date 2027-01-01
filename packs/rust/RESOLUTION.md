@@ -37,8 +37,20 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
   parameter, a field, a `let` with a type, a struct literal, a call of a function or method of the project
   with a written return type, and chains of these. `?` and `unwrap`/`expect` take the value out of
   `Option`, `Result` and `anyhow::Result`, `.await` out of an `async` function, and `Box`, `Rc` and `Arc`
-  pass a member on unless it is their own. A type parameter and `dyn Trait` give the methods of their
-  traits. A standard type is known by its path, so a type of the project with such a name is its own type.
+  pass a member on unless it is their own. A type parameter, also with a bound in a `where` clause, `dyn
+  Trait` and `impl Trait` give the methods of their traits and of the supertraits. A standard type is known
+  by its path, so a type of the project with such a name is its own type.
+- **Parts of a value.** A loop variable, a name that a pattern binds, and a parameter of a closure have the
+  type of their part, when the code writes the type of the whole:
+  - A loop over a slice, an array, a standard collection, or a value of a written `impl Iterator<Item = T>`,
+    also through `iter`, `iter_mut`, `rev`, `enumerate`, `keys`, `values` and the like. A map yields pairs.
+  - Tuple, struct and enum patterns in `let`, `if let`, `while let`, `let else`, `match` and parameters. The
+    fields of a struct and of a variant of the project come from its declaration. `Some`, `Ok` and `Err`
+    come from the type of the value.
+  - A parameter of a closure that a method of a standard type takes, such as `map`, `filter` or `and_then`.
+  - An index of a standard collection, unless the index is a range.
+  Which types, methods and closures these are, is the `[types]` part of `pack.toml`. A method of the name
+  that the project adds to a standard type, in any `impl` block for it, stops the table.
 - **Which method.** Rust tries a value as it is, behind `&` and behind `&mut`, and at each step the methods
   of the type before those of traits. A call has a link only when no other method can come first:
   - Only a function with `self` can be called on a value.
@@ -65,6 +77,7 @@ The rules are in `crates/scippy-engine/src/modules.rs` (modules, paths, imports,
   standard prelude that the code does not import, such as `Clone` or `Iterator`, has no edge.
 - Each method of the block implements the method of the trait of its name, when the trait is of the
   project: an `override` edge.
+- A trait with a supertrait, `trait B: A` or `where Self: A`, has an `implementation` edge to it.
 - A `derive`, a macro, and an `impl` for every type with a bound (`impl<T: A> B for T`) give no edge.
   SCIP holds both kinds as `is_implementation`.
 
@@ -76,10 +89,14 @@ its type as written. Type arguments that are just parameters of the block or `'_
 
 ## Not resolved
 
-- A part of a value whose type the code does not write: a closure parameter, a loop variable, a name that
-  a pattern binds, a tuple element, an index, the result of a function outside the project, and the value
-  of a call of a macro. A field or return type that names a type parameter, for the parts of that
-  parameter. A method of a trait that returns `Self`, called on the trait.
+- A value whose type the code does not write: the result of a function outside the project that the table
+  does not list, the value of a call of a macro, and `value.0`. A field or return type that names a type
+  parameter, for the parts of that parameter. A method of a trait that returns `Self`, called on the trait.
+- The parameters of a closure that a function of the project, or a method that the table does not list,
+  takes. The result of a closure, such as the value of `map`, and `collect`.
+- A name after `..` in a tuple pattern, and the names of an `or` pattern or a slice pattern.
+- An index whose range the code does not show, such as a range that a function returns, is read as a
+  number.
 - A method that `Deref` adds, or that a macro or a `derive` makes. A trait method on a type that a macro
   of the project can add items to.
 - A value or a type that a macro can bind or declare again, because the macro takes its name as a whole
@@ -96,7 +113,8 @@ its type as written. Type arguments that are just parameters of the block or `'_
 - Bindings of a pattern inside a macro call, such as `matches!(x, Some(y))`, except for the guard of
   `matches!`: in `matches!(x, Some(y) if y > 1)` the `y` of the guard is the one of the pattern.
 - Attributes, lifetimes, labels, and the names in a format string such as `"{name}"`.
-- The bounds in a `where` clause.
+- A bound in a `where` clause on anything but a type parameter or `Self`, such as `Vec<T>: A`, and a bound
+  that a function adds to a type parameter of its `impl` block.
 - `cfg` has no meaning: two versions of one item are one symbol with two places, and two items of different
   kinds are ambiguous.
 - By convention, a name in a pattern that starts with an uppercase letter is a constant or a variant.

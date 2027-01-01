@@ -24,6 +24,23 @@
 (dynamic_type trait: (_) @expr.head) @expr.wrap
 (abstract_type trait: (_) @expr.head) @expr.wrap
 
+; Tuples, slices, and what an index or an `impl Iterator<Item = T>` holds.
+(tuple_type (_) @expr.arg) @expr.tuple
+(tuple_expression (_) @expr.arg) @expr.tuple
+((array_type element: (_) @expr.arg) @expr.index (#set! expr.class "slice"))
+(index_expression . (_) @expr.head (_) @expr.arg) @expr.index
+; An index that is a range gives a part of the collection, not an element.
+((range_expression) @expr.index (#set! expr.class "std::ops::Range"))
+((generic_type type: (type_identifier) @expr.head
+   type_arguments: (type_arguments (type_binding name: (type_identifier) @_item type: (_) @expr.arg))) @expr.index
+  (#eq? @_item "Item"))
+
+; The types of the positions of a tuple struct and of a tuple variant.
+((enum_variant name: (identifier) @name body: (ordered_field_declaration_list type: (_) @part)) @definition.field
+  (#set! definition.namespace "any"))
+((struct_item name: (type_identifier) @name body: (ordered_field_declaration_list type: (_) @part)) @definition.class
+  (#set! definition.namespace "any"))
+
 ; How a method takes its receiver. A function with no receiver is no method.
 ([(function_item name: (identifier) @name parameters: (parameters (self_parameter)))
   (function_signature_item name: (identifier) @name parameters: (parameters (self_parameter)))]

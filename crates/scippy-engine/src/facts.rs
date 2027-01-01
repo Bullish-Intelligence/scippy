@@ -135,6 +135,8 @@ pub enum Reach {
 pub struct Written {
     /// The annotation of a parameter, a variable, or a field.
     pub ty: Option<Span>,
+    /// The written types of the positions of a tuple struct or a tuple variant.
+    pub parts: Vec<Span>,
     /// The expressions that the code assigns to the name.
     pub values: Vec<Span>,
     /// The bound of the type that the name stands for, or one of its constraints.
@@ -162,6 +164,38 @@ pub struct Written {
     pub property: bool,
     /// `a, b = value`: the name is this element of the value.
     pub element: Option<usize>,
+    /// The name is a part of a value that a pattern, a loop, or a closure takes apart.
+    pub pattern: Option<Box<Pattern>>,
+}
+
+/// Where the value of a name in a pattern comes from, and the way from it to the name.
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    pub source: Source,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Source {
+    /// An expression.
+    Value(Span),
+    /// A written type.
+    Type(Span),
+}
+
+/// One step into a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// What a loop over the value yields.
+    Element,
+    /// A position of a tuple.
+    Tuple(usize),
+    /// A position of the type or the variant that the code at `head` names.
+    Part { head: Span, index: usize },
+    /// A field of the type or the variant that the code at `head` names.
+    Field { head: Span, name: Span },
+    /// A parameter of a closure that is an argument of the method at `member` of the value.
+    Closure { member: Span, index: usize },
 }
 
 #[derive(Clone, Debug)]

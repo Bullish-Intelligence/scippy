@@ -3,6 +3,16 @@
 All notable changes to Scippy are in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Make each index of Rust code again: it has more links.
+
+### Changed
+
+- Rust: a loop variable, a name that a pattern binds, and a parameter of a closure have a type when the code writes the type of the whole: a loop over a standard collection or a written `impl Iterator<Item = T>`, tuple, struct and enum patterns, and the closures that methods such as `map`, `filter` and `and_then` of standard types take. Their method calls and fields now have links.
+- Rust: an index of a standard collection gives the element, and `unwrap_or` and the like give the value. `map_err` and other methods that keep the value of a `Result` do so too.
+- Rust: bounds of a `where` clause on a type parameter count, and a trait implements its supertraits: an `implementation` edge.
+
 ## [0.13.0] - 2026-12-30
 
 Make each index of Rust code again: it has more links. Make the index of each project again that has a lane or another second working copy inside it.

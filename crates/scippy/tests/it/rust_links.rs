@@ -928,3 +928,315 @@ fn a_macro_can_give_a_name_another_meaning() {
         ],
     );
 }
+
+/// Types for the tests below: two of them have a method of one name.
+const TAKEN_APART: &str = "use std::collections::HashMap;
+pub struct T;
+impl T {
+    pub fn go(&self) {}
+    pub fn len(&self) {}
+}
+pub struct Other;
+impl Other {
+    pub fn go(&self) {}
+}
+pub enum E {
+    One(T),
+    Two { t: T, o: Other },
+    Three(T, Other),
+}
+pub struct W(T, Other);
+pub trait Base {
+    fn id(&self) {}
+}
+pub trait Sub: Base {
+    fn other(&self) {}
+}
+pub struct S {
+    list: Vec<T>,
+    boxed: Vec<Box<dyn Base>>,
+    map: HashMap<Other, T>,
+    opt: Option<T>,
+    e: E,
+}
+";
+
+fn taken_apart(code: &str) -> Index {
+    single(&format!("{TAKEN_APART}{code}"))
+}
+
+#[test]
+fn a_loop_gives_its_variable_the_element_type() {
+    let index = taken_apart(
+        "impl S {
+    fn items(&self) -> impl Iterator<Item = &T> {
+        self.list.iter()
+    }
+    fn f(&self, order: Vec<usize>) {
+        for a in &self.list {
+            a.go(); // a
+        }
+        for b in self.list.iter().rev() {
+            b.go(); // b
+        }
+        for (c, d) in &self.map {
+            c.go(); // c
+            d.go(); // d
+        }
+        for (_, e) in self.list.iter().enumerate() {
+            e.go(); // e
+        }
+        for f in self.map.values() {
+            f.go(); // f
+        }
+        for g in &self.boxed {
+            g.id(); // g
+        }
+        for h in self.items() {
+            h.go(); // h
+        }
+        self.boxed[order[0]].id(); // i
+    }
+}
+",
+    );
+    let t = "src/lib.rs:4";
+    let other = "src/lib.rs:9";
+    let base = "src/lib.rs:18";
+    for (code, target) in [
+        ("a.<<go>>(); // a", t),
+        ("b.<<go>>(); // b", t),
+        ("c.<<go>>(); // c", other),
+        ("d.<<go>>(); // d", t),
+        ("e.<<go>>(); // e", t),
+        ("f.<<go>>(); // f", t),
+        ("g.<<id>>(); // g", base),
+        ("h.<<go>>(); // h", t),
+        ("self.boxed[order[0]].<<id>>(); // i", base),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}
+
+#[test]
+fn a_pattern_gives_its_names_the_types_of_the_parts() {
+    let index = taken_apart(
+        "impl S {
+    fn make() -> Result<Self, ()> {
+        todo!()
+    }
+    fn f(&self, (p, q): (T, Other), W(r, s): W) {
+        p.go(); // p
+        q.go(); // q
+        r.go(); // r
+        s.go(); // s
+        match &self.e {
+            E::One(x) => x.go(), // x
+            E::Two { t, o: y } => {
+                t.go(); // t
+                y.go(); // y
+            }
+            E::Three(.., z) => z.go(), // z
+        }
+        if let Some(u) = &self.opt {
+            u.go(); // u
+        }
+        let Some(v) = self.list.first() else { return };
+        v.go(); // v
+        let (n, m) = (T, Other);
+        n.go(); // n
+        m.go(); // m
+        while let Some(w) = self.list.iter().next() {
+            w.go(); // w
+        }
+        match self.map.get(&Other) {
+            Some(ref g) => g.go(), // g
+            None => {}
+        }
+        let Ok(k) = Self::make() else { return };
+        k.f(); // k
+        let h = Self::make().map_err(|e| e).unwrap();
+        h.f(); // h
+    }
+}
+",
+    );
+    let t = "src/lib.rs:4";
+    let other = "src/lib.rs:9";
+    let f = "src/lib.rs:36";
+    for (code, target) in [
+        ("p.<<go>>(); // p", t),
+        ("q.<<go>>(); // q", other),
+        ("r.<<go>>(); // r", t),
+        ("s.<<go>>(); // s", other),
+        ("x.<<go>>(), // x", t),
+        ("t.<<go>>(); // t", t),
+        ("y.<<go>>(); // y", other),
+        // The code does not show the position of a name after `..`.
+        ("z.<<go>>(), // z", "none"),
+        ("u.<<go>>(); // u", t),
+        ("v.<<go>>(); // v", t),
+        ("n.<<go>>(); // n", t),
+        ("m.<<go>>(); // m", other),
+        ("w.<<go>>(); // w", t),
+        ("g.<<go>>(), // g", t),
+        ("k.<<f>>(); // k", f),
+        ("h.<<f>>(); // h", f),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}
+
+#[test]
+fn a_standard_method_says_what_its_closure_takes() {
+    let index = taken_apart(
+        "impl S {
+    fn f(&self) {
+        self.list.iter().map(|a| a.go()); // a
+        self.list.iter().filter(|&b| true).for_each(|c| c.go()); // c
+        self.opt.as_ref().map(|d| d.go()); // d
+        self.map.iter().map(|(k, v)| {
+            k.go(); // k
+            v.go() // v
+        });
+        self.opt.as_ref().map_or(1, |e| e.go()); // e
+        self.list.iter().fold(T, |total, g| g.go()); // g
+    }
+}
+",
+    );
+    let t = "src/lib.rs:4";
+    let other = "src/lib.rs:9";
+    for (code, target) in [
+        ("a.<<go>>()); // a", t),
+        ("c.<<go>>()); // c", t),
+        ("d.<<go>>()); // d", t),
+        ("k.<<go>>(); // k", other),
+        ("v.<<go>>() // v", t),
+        ("e.<<go>>()); // e", t),
+        ("g.<<go>>()); // g", t),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}
+
+#[test]
+fn a_type_outside_the_table_or_one_of_the_project_gives_no_type() {
+    let index = taken_apart(
+        "mod own {
+    use super::T;
+    pub struct Vec<X>(X);
+    impl<X> Vec<X> {
+        pub fn iter(&self) -> u8 {
+            0
+        }
+        pub fn map(&self, _: fn(X)) {}
+    }
+    fn f(v: Vec<T>) {
+        for a in v.iter() {
+            a.go(); // a
+        }
+        v.map(|b| b.go()); // b
+    }
+}
+trait Extra {
+    fn first(&self) -> u8 {
+        0
+    }
+}
+impl Extra for Vec<Other> {}
+fn added(v: Vec<Other>) {
+    let Some(c) = v.first() else { return };
+    c.go(); // c
+}
+fn hidden(v: Vec<T>, o: Option<T>) {
+    for v in v.iter() {
+        let v = unknown(v);
+        v.go(); // d
+    }
+    let Some(o) = unknown(o) else { return };
+    o.go(); // e
+}
+fn ranges(w: Vec<T>, r: std::ops::Range<usize>) {
+    let s = 0..2;
+    w[s].len(); // s
+    w[r].len(); // r
+    w[1..].len(); // lit
+    w[0].len(); // one
+}
+fn custom(x: Missing<T>) {
+    for y in x.iter() {
+        y.go(); // y
+    }
+}
+",
+    );
+    for (code, target) in [
+        ("a.<<go>>(); // a", "none"),
+        ("b.<<go>>()); // b", "none"),
+        ("c.<<go>>(); // c", "none"),
+        ("v.<<go>>(); // d", "none"),
+        ("o.<<go>>(); // e", "none"),
+        ("w[s].<<len>>(); // s", "none"),
+        ("w[r].<<len>>(); // r", "none"),
+        ("w[1..].<<len>>(); // lit", "none"),
+        ("w[0].<<len>>(); // one", "src/lib.rs:5"),
+        ("y.<<go>>(); // y", "none"),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+}
+
+#[test]
+fn bounds_of_where_clauses_and_supertraits_give_their_methods() {
+    let index = taken_apart(
+        "fn generic<X: ?Sized>(x: &X)
+where
+    X: Sub,
+{
+    x.other(); // other
+    x.id(); // generic
+}
+fn object(y: &dyn Sub, z: &impl Sub) {
+    y.id(); // dyn
+    z.id(); // impl
+}
+trait Late
+where
+    Self: Base,
+{
+    fn run(&self) {
+        self.id(); // own
+    }
+}
+",
+    );
+    let base = "src/lib.rs:18";
+    for (code, target) in [
+        ("x.<<other>>(); // other", "src/lib.rs:21"),
+        ("x.<<id>>(); // generic", base),
+        ("y.<<id>>(); // dyn", base),
+        ("z.<<id>>(); // impl", base),
+        ("self.<<id>>(); // own", base),
+    ] {
+        assert_eq!(index.target("src/lib.rs", code), target, "{code}");
+    }
+    let implementations: Vec<String> = index
+        .scip
+        .documents
+        .iter()
+        .flat_map(|d| &d.symbols)
+        .flat_map(|s| {
+            let one = s.relationships.iter().filter(|r| r.is_implementation);
+            one.map(move |r| format!("{} {}", s.symbol, r.symbol))
+        })
+        .filter_map(|line| {
+            let mut names = line
+                .split(' ')
+                .filter_map(|w| w.strip_suffix('#'))
+                .map(|w| w.rsplit('/').next().unwrap_or(w).to_owned());
+            Some(format!("{}: {}", names.next()?, names.next()?))
+        })
+        .collect();
+    assert_eq!(implementations, ["Late: Base", "Sub: Base"]);
+}

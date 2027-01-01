@@ -385,6 +385,7 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
     a.receiver = a.receiver.or(b.receiver);
     a.packing = a.packing.or(b.packing);
     a.element = a.element.or(b.element);
+    a.pattern = a.pattern.take().or(b.pattern);
     a.merged_bases |= b.merged_bases;
     a.positional_only |= b.positional_only;
     a.is_async |= b.is_async;
@@ -394,6 +395,7 @@ fn merge(into: &mut DefDraft, other: DefDraft) {
         (&mut a.values, b.values),
         (&mut a.bases, b.bases),
         (&mut a.bounds, b.bounds),
+        (&mut a.parts, b.parts),
     ] {
         mine.extend(theirs);
         mine.sort();

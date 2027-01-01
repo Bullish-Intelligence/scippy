@@ -16,7 +16,7 @@ use crate::capture::{
 };
 use crate::facts::{
     ANY, Expr, Extension, FIELDS, Glob, LABELS, Narrow, Ref, RefKind, TYPES, TypeParam, VALUES,
-    Written,
+    Pattern, Source, Step, Written,
 };
 use crate::pack::Pack;
 use crate::span::Span;
@@ -419,22 +419,51 @@ impl<'a> Collector<'a> {
         }
     }
 
-    /// Every name of a target is a variable.
+    /// Every name of a target is a variable. A pack that says how its patterns take a value apart
+    /// also gives each name its way from the value.
     fn binds(&mut self, rule: &BindsRule, m: &Match, text: &str) -> Option<()> {
         let targets = self.pack.targets.as_ref()?;
-        let names = self.tree.leaves(
-            m.first(rule.target)?,
-            &targets.containers,
-            &targets.leaves,
-            &targets.skip,
-        );
-        for name in names {
+        let names = self.tree.leaves(m.first(rule.target)?, targets);
+        let first = |slot: Option<crate::syntax::Slot>| slot.and_then(|s| m.first(s));
+        let shaped = !targets.shapes.is_empty();
+        let source = first(rule.ty)
+            .map(Source::Type)
+            .or_else(|| first(rule.value).map(Source::Value));
+        let method = first(rule.method);
+        for (name, way) in names {
             let constant = slice(text, name).starts_with(char::is_uppercase);
             if targets.uppercase_is_constant && constant {
                 continue;
             }
+            let mut way = way.filter(|_| shaped && source.is_some());
+            if let (Some(steps), Some(member)) = (&mut way, method)
+                && let Some(Step::Tuple(index)) = steps.first().copied()
+            {
+                steps[0] = Step::Closure { member, index };
+            }
+            if let Some(steps) = &mut way
+                && rule.element
+            {
+                steps.insert(0, Step::Element);
+            }
+            let pattern = way
+                .filter(|steps| !steps.is_empty())
+                .zip(source)
+                .map(|(steps, source)| Box::new(Pattern { source, steps }));
+            // A plain parameter of a closure is a parameter, as its own pattern says.
+            let parameter = method.is_some()
+                && pattern
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.steps.as_slice(), [Step::Closure { .. }]));
+            if method.is_some() && pattern.is_none() {
+                continue;
+            }
             self.drafts.defs.push(DefDraft {
-                kind: DeclKind::Variable,
+                kind: if parameter {
+                    DeclKind::Parameter
+                } else {
+                    DeclKind::Variable
+                },
                 name_span: name,
                 extent: name,
                 body: None,
@@ -447,7 +476,11 @@ impl<'a> Collector<'a> {
                 hidden_in_head: false,
                 outward: false,
                 written: Written {
-                    values: rule.value.and_then(|v| m.first(v)).into_iter().collect(),
+                    values: first(rule.value)
+                        .filter(|_| !shaped)
+                        .into_iter()
+                        .collect(),
+                    pattern,
                     ..Written::default()
                 },
                 range: range(&rule.range, m),
@@ -698,6 +731,8 @@ fn definition(rule: &DefinitionRule, m: &Match) -> Option<DefDraft> {
             values: first(rule.value).into_iter().collect(),
             iter: first(rule.iter),
             bounds: first(rule.bound).into_iter().collect(),
+            parts: first(rule.part).into_iter().collect(),
+            pattern: None,
             enter: first(rule.enter),
             returns: first(rule.returns),
             bases: first(rule.base).into_iter().collect(),
